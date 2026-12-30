@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#efe0cc" />
+    <meta name="description" content="말 없는 3D 인공생명체 — 물건을 넣으면 관찰하고, 조립하고, 물건에 맞게 진화하는 장난감" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='34' r='22' fill='%23d9c3a5'/%3E%3Ccircle cx='24' cy='30' r='4.5' fill='%23241f1c'/%3E%3Ccircle cx='40' cy='30' r='4.5' fill='%23241f1c'/%3E%3Cpath d='M26 42q6 6 12 0' stroke='%23241f1c' stroke-width='2.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <title>말 없는 3D 펫</title>
+  </head>
+  <body>
+    <canvas id="scene" aria-label="3D 장면 — 손가락으로 돌리고 확대할 수 있어요"></canvas>
+
+    <div id="ui">
+      <div class="vignette"></div>
+      <div class="corner top-right">
+        <button id="btn-sound" class="ibtn" aria-label="소리 켜기/끄기" title="소리"></button>
+        <button id="btn-history" class="ibtn hidden" aria-label="진화 전 모습 보기" title="진화 전 모습">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 12a8 8 0 1 0 2.4-5.7" />
+            <path d="M4 4.5V9h4.5" />
+            <path d="M12 8.5v4l2.6 1.6" />
+          </svg>
+        </button>
+        <button id="btn-generation" class="ibtn hidden" aria-label="다음 세대 시작" title="다음 세대">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3.5c3.6 0 6 4.2 6 8.6 0 4-2.4 6.9-6 6.9s-6-2.9-6-6.9c0-4.4 2.4-8.6 6-8.6z" />
+            <path d="M9 10.5l1.4 1.4L13 9.2" />
+            <path d="M8.7 16.2c1 1.2 2 1.8 3.3 1.8s2.3-.6 3.3-1.8" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="side right">
+        <button id="btn-evolve" class="ibtn big dim" aria-label="진화하기" title="진화">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l1.7 4.9L18.5 9.5l-4.8 1.6L12 16l-1.7-4.9L5.5 9.5l4.8-1.6L12 3z" />
+            <path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z" />
+            <path d="M5.5 15l.5 1.4 1.4.5-1.4.5-.5 1.4-.5-1.4L3.6 17l1.4-.5.5-1.5z" />
+          </svg>
+        </button>
+        <button id="btn-battle" class="ibtn big" aria-label="1대1 스모 배틀" title="스모 배틀">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4.2 4.2l10.6 10.6" />
+            <path d="M12.8 17.2l4.4-4.4" />
+            <path d="M15 15l4.2 4.2" />
+            <path d="M19.8 4.2L9.2 14.8" />
+            <path d="M11.2 17.2l-4.4-4.4" />
+            <path d="M9 15l-4.2 4.2" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="tray-wrap bottom">
+        <div id="tray" class="tray" role="toolbar" aria-label="물건 넣기">
+          <label id="btn-photo" class="tbtn photo" aria-label="사진 찍어서 물건 넣기" title="사진으로 물건 넣기">
+            <input id="photo-input" type="file" accept="image/*" capture="environment" />
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.6l1.1-1.6h5.6L15.9 6h1.6A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-8z" />
+              <circle cx="12" cy="12.5" r="3.2" />
+            </svg>
+          </label>
+          <span class="divider"></span>
+          <button class="tbtn" data-item="branch" aria-label="나뭇가지 떨어뜨리기" title="나뭇가지">🪵</button>
+          <button class="tbtn" data-item="stone" aria-label="돌멩이 떨어뜨리기" title="돌멩이">🪨</button>
+          <button class="tbtn" data-item="mug" aria-label="머그컵 떨어뜨리기" title="머그컵">☕</button>
+          <button class="tbtn" data-item="ball" aria-label="고무공 떨어뜨리기" title="고무공">🔴</button>
+          <button class="tbtn" data-item="sponge" aria-label="스펀지 떨어뜨리기" title="스펀지">🧽</button>
+          <button class="tbtn" data-item="remote" aria-label="리모컨 떨어뜨리기" title="리모컨">📱</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

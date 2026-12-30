@@ -1,0 +1,1187 @@
+import * as THREE from 'three';
+import {
+  clamp, lerp, damp, angleLerp, shortAngle, easeOutCubic, easeInOutQuad, easeOutBack, TAU,
+} from './utils.js';
+import { buildCreature, baseGenome } from './genome.js';
+
+const K_SQUASH = 190;
+const C_SQUASH = 13;
+
+export class Pet {
+  constructor({ scene, effects, audio, physics, hooks }) {
+    this.scene = scene;
+    this.effects = effects;
+    this.audio = audio;
+    this.physics = physics;
+    this.hooks = hooks || {};
+
+    this.root = new THREE.Group();
+    this.squashG = new THREE.Group();
+    this.pivotG = new THREE.Group();
+    this.root.add(this.squashG);
+    this.squashG.add(this.pivotG);
+    scene.add(this.root);
+
+    this.pos = { x: 0, z: 0 };
+    this.home = { x: 0, z: 0 };
+    this.yaw = 0.15;
+    this.baseY = 0;
+    this.hopY = 0;
+    this.hopPhase = 0;
+    this.hopIndex = 0;
+    this.hopDur = 0.36;
+    this.hopHeight = 0.15;
+
+    this.squash = 0;
+    this.squashVel = 0;
+    this.lie = 0;
+    this.lieTarget = 0;
+    this.tiltX = 0;
+    this.tiltZ = 0;
+    this.spinY = 0;
+    this.lift = 0;
+    this.tremble = 0;
+    this.armRaise = 0;
+    this.eyeOpen = 1;
+    this.eyeWide = 1;
+    this.mouthSmile = 1;
+    this.blush = 0.5;
+
+    this.lookTarget = new THREE.Vector3(0, 0.6, 2);
+    this.lookSmoothed = new THREE.Vector3(0, 0.6, 2);
+    this.pupil = { lx: 0, ly: 0, rx: 0, ry: 0 };
+
+    this.t = 0;
+    this.state = 'idle';
+    this.stateT = 0;
+    this.stateDur = 0;
+    this.idleT = 0;
+    this.queue = [];
+    this.currentBody = null;
+    this.ready = false;
+    this.bodies = []; // set by main (getter)
+    this.getBodies = () => physics.bodies;
+    this.getCameraPos = () => new THREE.Vector3(0, 2.6, 5.2);
+
+    this.genome = null;
+    this.creature = null;
+    this.ancestors = [];
+    this.pendingGenome = null;
+    this.phase = null; // sub phase for complex states
+    this.blinkTimer = 2 + Math.random() * 3;
+    this.ringTimer = 0;
+    this.shiverTimer = 0;
+
+    this.buildGenome(null, 1);
+  }
+
+  /* ------------------------------------------------ model ------------------------------------------------ */
+  buildGenome(genome, seed = 1) {
+    this.genome = genome || baseGenome(seed);
+    this._attachModel(this.genome);
+  }
+
+  _attachModel(genome) {
+    if (this.creature) {
+      this.pivotG.remove(this.creature.group);
+      disposeGroup(this.creature.group);
+    }
+    const c = buildCreature(genome);
+    this.pivotG.position.y = c.bodyCenterY;
+    this.pivotG.add(c.group);
+    this.creature = c;
+    // "soak" overlay: object colour seeping into the body before evolution
+    const soakMat = new THREE.MeshStandardMaterial({
+      color: genome.palette.accent, roughness: 0.6, metalness: 0,
+      transparent: true, opacity: 0, depthWrite: false,
+      emissive: new THREE.Color(genome.palette.accent), emissiveIntensity: 0.4,
+    });
+    const soak = new THREE.Mesh(c.bodyMesh.geometry, soakMat);
+    soak.scale.setScalar(1.012);
+    c.group.add(soak);
+    this.soakOverlay = soak;
+    this.soakMat = soakMat;
+  }
+
+  applyGenome(genome) {
+    this.genome = genome;
+    this._attachModel(genome);
+    this.squashVel -= 4.5;
+  }
+
+  get colliderR() { return this.creature ? this.creature.colliderR : 0.42; }
+  get bodyCenterY() { return this.creature ? this.creature.bodyCenterY : 0.46; }
+
+  /* ------------------------------------------------ events from main ------------------------------------------------ */
+  onBodyDropped(body) {
+    this.queue.push({ body });
+    if (['idle', 'evolveReady', 'lonely', 'sleep', 'wander', 'confused', 'fuss'].includes(this.state)) {
+      if (this.state === 'evolveReady') { this.ready = false; this.hooks.onReadyChange && this.hooks.onReadyChange(false); }
+      if (this.state === 'sleep') { this._setState('wake', 0.85); }
+      else if (this.state !== 'wake') { this._startNextTask(); }
+    }
+  }
+
+  notifyReady(value) {
+    if (this.ready === value) return;
+    this.ready = value;
+    this.hooks.onReadyChange && this.hooks.onReadyChange(value);
+  }
+
+  wake() {
+    if (this.state === 'sleep') this._setState('wake', 0.85);
+  }
+
+  // returns 'ok' | 'notready' | 'busy'
+  startEvolve(nextGenome) {
+    if (this.state !== 'evolveReady') {
+      if (['idle', 'proud', 'lonely'].includes(this.state)) {
+        this._setState('confused', 0.85);
+      }
+      return 'notready';
+    }
+    this.pendingGenome = nextGenome;
+    this.notifyReady(false);
+    this._setState('evolveCharge', 1.65);
+    this.audio.play('sparkle');
+    return 'ok';
+  }
+
+  resetFor(genome) {
+    this.queue.length = 0;
+    this.currentBody = null;
+    this.pendingGenome = null;
+    this.ready = false;
+    this.pos.x = this.home.x; this.pos.z = this.home.z;
+    this.yaw = 0.15;
+    this.baseY = 0; this.hopY = 0; this.hopPhase = 0; this.hopIndex = 0;
+    this.spinY = 0; this.lift = 0; this.lie = 0; this.lieTarget = 0;
+    this.squash = 0; this.squashVel = 0; this.phase = null;
+    this._prevState = null;
+    this.applyGenome(genome);
+    this._setState('idle');
+  }
+
+  confuse() {
+    if (['idle', 'evolveReady'].includes(this.state)) {
+      this._prevState = this.state;
+      this._setState('confused', 0.85);
+    }
+  }
+
+  /* ------------------------------------------------ state machine ------------------------------------------------ */
+  _setState(name, dur = 0) {
+    this.state = name;
+    this.stateT = 0;
+    this.stateDur = dur;
+    this.phase = null;
+    switch (name) {
+      case 'idle':
+        this.idleT = 0;
+        this.nextWander = 4 + Math.random() * 4;
+        this.lieTarget = 0;
+        break;
+      case 'notice':
+        this.audio.play('curious');
+        this.squashVel -= 1.6;
+        break;
+      case 'scared':
+        this.audio.play('scared');
+        this.phase = { jumped: false };
+        break;
+      case 'delight':
+        this.audio.play('happy');
+        this.effects.burst(this._center(), { count: 7, colors: [this.genome.palette.accent, '#fff0b8'], speed: 1.1, up: 1.6, size: 0.4, life: 0.7 });
+        break;
+      case 'grumpy':
+        this.audio.play('grumpy');
+        this.squashVel -= 1.2;
+        break;
+      case 'idea':
+        this.audio.play('curious');
+        this.phase = { burst: false };
+        break;
+      case 'buildWatch':
+        break;
+      case 'proud':
+        this.audio.play('proud');
+        break;
+      case 'evolveReady':
+        this.notifyReady(true);
+        this.ringTimer = 0;
+        break;
+      case 'evolveCharge':
+        this.phase = { burst: false };
+        break;
+      case 'evolved':
+        this.audio.play('win');
+        this.effects.ring(this._ground(), { color: '#fff1c4', from: 0.4, to: 3.4, dur: 0.9, opacity: 1 });
+        this.effects.burst(this._center(), { count: 26, colors: [this.genome.palette.main, this.genome.palette.secondary, this.genome.palette.accent, '#fff4cf'], speed: 2.0, up: 2.2, size: 0.55, life: 1.1, spread: 0.3 });
+        break;
+      case 'sleep':
+        this.audio.play('sleepy');
+        break;
+      case 'lonely':
+        this.lieTarget = 0;
+        break;
+      case 'wander':
+        this.phase = { tx: this.home.x + (Math.random() - 0.5) * 2.4, tz: this.home.z + (Math.random() - 0.5) * 2.4 };
+        break;
+      case 'fuss':
+        this.phase = { body: this._nearestBody(), stage: 'go', t: 0 };
+        break;
+      default:
+        break;
+    }
+  }
+
+  _center() {
+    return new THREE.Vector3(this.pos.x, this.baseY + this.hopY + this.bodyCenterY, this.pos.z);
+  }
+
+  _ground() {
+    return new THREE.Vector3(this.pos.x, this.baseY + 0.03, this.pos.z);
+  }
+
+  _nearestBody() {
+    let best = null, bd = 1e9;
+    for (const b of this.getBodies()) {
+      const d = Math.hypot(b.pos.x - this.pos.x, b.pos.z - this.pos.z);
+      if (d < bd) { bd = d; best = b; }
+    }
+    return best;
+  }
+
+  _startNextTask() {
+    while (this.queue.length) {
+      const task = this.queue.shift();
+      const b = task.body;
+      if (!this.getBodies().includes(b)) continue;
+      this.currentBody = b;
+      const scary = (b.spec.spikiness ?? 0) >= 0.5 || (b.spec.source === 'photo' && b.spec.mass > 1.75 && b.spec.roundness < 0.45);
+      if (scary) this._setState('scared', 0.9);
+      else this._setState('notice', 0.45);
+      return;
+    }
+  }
+
+  _afterTask() {
+    this.currentBody = null;
+    if (this.queue.length) { this._startNextTask(); return; }
+    if (this.hooks.canBuild && this.hooks.canBuild()) {
+      this._setState('idea', 0.95);
+      return;
+    }
+    this._setState('idle');
+  }
+
+  /* ------------------------------------------------ movement ------------------------------------------------ */
+  _faceDir(dx, dz, dt, rate = 9) {
+    if (Math.abs(dx) + Math.abs(dz) < 1e-5) return;
+    const target = Math.atan2(dx, dz);
+    this.yaw = angleLerp(this.yaw, target, 1 - Math.exp(-rate * dt));
+  }
+
+  _advanceHop(dt, speed) {
+    this.hopDur = clamp(0.4 - speed * 0.06, 0.24, 0.4);
+    this.hopHeight = 0.08 + speed * 0.055;
+    this.hopPhase += dt / this.hopDur;
+    const idx = Math.floor(this.hopPhase);
+    if (idx !== this.hopIndex) {
+      this.hopIndex = idx;
+      this.squashVel -= 1.5 + speed * 0.35;
+      this.audio.play('step');
+    }
+    const f = this.hopPhase - Math.floor(this.hopPhase);
+    this.hopY = Math.sin(f * Math.PI) * this.hopHeight;
+  }
+
+  _stopHop(dt) {
+    this.hopPhase = 0; this.hopIndex = 0;
+    this.hopY = damp(this.hopY, 0, 14, dt);
+  }
+
+  _moveToward(tx, tz, speed, dt, face = true) {
+    const dx = tx - this.pos.x, dz = tz - this.pos.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.001) return 0;
+    const step = Math.min(dist, speed * dt);
+    this.pos.x += (dx / dist) * step;
+    this.pos.z += (dz / dist) * step;
+    if (face) this._faceDir(dx, dz, dt, 10);
+    this._advanceHop(dt, speed);
+    return dist - step;
+  }
+
+  /* ------------------------------------------------ body poking ------------------------------------------------ */
+  _pokeBody(body, strengthMul = 1) {
+    const dx = body.pos.x - this.pos.x, dz = body.pos.z - this.pos.z;
+    const d = Math.hypot(dx, dz) || 1;
+    const nx = dx / d, nz = dz / d;
+    const power = this.genome.stats?.power ?? 1;
+    const impulseMag = (1.35 + 1.1 * power) * strengthMul;
+    this.physics.applyImpulse(body, new THREE.Vector3(nx * impulseMag, 0.55, nz * impulseMag));
+    this.squashVel -= 2.8;
+    const el = body.spec.elasticity ?? 0.2;
+    if (el > 0.5) this.audio.play('boing', { pitch: 0.8 + Math.random() * 0.5 });
+    else {
+      this.audio.play('hit', { strength: 0.45 + power * 0.3 });
+    }
+    this.effects.burst(new THREE.Vector3(body.pos.x, body.pos.y, body.pos.z), {
+      count: 3, colors: ['#fff2cf', body.spec.colors?.[0] || '#ffe3a6'], speed: 0.7, up: 0.8, size: 0.3, life: 0.45, spread: 0.15,
+    });
+    // pet recoil: objects resist being pushed
+    const resist = clamp(body.mass / 2.4, 0.05, 0.85);
+    this.pos.x -= nx * resist * 0.12;
+    this.pos.z -= nz * resist * 0.12;
+  }
+
+  /* ------------------------------------------------ main update ------------------------------------------------ */
+  update(dt, cameraPos) {
+    this.t += dt;
+    this.stateT += dt;
+    if (cameraPos) this.camPos = cameraPos;
+
+    switch (this.state) {
+      case 'idle': this._updateIdle(dt); break;
+      case 'wander': this._updateWander(dt); break;
+      case 'fuss': this._updateFuss(dt); break;
+      case 'notice': this._updateNotice(dt); break;
+      case 'scared': this._updateScared(dt); break;
+      case 'approach': this._updateApproach(dt); break;
+      case 'inspect': this._updateInspect(dt); break;
+      case 'delight':
+        this._stopHop(dt);
+        this.hopY = Math.abs(Math.sin((this.stateT / 0.34) * Math.PI)) * 0.24;
+        this.spinY = easeOutCubic(this.stateT / this.stateDur) * TAU;
+        if (this.stateT >= this.stateDur) { this.spinY = 0; this._afterTask(); }
+        break;
+      case 'grumpy':
+        this._stopHop(dt);
+        if (this.stateT >= this.stateDur) this._afterTask();
+        break;
+      case 'idea': this._updateIdea(dt); break;
+      case 'buildWatch': this._updateBuildWatch(dt); break;
+      case 'play': this._updatePlay(dt); break;
+      case 'proud':
+        this._stopHop(dt);
+        if (this.stateT > 0.25 && this.stateT < 0.45) this.hopY = Math.sin(((this.stateT - 0.25) / 0.2) * Math.PI) * 0.14;
+        else if (this.stateT >= 0.45) this.hopY = 0;
+        if (this.stateT >= this.stateDur) {
+          if (this.hooks.isReady && this.hooks.isReady()) {
+            this._setState('evolveReady');
+          } else this._setState('idle');
+        }
+        break;
+      case 'evolveReady': this._updateEvolveReady(dt); break;
+      case 'confused':
+        this._stopHop(dt);
+        if (this.stateT >= this.stateDur) {
+          this._setState(this._prevState === 'evolveReady' ? 'evolveReady' : 'idle');
+          this._prevState = null;
+        }
+        break;
+      case 'evolveCharge': this._updateEvolveCharge(dt); break;
+      case 'evolved':
+        this._stopHop(dt);
+        this.hopY = Math.abs(Math.sin((this.stateT / 0.4) * Math.PI)) * 0.22 * Math.max(0, 1 - this.stateT / 1.1);
+        this.spinY = easeOutCubic(this.stateT / 0.9) * TAU;
+        if (this.stateT >= this.stateDur) { this.spinY = 0; this._setState('idle'); }
+        break;
+      case 'lonely': this._updateLonely(dt); break;
+      case 'sleep': this._updateSleep(dt); break;
+      case 'wake':
+        this._stopHop(dt);
+        if (this.stateT >= this.stateDur) {
+          if (this.queue.length) this._startNextTask(); else this._setState('idle');
+        }
+        break;
+      default: break;
+    }
+
+    // face the player while showing off (proud / ready to evolve / freshly evolved)
+    if (this.camPos && ['proud', 'evolveReady', 'evolved', 'confused'].includes(this.state) && this.stateT > 0.15) {
+      this._faceDir(this.camPos.x - this.pos.x, this.camPos.z - this.pos.z, dt, 4.5);
+    }
+
+    this._updateVisuals(dt);
+  }
+
+  _updateIdle(dt) {
+    this._stopHop(dt);
+    this.idleT += dt;
+    if (this.queue.length) { this._startNextTask(); return; }
+    const bodies = this.getBodies();
+    // periodic little look around
+    const cam = this.camPos || new THREE.Vector3(0, 2.6, 5.2);
+    const lookPhase = Math.sin(this.t * 0.45);
+    this.lookTarget.set(this.pos.x + lookPhase * 1.4, 0.6 + Math.sin(this.t * 0.3) * 0.2, this.pos.z + 1.6);
+    if (Math.sin(this.t * 0.31 + 1) > 0.75) this.lookTarget.copy(cam);
+    if (this.idleT > this.nextWander && !bodies.length) {
+      this._setState('wander');
+      return;
+    }
+    if (this.idleT > 5 && bodies.length) {
+      this._setState('fuss');
+      return;
+    }
+    if (!bodies.length && this.idleT > 22) { this._setState('lonely'); return; }
+  }
+
+  _updateWander(dt) {
+    const p = this.phase;
+    const rem = this._moveToward(p.tx, p.tz, 0.95, dt);
+    this.lookTarget.set(p.tx, 0.5, p.tz);
+    if (rem < 0.08 || this.stateT > 3.2) { this._setState('idle'); }
+  }
+
+  _updateFuss(dt) {
+    const p = this.phase;
+    if (!p.body || !this.getBodies().includes(p.body)) { this._setState('idle'); return; }
+    const b = p.body;
+    const dx = b.pos.x - this.pos.x, dz = b.pos.z - this.pos.z;
+    const dist = Math.hypot(dx, dz);
+    const reach = this.colliderR + b.r + 0.12;
+    this.lookTarget.set(b.pos.x, b.pos.y, b.pos.z);
+    if (p.stage === 'go') {
+      const nx = dx / (dist || 1), nz = dz / (dist || 1);
+      const tx = b.pos.x - nx * reach, tz = b.pos.z - nz * reach;
+      const rem = this._moveToward(tx, tz, 1.6, dt);
+      if (rem < 0.08 || dist < reach + 0.05) { p.stage = 'nuzzle'; p.t = 0; this.audio.play('curious'); }
+      if (this.stateT > 6) this._setState('idle');
+    } else {
+      this._stopHop(dt);
+      this._faceDir(dx, dz, dt, 8);
+      p.t += dt;
+      if (Math.random() < dt * 3) this.effects.burst(new THREE.Vector3(b.pos.x, b.pos.y + 0.2, b.pos.z), { count: 2, colors: ['#ffe9b0', this.genome.palette.accent], speed: 0.5, up: 0.9, size: 0.3, life: 0.6, spread: 0.2 });
+      if (p.t > 1.6) this._setState('idle');
+    }
+  }
+
+  _updateNotice(dt) {
+    const b = this.currentBody;
+    if (!b) { this._afterTask(); return; }
+    this._stopHop(dt);
+    const dx = b.pos.x - this.pos.x, dz = b.pos.z - this.pos.z;
+    this._faceDir(dx, dz, dt, 8);
+    this.lookTarget.set(b.pos.x, b.pos.y, b.pos.z);
+    if (this.stateT >= this.stateDur) this._setState('approach');
+  }
+
+  _updateScared(dt) {
+    const b = this.currentBody;
+    if (!b) { this._afterTask(); return; }
+    const dx = this.pos.x - b.pos.x, dz = this.pos.z - b.pos.z;
+    const d = Math.hypot(dx, dz) || 1;
+    if (!this.phase.jumped && this.stateT > 0.08) {
+      this.phase.jumped = true;
+      this.squashVel -= 3.5;
+    }
+    if (this.stateT < 0.4) {
+      this._moveToward(this.pos.x + (dx / d) * 1.6, this.pos.z + (dz / d) * 1.6, 2.6, dt, false);
+      this._faceDir(-dx, -dz, dt, 14);
+    } else {
+      this._stopHop(dt);
+      this._faceDir(b.pos.x - this.pos.x, b.pos.z - this.pos.z, dt, 8);
+    }
+    this.lookTarget.set(b.pos.x, b.pos.y, b.pos.z);
+    if (this.stateT >= this.stateDur) this._setState('notice', 0.4);
+  }
+
+  _updateApproach(dt) {
+    const b = this.currentBody;
+    if (!b) { this._afterTask(); return; }
+    const dx = b.pos.x - this.pos.x, dz = b.pos.z - this.pos.z;
+    const dist = Math.hypot(dx, dz);
+    const reach = this.colliderR + b.r + 0.14;
+    this.lookTarget.set(b.pos.x, b.pos.y, b.pos.z);
+    if (dist > reach) {
+      const nx = dx / (dist || 1), nz = dz / (dist || 1);
+      const tx = b.pos.x - nx * reach, tz = b.pos.z - nz * reach;
+      const rem = this._moveToward(tx, tz, 2.35, dt);
+      if (rem < 0.07) this._startInspect(b);
+    } else {
+      this._startInspect(b);
+    }
+    if (this.stateT > 6) this._startInspect(b);
+  }
+
+  _startInspect(b) {
+    this.hopY = 0; this.hopPhase = 0; this.hopIndex = 0;
+    this._setState('inspect', 2.0 + (b.spec.roundness > 0.6 ? 0.4 : 0));
+    this.phase = {
+      t: 0, pokeT: 0.25, pokes: 0, startPos: b.pos.clone(), moved: false,
+      type: this._inspectType(b), side: Math.sign(Math.random() - 0.5) || 1, relocated: false,
+    };
+    this.audio.play('curious');
+    this.lookTarget.set(b.pos.x, b.pos.y, b.pos.z);
+  }
+
+  _inspectType(b) {
+    const s = b.spec;
+    if ((s.softness ?? 0) >= 0.75 && (s.elasticity ?? 0) < 0.75) return 'nuzzle';
+    if ((s.roundness ?? 0) >= 0.6 && (b.rollFactor ?? 0) >= 0.45) return 'roll';
+    if ((s.length ?? 0) >= 0.6) return 'long';
+    if ((s.spikiness ?? 0) >= 0.42) return 'careful';
+    return 'poke';
+  }
+
+  _updateInspect(dt) {
+    const b = this.currentBody;
+    const p = this.phase;
+    if (!b || !this.getBodies().includes(b)) { this._afterTask(); return; }
+    const dx = b.pos.x - this.pos.x, dz = b.pos.z - this.pos.z;
+    const dist = Math.hypot(dx, dz);
+    const reach = this.colliderR + b.r + 0.12;
+    this.lookTarget.set(b.pos.x, b.pos.y, b.pos.z);
+    if (!this.currentBodyStartPos) this.currentBodyStartPos = b.pos.clone();
+    if (b.pos.distanceTo(p.startPos) > 0.16) p.moved = true;
+    p.pokeT -= dt;
+
+    const face = () => this._faceDir(b.pos.x - this.pos.x, b.pos.z - this.pos.z, dt, 10);
+
+    if (p.type === 'nuzzle') {
+      // rub against it, happy squints
+      if (dist > reach + 0.02) {
+        const nx = dx / dist, nz = dz / dist;
+        this._moveToward(b.pos.x - nx * reach, b.pos.z - nz * reach, 1.6, dt);
+      } else {
+        this._stopHop(dt);
+        face();
+        if (p.pokeT <= 0) {
+          p.pokeT = 0.45;
+          this.squashVel -= 0.8;
+          this.effects.burst(new THREE.Vector3(b.pos.x, b.pos.y + 0.25, b.pos.z), { count: 2, colors: ['#ffe9b0', b.spec.colors?.[0] || '#fff'], speed: 0.4, up: 0.7, size: 0.28, life: 0.5, spread: 0.15 });
+        }
+      }
+    } else if (p.type === 'roll') {
+      const nx = dx / (dist || 1), nz = dz / (dist || 1);
+      if (dist > reach) {
+        this._moveToward(b.pos.x - nx * reach, b.pos.z - nz * reach, 2.3, dt);
+      } else {
+        this._stopHop(dt); face();
+        if (p.pokeT <= 0) {
+          p.pokeT = 0.55;
+          this._pokeBody(b, 0.95);
+          p.pokes++;
+        }
+      }
+    } else if (p.type === 'long') {
+      // poke one end, walk around to the other end, poke again
+      const end = new THREE.Vector3(
+        b.pos.x + (b.upright ? 1 : p.side) * 0.28, 0, b.pos.z
+      );
+      const isSecond = p.pokes >= 1;
+      const sideSign = isSecond ? -p.side : p.side;
+      const tx = b.pos.x + sideSign * (b.r + this.colliderR + 0.1);
+      const tz = b.pos.z + sideSign * 0.1;
+      const dToSpot = Math.hypot(tx - this.pos.x, tz - this.pos.z);
+      if (dToSpot > 0.14) {
+        this._moveToward(tx, tz, 1.8, dt);
+      } else {
+        this._stopHop(dt); face();
+        if (p.pokeT <= 0 && p.pokes < 2) {
+          p.pokeT = 0.75;
+          this._pokeBody(b, 0.9);
+          p.pokes++;
+        }
+      }
+    } else {
+      // poke / careful
+      if (dist > reach) {
+        const nx = dx / dist, nz = dz / dist;
+        this._moveToward(b.pos.x - nx * reach, b.pos.z - nz * reach, 1.7, dt);
+      } else {
+        this._stopHop(dt); face();
+        if (p.pokeT <= 0 && (p.type !== 'careful' || p.pokes < 1)) {
+          p.pokeT = p.type === 'careful' ? 1.0 : 0.65;
+          this._pokeBody(b, p.type === 'careful' ? 0.7 : 0.95);
+          p.pokes++;
+        }
+      }
+    }
+
+    if (this.stateT >= this.stateDur) {
+      // done observing
+      b.observed = true;
+      this.audio.play('pop');
+      this.effects.ring(new THREE.Vector3(b.pos.x, 0.04, b.pos.z), { color: b.spec.colors?.[0] || '#ffe3a6', from: 0.2, to: 0.9, dur: 0.5, opacity: 0.6 });
+      this.hooks.onObserved && this.hooks.onObserved(b);
+      const s = b.spec;
+      const happy = p.moved || p.type === 'nuzzle' || (s.elasticity ?? 0) > 0.45;
+      if (happy) this._setState('delight', 0.65);
+      else this._setState('grumpy', 0.8);
+    }
+  }
+
+  _updateIdea(dt) {
+    this._stopHop(dt);
+    // step back from the pile, look at objects, then a tiny "aha" hop
+    const bodies = this.getBodies();
+    if (bodies.length) {
+      let cx = 0, cz = 0;
+      for (const b of bodies) { cx += b.pos.x; cz += b.pos.z; }
+      cx /= bodies.length; cz /= bodies.length;
+      this.lookTarget.set(cx, 0.4, cz);
+      const dx = this.pos.x - cx, dz = this.pos.z - cz;
+      const d = Math.hypot(dx, dz) || 1;
+      if (this.stateT < 0.45 && d < 1.8) {
+        this._moveToward(this.pos.x + (dx / d) * 2.2, this.pos.z + (dz / d) * 2.2, 1.4, dt, false);
+      }
+    }
+    if (this.stateT > 0.55 && this.stateT < 0.85) {
+      this.lookTarget.set(this.home.x, 1.0, this.home.z);
+    }
+    if (!this.phase.burst && this.stateT > 0.6) {
+      this.phase.burst = true;
+      this.squashVel -= 2.0;
+      this.effects.burst(this._center(), { count: 10, colors: ['#fff1c4', this.genome.palette.accent, this.genome.palette.secondary], speed: 1.2, up: 1.5, size: 0.45, life: 0.8, spread: 0.2 });
+      this.audio.play('chime');
+    }
+    if (this.stateT >= this.stateDur) {
+      const built = this.hooks.requestStructures && this.hooks.requestStructures();
+      if (built) this._setState('buildWatch', 1.65);
+      else this._setState('idle');
+    }
+  }
+
+  _updateBuildWatch(dt) {
+    this._stopHop(dt);
+    // look at the freshly built structure
+    if (this.hooks.getStructureCenter) {
+      const c = this.hooks.getStructureCenter();
+      if (c) {
+        this.lookTarget.copy(c);
+        this._faceDir(c.x - this.pos.x, c.z - this.pos.z, dt, 5);
+      }
+    }
+    // tiny proud nods while pieces drop
+    if (this.stateT > this.stateDur) {
+      this._startPlay();
+    }
+  }
+
+  _startPlay() {
+    const s = this.hooks.getPlayStructure && this.hooks.getPlayStructure();
+    if (!s) { this._setState('proud', 0.8); return; }
+    this._setState('play');
+    this.phase = { s, stage: 'go', t: 0, data: null, hop: null };
+    this.audio.play('curious');
+  }
+
+  _structurePoint(s, local) {
+    // local → world (group has position + rotation.y)
+    const v = local.clone();
+    v.applyAxisAngle(new THREE.Vector3(0, 1, 0), s.group.rotation.y);
+    v.x += s.group.position.x; v.z += s.group.position.z;
+    return v;
+  }
+
+  _updatePlay(dt) {
+    const p = this.phase;
+    const s = p.s;
+    if (!s) { this._setState('proud', 0.8); return; }
+    if (!Number.isFinite(this.pos.x) || !Number.isFinite(this.pos.z) || !Number.isFinite(this.baseY)) {
+      this.pos.x = this.home.x; this.pos.z = this.home.z; this.baseY = 0;
+      this._setState('proud', 0.8);
+      return;
+    }
+    p.t += dt;
+    const kind = s.play.kind;
+
+    if (p.stage === 'go') {
+      const target = this._structurePoint(s, s.play.approach);
+      this.lookTarget.set(target.x, 0.4, target.z);
+      const rem = this._moveToward(target.x, target.z, 2.0, dt);
+      if (rem < 0.1 || p.t > 4) { p.stage = 'act'; p.t = 0; p.data = this._initPlayData(s); }
+      return;
+    }
+    if (p.stage === 'act') {
+      if (kind === 'rail') this._playRail(dt, p, s);
+      else if (kind === 'bumper') this._playBumper(dt, p, s);
+      else this._playTower(dt, p, s);
+    }
+  }
+
+  _initPlayData(s) {
+    if (s.play.kind === 'rail') return { u: 0.0, phase: 'climb', t: 0 };
+    if (s.play.kind === 'bumper') return { bounces: 0, next: 0, t: 0, start: { x: this.pos.x, z: this.pos.z } };
+    return { step: 0, next: 0, t: 0, start: { x: this.pos.x, z: this.pos.z } };
+  }
+
+  _playRail(dt, p, s) {
+    const d = p.data;
+    const L = s.play.L, H = s.play.H;
+    const dir = { x: s.ramp.dir.x, z: s.ramp.dir.z };
+    const low = s.ramp.low;
+    const worldAtU = (u) => ({
+      x: low.x + dir.x * u * L,
+      z: low.z + dir.z * u * L,
+      y: H * clamp(u, 0, 1),
+    });
+    if (d.phase === 'climb') {
+      d.u += dt * 0.72; // ~1.3s to climb
+      const w = worldAtU(d.u);
+      this.pos.x = w.x; this.pos.z = w.z; this.baseY = w.y;
+      this._faceDir(dir.x, dir.z, dt, 14);
+      this._advanceHop(dt, 1.5);
+      this.lookTarget.set(w.x + dir.x * 0.5, w.y + 0.6, w.z + dir.z * 0.5);
+      if (d.u >= 0.94) {
+        d.phase = 'top'; d.t = 0; this.baseY = H * 0.94;
+        this.hopY = 0; this.hopPhase = 0;
+        this.audio.play('proud');
+        this.effects.burst(new THREE.Vector3(w.x, w.y + 0.8, w.z), { count: 6, colors: ['#fff1c4', '#fff'], speed: 0.9, up: 1.2, size: 0.4, life: 0.7 });
+      }
+    } else if (d.phase === 'top') {
+      d.t += dt;
+      this._stopHop(dt);
+      this._faceDir(-dir.x, -dir.z, dt, 12);
+      this.lookTarget.copy(this.camPos || new THREE.Vector3(0, 2, 5));
+      if (d.t > 0.55) {
+        d.phase = 'slide'; d.t = 0; d.u = 0.94;
+        this.audio.play('whoosh');
+      }
+    } else if (d.phase === 'slide') {
+      d.t += dt;
+      const k = Math.min(1, d.t / 0.85);
+      d.u = lerp(0.94, -0.3, k * k * 0.92 + k * 0.08);
+      const w = worldAtU(d.u);
+      this.pos.x = w.x; this.pos.z = w.z;
+      this.baseY = Math.max(0, w.y);
+      this._faceDir(dir.x, dir.z, dt, 12);
+      this.hopY = 0;
+      this.spinY = 0;
+      this.squashVel += dt * 0.5; // slight stretch while sliding
+      this.lookTarget.set(w.x + dir.x, w.y + 0.4, w.z + dir.z);
+      if (k >= 1) {
+        this.baseY = 0;
+        this.squashVel -= 3.2;
+        this.audio.play('happy');
+        this.effects.burst(new THREE.Vector3(this.pos.x, 0.4, this.pos.z), { count: 12, colors: ['#fff1c4', this.genome.palette.accent, this.genome.palette.secondary], speed: 1.6, up: 1.8, size: 0.5, life: 0.9 });
+        this.effects.ring(new THREE.Vector3(this.pos.x, 0.04, this.pos.z), { color: '#ffe9b0', from: 0.2, to: 1.6, dur: 0.6 });
+        this._setState('proud', 0.95);
+      }
+    }
+  }
+
+  _playBumper(dt, p, s) {
+    const d = p.data;
+    const padWorld = this._structurePoint(s, s.play.pad);
+    d.t += dt;
+    const hopDur = 0.5;
+    if (d.bounces === 0 && d.next === 0) {
+      // first jump from wherever we stand onto the pad
+      d.from = { x: this.pos.x, z: this.pos.z };
+      d.next = hopDur;
+    }
+    const heights = [1.15, 0.85, 0.5, 0.0];
+    const totalHops = 3; // bounces on the pad
+    const k = clamp(d.t / hopDur, 0, 1);
+    if (d.bounces < totalHops + 1) {
+      const from = d.bounces === 0 ? d.from : padWorld;
+      const to = d.bounces < totalHops ? padWorld : { x: padWorld.x - 1.05, z: padWorld.z + 0.65 };
+      const height = d.bounces === 0 ? 0.55 : heights[Math.min(d.bounces, heights.length - 1)];
+      this.pos.x = lerp(from.x, to.x, k);
+      this.pos.z = lerp(from.z, to.z, k);
+      const baseY = d.bounces === 0 ? 0 : (d.bounces < totalHops ? 0.62 : lerp(0.62, 0, k));
+      this.baseY = baseY;
+      this.hopY = Math.sin(k * Math.PI) * height;
+      this.spinY = 0;
+      this._faceDir(to.x - from.x, to.z - from.z, dt, 12);
+      this.lookTarget.copy(padWorld).add(new THREE.Vector3(0, 0.5, 0));
+      if (k >= 1) {
+        d.bounces++;
+        d.t = 0;
+        if (d.bounces <= totalHops) {
+          s.hit && s.hit();
+          this.squashVel -= 3.4;
+          this.audio.play('boing', { pitch: 1 + d.bounces * 0.18 });
+          this.effects.burst(new THREE.Vector3(this.pos.x, this.baseY + 0.3, this.pos.z), { count: 5, colors: ['#fff1c4', this.genome.palette.accent], speed: 1.0, up: 1.4, size: 0.4, life: 0.6 });
+        } else {
+          this.baseY = 0;
+          this.squashVel -= 2.6;
+          this.audio.play('happy');
+          this.effects.ring(new THREE.Vector3(this.pos.x, 0.04, this.pos.z), { color: '#ffe9b0', from: 0.2, to: 1.4, dur: 0.5 });
+          this._setState('proud', 0.95);
+        }
+      }
+    }
+  }
+
+  _playTower(dt, p, s) {
+    const d = p.data;
+    const steps = s.play.steps;
+    d.t += dt;
+    const hopDur = 0.42;
+    if (d.step < steps.length) {
+      if (d.next === 0) {
+        d.from = new THREE.Vector3(this.pos.x, this.baseY, this.pos.z);
+        d.to = this._structurePoint(s, steps[d.step]);
+        d.next = hopDur;
+      }
+      const k = clamp(d.t / hopDur, 0, 1);
+      this.pos.x = lerp(d.from.x, d.to.x, easeInOutQuad(k));
+      this.pos.z = lerp(d.from.z, d.to.z, easeInOutQuad(k));
+      this.baseY = lerp(d.from.y, d.to.y, easeInOutQuad(k));
+      this.hopY = Math.sin(k * Math.PI) * 0.26;
+      this._faceDir(d.to.x - d.from.x, d.to.z - d.from.z, dt, 14);
+      this.lookTarget.set(d.to.x, d.to.y + 0.6, d.to.z);
+      if (k >= 1) {
+        d.step++; d.t = 0; d.next = 0;
+        this.squashVel -= 2.2;
+        this.audio.play('step');
+      }
+    } else if (d.step === steps.length) {
+      // pause on top, proud
+      d.step++;
+      d.t = 0;
+      this.hopY = 0;
+      this.audio.play('proud');
+      this.effects.burst(this._center(), { count: 8, colors: ['#fff1c4', '#fff'], speed: 1.0, up: 1.4, size: 0.45, life: 0.8 });
+    } else if (d.step === steps.length + 1) {
+      if (d.t > 0.55) {
+        d.step++; d.t = 0;
+        d.from = new THREE.Vector3(this.pos.x, this.baseY, this.pos.z);
+        d.to = this._structurePoint(s, s.play.jumpOff);
+        d.to.y = 0;
+      }
+      this._stopHop(dt);
+      this.lookTarget.copy(this.camPos || new THREE.Vector3(0, 2, 5));
+    } else {
+      const k = clamp(d.t / 0.75, 0, 1);
+      this.pos.x = lerp(d.from.x, d.to.x, k);
+      this.pos.z = lerp(d.from.z, d.to.z, k);
+      this.baseY = lerp(d.from.y, d.to.y, k * k);
+      this.hopY = Math.sin(k * Math.PI) * 0.75;
+      this.spinY = k * TAU;
+      this.lookTarget.set(this.pos.x, this.baseY + this.hopY + 0.4, this.pos.z + 0.5);
+      if (k >= 1) {
+        this.spinY = 0; this.baseY = 0;
+        this.squashVel -= 3.8;
+        this.audio.play('happy');
+        this.effects.burst(new THREE.Vector3(this.pos.x, 0.4, this.pos.z), { count: 14, colors: ['#fff1c4', this.genome.palette.accent, this.genome.palette.secondary], speed: 1.7, up: 2.0, size: 0.5, life: 0.9 });
+        this.effects.ring(new THREE.Vector3(this.pos.x, 0.04, this.pos.z), { color: '#ffe9b0', from: 0.25, to: 1.8, dur: 0.6 });
+        this._setState('proud', 0.95);
+      }
+    }
+  }
+
+  _updateEvolveReady(dt) {
+    this._stopHop(dt);
+    if (this.queue.length) { this.notifyReady(false); this._startNextTask(); return; }
+    this.ringTimer += dt;
+    this.shiverTimer += dt;
+    const cam = this.camPos || new THREE.Vector3(0, 2, 5);
+    this.lookTarget.copy(cam);
+    if (this.ringTimer > 2.4) {
+      this.ringTimer = 0;
+      this.effects.ring(this._ground(), { color: this.genome.palette.accent, from: 0.45, to: 1.5, dur: 0.9, opacity: 0.5 });
+      this.squashVel -= 0.9;
+    }
+  }
+
+  _updateEvolveCharge(dt) {
+    const p = this.phase;
+    this._stopHop(dt);
+    const k = clamp(this.stateT / this.stateDur, 0, 1);
+    this.lift = easeInOutQuad(k) * 0.5;
+    this.spinY = k * TAU * 1.5;
+    if (!p.burst && k > 0.62) {
+      p.burst = true;
+      this.effects.ring(this._ground(), { color: '#fff2c8', from: 0.5, to: 2.2, dur: 1.1, opacity: 0.85 });
+      this.effects.burst(this._center(), { count: 16, colors: [this.genome.palette.accent, '#fff3cf', '#fff'], speed: 1.2, up: 1.6, size: 0.45, life: 0.9, spread: 0.45, gravity: -0.5 });
+    }
+    if (this.stateT >= this.stateDur) {
+      const next = this.pendingGenome;
+      this.pendingGenome = null;
+      this.lift = 0;
+      this.spinY = 0;
+      this.applyGenome(next);
+      this._setState('evolved', 1.45);
+      this.hooks.onEvolved && this.hooks.onEvolved(next);
+    }
+  }
+
+  _updateLonely(dt) {
+    this._stopHop(dt);
+    this.lookTarget.set(this.pos.x + 0.6, 0.0, this.pos.z + 1.2);
+    if (this.getBodies().length || this.queue.length) { this._setState('idle'); return; }
+    if (this.stateT > 7) this._setState('sleep');
+  }
+
+  _updateSleep(dt) {
+    this._stopHop(dt);
+    if (this.queue.length || this.getBodies().length) {
+      // new thing arrived → wake with a start
+      this._setState('wake', 0.7);
+    }
+  }
+
+  /* ------------------------------------------------ visual pose / eyes ------------------------------------------------ */
+  _updateVisuals(dt) {
+    // squash & stretch spring
+    this.squashVel += (-K_SQUASH * this.squash - C_SQUASH * this.squashVel) * dt;
+    this.squash += this.squashVel * dt;
+    this.squash = clamp(this.squash, -0.42, 0.45);
+
+    const st = this.state;
+    const t = this.stateT;
+    const cam = this.camPos || new THREE.Vector3(0, 2.6, 5.2);
+
+    // defaults
+    let tiltX = 0, tiltZ = 0, eyeOpen = 1, eyeWide = 1, smile = 1, armRaise = 0, tremble = 0, scaleY = 0, blush = 0.38;
+    let lieTarget = 0;
+
+    switch (st) {
+      case 'idle': {
+        tiltZ = Math.sin(this.t * 1.3) * 0.035;
+        if (this.idleT > 12) { eyeOpen = 0.7; smile = 0.6; }
+        break;
+      }
+      case 'notice':
+        tiltZ = Math.sin(t * 9) * 0.11;
+        eyeWide = 1.12;
+        break;
+      case 'scared':
+        tremble = 1;
+        eyeWide = 1.3;
+        eyeOpen = 1.1;
+        smile = -1;
+        tiltX = t < 0.42 ? 0.22 : 0.08;
+        break;
+      case 'approach':
+        tiltX = 0.1;
+        eyeWide = 1.08;
+        break;
+      case 'inspect': {
+        const p = this.phase;
+        tiltX = 0.12;
+        eyeWide = 1.05;
+        if (p) {
+          if (p.type === 'nuzzle') {
+            tiltZ = Math.sin(this.t * 10) * 0.13;
+            eyeOpen = 0.32; smile = 1.3; blush = 0.7;
+          } else if (p.type === 'careful') {
+            eyeWide = 1.18; tiltX = 0.16;
+          } else {
+            tiltZ = Math.sin(this.t * 5) * 0.08;
+          }
+          // lunge lunge right after a poke
+          if (p.pokes > 0 && p.pokeT > 0.42 && p.pokeT < 0.55) tiltX = 0.3;
+        }
+        break;
+      }
+      case 'delight':
+        eyeOpen = 0.3; smile = 1.35; blush = 0.75; armRaise = 1; tiltZ = Math.sin(t * 20) * 0.05;
+        break;
+      case 'grumpy':
+        tremble = 0.7;
+        tiltZ = Math.sin(t * 26) * 0.16 * Math.max(0, 1 - t / this.stateDur);
+        eyeOpen = 0.55; smile = -1; blush = 0.15;
+        break;
+      case 'idea':
+        tiltZ = Math.sin(t * 6.5) * 0.17;
+        eyeWide = 1.15; t < 0.7 ? (eyeWide = 1.05) : null;
+        break;
+      case 'buildWatch': {
+        tiltX = 0.01;
+        if (Math.sin(t * 4.6) > 0.6) { eyeOpen = 0.35; smile = 1.2; }
+        armRaise = Math.max(0, Math.sin(Math.min(1, t / 1.4) * Math.PI)) * 0.8;
+        break;
+      }
+      case 'play': {
+        const p = this.phase;
+        eyeWide = 1.1;
+        smile = 1.25;
+        if (p && p.s && p.s.play.kind === 'rail' && p.data && p.data.phase === 'slide') {
+          scaleY = 0.05; eyeOpen = 0.4;
+        }
+        if (p && p.s && p.s.play.kind === 'bumper') { eyeOpen = 0.45; armRaise = 1; }
+        if (p && p.s && p.s.play.kind === 'tower') {
+          armRaise = 0.5;
+          if (p.data && p.data.step > p.s.play.steps.length) { eyeOpen = 0.4; }
+        }
+        break;
+      }
+      case 'proud':
+        scaleY = 0.03;
+        tiltX = -0.1;
+        eyeOpen = 0.42; smile = 1.3; blush = 0.6;
+        armRaise = 0.85;
+        break;
+      case 'evolveReady': {
+        const pulse = 0.5 + 0.5 * Math.sin(this.t * 3.0);
+        tremble = 0.35 + 0.35 * Math.sin(this.t * 5.1);
+        scaleY = Math.sin(this.t * 2.6) * 0.025;
+        tiltZ = Math.sin(this.t * 1.4) * 0.04;
+        eyeWide = 1.08;
+        blush = 0.55;
+        // shiver burst every ~2.4s
+        const ph = this.shiverTimer % 2.4;
+        if (ph < 0.28) tremble = 1;
+        break;
+      }
+      case 'confused':
+        tiltZ = Math.sin(Math.min(1, t / 0.25) * Math.PI * 0.5) * 0.32 * (t < 0.6 ? 1 : 1 - (t - 0.6) / 0.25);
+        eyeWide = 0.95; eyeOpen = 0.9; smile = 0;
+        break;
+      case 'evolveCharge': {
+        const k = clamp(t / this.stateDur, 0, 1);
+        tremble = 0.6 + k * 2.2;
+        eyeOpen = clamp(1.2 - k * 0.8, 0.15, 1);
+        tiltX = -0.08 * k;
+        break;
+      }
+      case 'evolved':
+        scaleY = 0.03;
+        eyeOpen = 0.35; smile = 1.4; blush = 0.8; armRaise = 1;
+        break;
+      case 'lonely':
+        tiltX = 0.18;
+        tiltZ = Math.sin(this.t * 0.9) * 0.06;
+        eyeOpen = 0.6; smile = -0.4; blush = 0.15;
+        scaleY = -0.03;
+        break;
+      case 'sleep':
+        lieTarget = 1;
+        eyeOpen = 0;
+        smile = 0.2;
+        tremble = 0;
+        break;
+      case 'wake':
+        lieTarget = 0;
+        scaleY = Math.sin((t / this.stateDur) * Math.PI) * 0.04;
+        eyeOpen = 0.6 + 0.4 * (t / this.stateDur);
+        break;
+      default: break;
+    }
+
+    // blinking
+    this.blinkTimer -= dt;
+    if (this.blinkTimer <= 0) {
+      this.blinkTimer = 2.2 + Math.random() * 3.6;
+      this._blinkT = 0.14;
+    }
+    if (this._blinkT > 0) {
+      this._blinkT -= dt;
+      if (st !== 'sleep') eyeOpen *= 0.08;
+    }
+
+    this.eyeOpen = damp(this.eyeOpen, eyeOpen, 16, dt);
+    this.eyeWide = damp(this.eyeWide, eyeWide, 12, dt);
+    this.mouthSmile = damp(this.mouthSmile, smile, 12, dt);
+    this.armRaise = damp(this.armRaise, armRaise, 10, dt);
+    this.lie = damp(this.lie, lieTarget, 5.5, dt);
+    this.tiltX = damp(this.tiltX, tiltX, 10, dt);
+    this.tiltZ = damp(this.tiltZ, tiltZ, 12, dt);
+    this.blushV = damp(this.blushV ?? blush, blush, 8, dt);
+
+    // breathing
+    const breath = st === 'sleep' ? Math.sin(this.t * 1.5) * 0.035 : Math.sin(this.t * 2.4) * 0.017;
+    let sy = clamp(1 + this.squash + breath + scaleY, 0.45, 1.75);
+    const sxz = 1 / Math.sqrt(sy);
+    this.squashG.scale.set(sxz, sy, sxz);
+
+    // root transform
+    const jx = tremble ? (Math.random() - 0.5) * 0.035 * tremble : 0;
+    const jz = tremble ? (Math.random() - 0.5) * 0.035 * tremble : 0;
+    const jr = tremble ? (Math.random() - 0.5) * 0.06 * tremble : 0;
+    this.root.position.set(this.pos.x + jx, this.baseY + this.hopY + this.lift, this.pos.z + jz);
+    this.root.rotation.y = this.yaw;
+
+    this.squashG.position.y = -this.lie * (this.bodyCenterY - this.colliderR * 0.82);
+    this.pivotG.rotation.set(this.tiltX + this.lie * -1.32 + jr, this.spinY, this.tiltZ + jr * 0.6);
+
+    // creature details
+    const c = this.creature;
+    if (c) {
+      // eyes
+      this.root.updateMatrixWorld(true);
+      const localTarget = this.root.worldToLocal(this.lookTarget.clone());
+      localTarget.y -= this.bodyCenterY;
+      for (const key of ['left', 'right']) {
+        const eye = c.eyes[key];
+        const dir = localTarget.clone().sub(eye.holder.position).normalize();
+        const px = clamp(dir.x * 1.7, -0.8, 0.8);
+        const py = clamp(dir.y * 1.7, -0.55, 0.55);
+        const pz = Math.sqrt(Math.max(0.05, 1 - px * px - py * py));
+        const r = eye.r;
+        eye.pupilPivot.position.set(px * r * 0.6, py * r * 0.6, pz * r * 0.6);
+        // eye open scale (blink / sleep / happy)
+        const open = st === 'sleep' ? 0 : clamp(this.eyeOpen, 0, 1.2);
+        const es = Math.max(0.06, open);
+        eye.holder.scale.set(this.eyeWide, es * this.eyeWide, 1);
+      }
+      // mouth smile: rotation.z π = smile, 0 = frown
+      const m = clamp((this.mouthSmile + 1) / 2, 0, 1);
+      c.mouth.rotation.z = lerp(0, Math.PI, m);
+      c.mouth.scale.set(lerp(0.85, 1.25, m), lerp(0.9, 1.05, m), 1);
+      c.blushMat.opacity = this.blushV;
+
+      // antennae spring sway
+      if (c.antennae && c.antennae.length) {
+        c.antennae.forEach((ant, i) => {
+          const sway = Math.sin(this.t * 3.2 + i * 1.4) * 0.1 + this.squashVel * 0.02;
+          ant.rotation.z = ant.userData.baseZ + sway * (i === 0 ? -1 : 1);
+          ant.rotation.x = ant.userData.baseX + Math.cos(this.t * 2.4 + i) * 0.06 - this.tiltX * 0.5;
+        });
+      }
+      // wings flutter
+      if (c.wings && c.wings.length) {
+        const fl = (st === 'delight' || st === 'evolved' || st === 'proud' || this.hopY > 0.02) ? Math.sin(this.t * 26) * 0.7 + 0.5 : Math.sin(this.t * 2) * 0.08;
+        c.wings.forEach((w) => {
+          w.rotation.z = -(fl) * 0.9 * w.userData.side;
+          w.rotation.y = 0.2 * w.userData.side;
+        });
+      }
+      // tail wag
+      if (c.tail) {
+        c.tail.rotation.y = Math.sin(this.t * (st === 'delight' ? 14 : 3.4)) * 0.32;
+        c.tail.rotation.x = Math.sin(this.t * 2.1) * 0.06;
+      }
+      // arms
+      if (c.arms) {
+        c.arms.forEach((arm) => {
+          const side = arm.userData.side;
+          const raise = this.armRaise;
+          arm.rotation.z = side * (0.15 + raise * 1.9) + Math.sin(this.t * 2.2 + side) * 0.04;
+          arm.rotation.x = raise * -0.3;
+        });
+      }
+      // glowing/seeping visuals
+      if (st === 'evolveReady' || st === 'evolveCharge') {
+        const nextAcc = (this.pendingGenome || this.genome).palette.accent;
+        const pulse = 0.5 + 0.5 * Math.sin(this.t * 3.6);
+        if (st === 'evolveReady') {
+          c.bodyMat.emissive.set(this.genome.palette.accent);
+          c.bodyMat.emissiveIntensity = 0.07 + pulse * 0.13;
+          this.soakMat.color.set(this.genome.palette.accent);
+          this.soakMat.opacity = 0.05 + pulse * 0.16;
+        } else {
+          const k = clamp(t / this.stateDur, 0, 1);
+          c.bodyMat.emissive.set('#ffe6ad');
+          c.bodyMat.emissiveIntensity = 0.1 + k * 0.85;
+          this.soakMat.color.set('#fff1c4');
+          this.soakMat.opacity = k * 0.5;
+        }
+      } else {
+        c.bodyMat.emissiveIntensity = damp(c.bodyMat.emissiveIntensity, 0, 8, dt);
+        this.soakMat.opacity = damp(this.soakMat.opacity, 0, 8, dt);
+      }
+    }
+  }
+}
+
+function disposeGroup(group) {
+  const geos = new Set();
+  const mats = new Set();
+  group.traverse((o) => {
+    if (o.isMesh) {
+      if (o.geometry) geos.add(o.geometry);
+      (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => { if (m) mats.add(m); });
+    }
+  });
+  geos.forEach((g) => g.dispose());
+  mats.forEach((m) => m.dispose());
+}
+
