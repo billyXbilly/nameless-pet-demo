@@ -28,7 +28,7 @@ const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerH
 const CAM_BATTLE = { pos: new THREE.Vector3(0, 3.15, 5.9), target: new THREE.Vector3(0, 0.5, 0) };
 function makeHomeCam() {
   const aspect = window.innerWidth / Math.max(1, window.innerHeight);
-  if (aspect < 0.8) return { pos: new THREE.Vector3(0.15, 2.75, 6.25), target: new THREE.Vector3(0, 0.45, 0) };
+  if (aspect < 0.8) return { pos: new THREE.Vector3(0.15, 2.9, 6.8), target: new THREE.Vector3(0, 0.42, 0) };
   if (aspect < 1.15) return { pos: new THREE.Vector3(0.25, 2.5, 5.5), target: new THREE.Vector3(0, 0.5, 0) };
   return { pos: new THREE.Vector3(0.3, 2.55, 5.8), target: new THREE.Vector3(0.05, 0.5, 0) };
 }
@@ -241,7 +241,7 @@ function updateFocusPan(dt) {
     // when the pet has wandered off (or just played on a structure), keep it in frame — especially on narrow phones
     const pr = Math.hypot(pet.pos.x, pet.pos.z);
     if (pr > 0.75) {
-      const k = Math.min(0.82, (pr - 0.3) / pr);
+      const k = Math.min(0.9, (pr - 0.25) / pr);
       desired = new THREE.Vector3(pet.pos.x * k, 0.5, pet.pos.z * k);
     }
   }
