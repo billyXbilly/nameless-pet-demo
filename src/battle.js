@@ -14,7 +14,7 @@ import { makeVirtualObjects } from './objects.js';
    · knockout: big recoil, particles, X / unfocused eyes, sprawled on the white floor
    No HP bars, no words — the stains and dents ARE the fight's trace.
 ================================================================== */
-const PLATFORM_Y = 0.22;
+const PLATFORM_Y = 0.1;
 const PLATFORM_R = 2.5;
 const RING_R = 2.42;
 const K = 170, C = 11;
@@ -252,29 +252,16 @@ class Fighter {
     this.tumbleT = 0;
     this.fainted = false;
     this.cheerT = 0;
-
-    // X-eyes for knockout
-    this.xEyes = [];
-    for (const key of ['left', 'right']) {
-      const eye = this.visual.c.eyes[key];
-      const g = new THREE.Group();
-      const bg = new THREE.BoxGeometry(eye.r * 1.5, eye.r * 0.24, eye.r * 0.16);
-      const bm = new THREE.MeshStandardMaterial({ color: '#1d1815', roughness: 0.4 });
-      const b1 = new THREE.Mesh(bg, bm); b1.rotation.z = Math.PI / 4;
-      const b2 = new THREE.Mesh(bg, bm); b2.rotation.z = -Math.PI / 4;
-      g.add(b1, b2);
-      g.position.set(0, 0, eye.r * 0.95);
-      g.visible = false;
-      eye.holder.add(g);
-      this.xEyes.push(g);
-    }
+    this.maxHp = 100;
+    this.hp = 100;
+    this.hpFlash = 0;
 
     // red bruise / scratch marks hidden until hits accumulate
     this.stainMeshes = [];
     const gen = genome.body;
     const a = R0 * gen.sx, bb = R0 * gen.sy, cdim = R0 * gen.sz;
-    const stainMatA = new THREE.MeshStandardMaterial({ color: '#8e1710', roughness: 0.5, metalness: 0, flatShading: true });
-    const stainMatB = new THREE.MeshStandardMaterial({ color: '#6d0f0a', roughness: 0.62, metalness: 0 });
+    const stainMatA = new THREE.MeshStandardMaterial({ color: '#ab1c13', roughness: 0.5, metalness: 0 });
+    const stainMatB = new THREE.MeshStandardMaterial({ color: '#84130d', roughness: 0.62, metalness: 0 });
     for (let i = 0; i < 12; i++) {
       const t = (i + 0.5) / 12;
       const y = 0.92 - t * 1.9;
@@ -325,6 +312,7 @@ export class SumoBattle {
     this.effects = effects;
     this.audio = audio;
     this.hooks = hooks || {};
+    this.getCam = (this.hooks.getCameraPos || (() => new THREE.Vector3(0, 3.1, 5.7)));
     this.active = false;
     this.state = 'idle';
     this.t = 0;
@@ -336,40 +324,78 @@ export class SumoBattle {
     this.countdownBeats = 0;
     this.hitStop = 0;
     this._face = 0;
+    this.hpShown = { p: 100, o: 100 };
+    this.hpFlashDisp = { p: 0, o: 0 };
     this._buildPlatform();
     this.ink = new InkFX(scene);
   }
 
+  /* ------------------------------------------------ HP (textless bar, smoothed visuals) */
+  _damage(f, amt) {
+    if (!f) return;
+    const before = f.hp;
+    f.hp = Math.max(0, f.hp - amt);
+    // keep the knock-out from coming before the early ring phase is over (~15 s of back-and-forth)
+    if (this.state === 'fight' && this.time < 15.2 && f.hp < 3) f.hp = 3;
+    if (f.hp < before) {
+      f.hpFlash = 1;
+      this.hpFlashDisp[f === this.player ? 'p' : 'o'] = 1;
+    }
+  }
+
+  _updateHpSmooth(dt) {
+    if (!this.player || !this.opponent) return;
+    this.hpShown.p = damp(this.hpShown.p, this.player.hp, 4.2, dt);
+    this.hpShown.o = damp(this.hpShown.o, this.opponent.hp, 4.2, dt);
+    const f = Math.exp(-4.6 * dt);
+    this.hpFlashDisp.p *= f;
+    this.hpFlashDisp.o *= f;
+  }
+
+  getHp() {
+    return {
+      active: this.active,
+      player: this.hpShown.p,
+      opponent: this.hpShown.o,
+      flashPlayer: this.hpFlashDisp.p,
+      flashOpponent: this.hpFlashDisp.o,
+      hp: [this.player ? this.player.hp : 100, this.opponent ? this.opponent.hp : 100],
+    };
+  }
+
   _buildPlatform() {
+    // v3: completely plain, minimal pure-white circular disc — a thin smooth 128-seg round plate,
+    // only a hairline rim (also used to show the late shrinking ring). No decorative double rings / marks.
     const g = new THREE.Group();
-    const mat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.95, metalness: 0 });
-    const top = new THREE.Mesh(new THREE.CylinderGeometry(PLATFORM_R, PLATFORM_R + 0.07, PLATFORM_Y, 64), mat);
+    const topMat = new THREE.MeshStandardMaterial({
+      color: '#ffffff', roughness: 1.0, metalness: 0,
+      emissive: new THREE.Color('#ffffff'), emissiveIntensity: 0.6,
+    });
+    const sideMat = new THREE.MeshStandardMaterial({
+      color: '#f6f4f0', roughness: 1.0, metalness: 0,
+      emissive: new THREE.Color('#ffffff'), emissiveIntensity: 0.32,
+    });
+    const top = new THREE.Mesh(new THREE.CylinderGeometry(PLATFORM_R, PLATFORM_R, PLATFORM_Y, 128, 1), [sideMat, topMat, sideMat]);
     top.position.y = PLATFORM_Y / 2;
     top.receiveShadow = true; top.castShadow = true;
     g.add(top);
     const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(RING_R, 0.022, 6, 96),
-      new THREE.MeshStandardMaterial({ color: '#cfcac2', roughness: 0.85 })
+      new THREE.TorusGeometry(RING_R, 0.005, 8, 160),
+      new THREE.MeshBasicMaterial({ color: '#ebe7e0', transparent: true, opacity: 0.9 })
     );
     ring.rotation.x = Math.PI / 2;
-    ring.position.y = PLATFORM_Y + 0.008;
+    ring.position.y = PLATFORM_Y + 0.004;
     g.add(ring);
     this.ringMesh = ring;
-    const inner = new THREE.Mesh(
-      new THREE.TorusGeometry(0.5, 0.012, 6, 48),
-      new THREE.MeshStandardMaterial({ color: '#e3dfd8', roughness: 0.9 })
+    // soft faint contact shadow under the plate
+    const halo = new THREE.Mesh(
+      new THREE.CircleGeometry(PLATFORM_R * 1.05, 96),
+      new THREE.ShadowMaterial({ opacity: 0.06 })
     );
-    inner.rotation.x = Math.PI / 2;
-    inner.position.y = PLATFORM_Y + 0.006;
-    g.add(inner);
-    for (const side of [-1, 1]) {
-      const mark = new THREE.Mesh(
-        new THREE.BoxGeometry(0.42, 0.01, 0.05),
-        new THREE.MeshStandardMaterial({ color: '#d6d1c8', roughness: 0.9 })
-      );
-      mark.position.set(side * 1.45, PLATFORM_Y + 0.006, 0);
-      g.add(mark);
-    }
+    halo.rotation.x = -Math.PI / 2;
+    halo.position.y = 0.004;
+    halo.receiveShadow = true;
+    g.add(halo);
     g.visible = false;
     this.platform = g;
     this.scene.add(g);
@@ -387,6 +413,8 @@ export class SumoBattle {
     this.countdownBeats = 0;
     this.hitStop = 0;
     this._face = 0;
+    this.hpShown = { p: 100, o: 100 };
+    this.hpFlashDisp = { p: 0, o: 0 };
     this.cameraSide = Math.random() < 0.5 ? 1 : -1;
     this.ink.reset();
 
@@ -427,6 +455,7 @@ export class SumoBattle {
 
   update(dt) {
     if (!this.active) return;
+    this._updateHpSmooth(Math.min(dt, 0.05));
     if (this.hitStop > 0) {
       this.hitStop -= dt;
       return;
@@ -636,17 +665,21 @@ export class SumoBattle {
       for (const f of this.fighters) {
         if (f.falling) continue;
         if (Math.hypot(f.x, f.z) > this.ringR) {
-          f.falling = true; f.fainted = true;
-          f.fallSpin = 0; f.vy = 2.4;
-          f.vx = f.vx * 1.3 + (f.x / (Math.hypot(f.x, f.z) || 1)) * 1.4;
-          f.vz = f.vz * 1.3 + (f.z / (Math.hypot(f.x, f.z) || 1)) * 1.4;
-          f.state = 'tumble';
-          this.state = 'falling';
-          this.t = 0;
-          this.audio.play('ko');
-          this.hooks.onShake && this.hooks.onShake(0.32);
-          this.ink.splat(new THREE.Vector3(f.x, PLATFORM_Y + 0.5, f.z), new THREE.Vector3(f.x, 0, f.z).normalize(), 18, 1.4);
-          this.effects.burst(new THREE.Vector3(f.x, PLATFORM_Y + 0.4, f.z), { count: 14, colors: ['#ffffff', '#ffd9a0', '#a01d14'], speed: 1.9, up: 1.7, size: 0.5, life: 0.85 });
+          this._startFall(f);
+          break;
+        }
+      }
+    }
+
+    // textless HP bar running out (only after the early ring phase) → knock-out
+    if (this.state === 'fight' && time >= 15.2) {
+      for (const f of this.fighters) {
+        if (f.falling) continue;
+        if (f.hp <= 0) {
+          const o = f === a ? b : a;
+          const dx2 = f.x - o.x, dz2 = f.z - o.z;
+          const dl = Math.hypot(dx2, dz2) || 1;
+          this._startFall(f, dx2 / dl, dz2 / dl);
           break;
         }
       }
@@ -655,10 +688,26 @@ export class SumoBattle {
     // hard timeout
     if (this.state === 'fight' && this.time > CFG.hardTimeout) {
       const weak = a.damage >= b.damage ? a : b;
-      weak.falling = true; weak.fainted = true; weak.vy = 1.6;
-      this.state = 'falling'; this.t = 0;
-      this.audio.play('ko');
+      weak.hp = 0;
+      this._startFall(weak);
     }
+  }
+
+  _startFall(f, pushX = null, pushZ = null) {
+    if (f.falling) return;
+    f.falling = true; f.fainted = true; f.hp = 0; f.fallSpin = 0; f.vy = 2.4;
+    let nx, nz;
+    if (pushX != null) { nx = pushX; nz = pushZ; }
+    else { const d = Math.hypot(f.x, f.z) || 1; nx = f.x / d; nz = f.z / d; }
+    f.vx = f.vx * 1.25 + nx * 2.0;
+    f.vz = f.vz * 1.25 + nz * 2.0;
+    f.state = 'tumble';
+    this.state = 'falling';
+    this.t = 0;
+    this.audio.play('ko');
+    this.hooks.onShake && this.hooks.onShake(0.32);
+    this.ink.splat(new THREE.Vector3(f.x, PLATFORM_Y + 0.5, f.z), new THREE.Vector3(nx, 0, nz), 18, 1.4);
+    this.effects.burst(new THREE.Vector3(f.x, PLATFORM_Y + 0.4, f.z), { count: 14, colors: ['#ffffff', '#ffd9a0', '#a01d14'], speed: 1.9, up: 1.7, size: 0.5, life: 0.85 });
   }
 
   _knock(f, nx, nz, power) {
@@ -675,6 +724,7 @@ export class SumoBattle {
 
   _registerHit(attacker, defender, pos, power, nx, nz, heavy) {
     defender.damage += 1;
+    this._damage(defender, heavy ? 5.6 + 3.8 * power : 2.2 + 1.6 * power);
     defender.hitFlash = 0.22;
     defender.dent = Math.min(0.32, defender.dent + 0.05 + 0.02 * power);
     defender.dentSeed = Math.random() * TAU;
@@ -724,6 +774,7 @@ export class SumoBattle {
       if (aDash && bDash) {
         this._knock(a, -nx, -nz, 2.3); this._knock(b, nx, nz, 2.3);
         this._registerHit(a, b, impactPos, 0.9, nx, nz, true);
+        this._damage(a, 6.4);
         this._addStain(a, 1);
         a.state = 'tumble'; a.stateT = 0; a.tumbleT = 0.4;
         b.state = 'tumble'; b.stateT = 0; b.tumbleT = 0.4;
@@ -766,6 +817,8 @@ export class SumoBattle {
     if (approach > 1.1 && a.bumpCd <= 0) {
       a.bumpCd = 0.32; b.bumpCd = 0.32;
       const strength = clamp(approach / 4, 0.25, 1.1);
+      this._damage(a, 0.4 + 0.7 * strength);
+      this._damage(b, 0.4 + 0.7 * strength);
       a.squashVel -= 1.4 * strength; b.squashVel -= 1.4 * strength;
       this.audio.play('hit', { strength: 0.55 + strength * 0.4, pitch: 0.65 + Math.random() * 0.4 });
       this.effects.burst(impactPos, { count: 4, colors: ['#fff1c8', '#ffd28a'], speed: 1.0, up: 0.9, size: 0.32, life: 0.35, spread: 0.1 });
@@ -880,13 +933,16 @@ export class SumoBattle {
         }
       }
 
-      // facing
+      // facing — 3/4 toward the camera so the 2D angry face stays readable all through the fight
       const o = f === this.player ? this.opponent : this.player;
+      const camP = this.getCam();
+      const camYaw = Math.atan2(camP.x - f.x, camP.z - f.z);
       let faceYaw;
       if (f.falling) faceYaw = f.yaw;
-      else if (this.state === 'result' && f.cheer > 0) faceYaw = Math.atan2(o.x - f.x, o.z - f.z);
+      else if (this.state === 'result' && f.cheer > 0) faceYaw = camYaw;
       else if (sp > 0.6) faceYaw = Math.atan2(f.vx, f.vz);
       else faceYaw = Math.atan2(o.x - f.x, o.z - f.z);
+      if (!f.falling && this.state !== 'result') faceYaw = angleLerp(faceYaw, camYaw, 0.52);
       f.yaw = angleLerp(f.yaw, faceYaw, 1 - Math.exp(-8 * dt));
 
       const tiltX = clamp(sp * 0.06, 0, 0.22);
@@ -923,47 +979,31 @@ export class SumoBattle {
       }
       v.pivotG.rotation.set(tiltX + f.lie * -1.25 + jr + tumbleAngle, f.spinY, f.tiltZ + jz + (f.falling ? f.fallSpin : 0));
 
-      // eyes
-      let eyeOpen = 1;
-      if (this.state === 'result') {
-        if (f.cheer > 0) eyeOpen = 0.35;
-        else if (f.falling || fainted) eyeOpen = 0;
-      }
-      if (f.falling && this.state !== 'result') eyeOpen = 1.25;
-      if (this.state === 'fight' || this.state === 'countdown' || this.state === 'intro') {
-        eyeOpen = Math.min(eyeOpen, f.state === 'dash' ? 1.2 : 0.92);
-      }
-      f.eyeOpen = damp(f.eyeOpen, eyeOpen, 12, dt);
+      // v3 face: high-density angry 2D decal all through the fight, X-eyed "ko" on knock-out, happy for the winner
+      f.eyeOpen = damp(f.eyeOpen, 1, 12, dt);
       const dx = o.x - f.x, dz = o.z - f.z;
       const local = new THREE.Vector3(dx, 0.1, dz).applyAxisAngle(new THREE.Vector3(0, 1, 0), -f.yaw).normalize();
-      const px = clamp(local.x * 1.6, -0.75, 0.75);
-      const py = clamp(local.y * 1.2, -0.35, 0.35);
-      const pz = Math.sqrt(Math.max(0.05, 1 - px * px - py * py));
-      // pupil contraction: turns small & jittery as the battle face takes over
-      const pupilScale = lerp(1, 0.46, face) * (1 + Math.sin(this.time * 34 + side * 1.7) * 0.06 * face)
-        * (f.state === 'dash' ? 0.82 : 1);
-      for (let i = 0; i < 2; i++) {
-        const key = i === 0 ? 'left' : 'right';
-        const eye = c.eyes[key];
-        if (fainted) {
-          eye.holder.scale.set(1, 1, 1);
-          eye.pupilPivot.visible = false;
-          f.xEyes[i].visible = true;
-          continue;
-        }
-        eye.pupilPivot.visible = true;
-        f.xEyes[i].visible = false;
-        eye.pupilPivot.scale.setScalar(pupilScale);
-        eye.pupilPivot.position.set(px * eye.r * 0.6, py * eye.r * 0.6, pz * eye.r * 0.6);
-        const es = Math.max(0.06, f.eyeOpen);
-        const wide = 1 + 0.22 * face;
-        eye.holder.scale.set(eyeOpen > 1 ? wide * 1.08 : wide, es * wide, 1);
+      const lookX = clamp(local.x * 1.7, -1, 1);
+      const lookY = clamp(local.y * 1.5, -1, 1);
+      let expr;
+      if (fainted) expr = 'ko';
+      else if (this.state === 'result' && f.cheer > 0) expr = 'excited';
+      else expr = 'angry';
+      if (c.face) {
+        c.face.render({
+          expr,
+          lookX,
+          lookY,
+          eyeOpen: f.falling && !fainted ? 1.25 : 1,
+          eyeWide: 1 + 0.14 * face,
+          smile: this.state === 'result' && f.cheer > 0 ? 1.4 : -0.4,
+          mouthOpen: 0,
+          blush: this.state === 'result' && f.cheer > 0 ? 0.75 : 0.4,
+          tremble: clamp(tremble, 0, 2.2),
+          intensity: clamp(0.35 + 0.65 * face + (f.state === 'windup' || f.state === 'dash' ? 0.15 : 0), 0, 1),
+          t: this.t + this.time + side * 0.7,
+        });
       }
-
-      // mouth
-      const m = fainted ? -0.6 : (this.state === 'result' && f.cheer > 0 ? 1.3 : (f.state === 'windup' || f.state === 'dash' ? -0.9 : -0.2 * face));
-      c.mouth.rotation.z = lerp(0, Math.PI, clamp((m + 1) / 2, 0, 1));
-      c.mouth.scale.set(1, fainted ? 1.5 : 1, 1);
 
       if (c.tail) c.tail.rotation.y = Math.sin(this.time * 8 + side) * 0.3 * (0.5 + sp * 0.2);
       if (c.arms && c.arms.length) {
@@ -997,6 +1037,8 @@ export class SumoBattle {
       ringR: +this.ringR.toFixed(2),
       hitStop: +this.hitStop.toFixed(3),
       damage: this.fighters.map((f) => f.damage),
+      hp: this.fighters.map((f) => +f.hp.toFixed(1)),
+      hpShown: [+this.hpShown.p.toFixed(1), +this.hpShown.o.toFixed(1)],
       stains: this.fighters.map((f) => f.stains),
       decalsVisible: this.ink.decals.filter((m) => m.visible).length,
       opponentSummary: this.opponent ? this.opponent.genome.summary : null,

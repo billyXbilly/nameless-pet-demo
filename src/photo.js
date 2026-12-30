@@ -3,10 +3,129 @@ import { clamp, rgbToHex, lightenHex, hashString } from './utils.js';
 /* ------------------------------------------------------------------
    Lasso photo analysis — 100% local Canvas.
    Input : source canvas (pixels) + closed polygon drawn by the user (same pixel space)
-   Steps : rasterize the loop → estimate background colour from the loop border band →
-           flood-fill background from the border → keep the real object silhouette →
-           dominant colours / metrics / voxel grid / textured crop canvas.
+   Steps : rasterize the loop → sample the whole loop border band as colour clusters (k-means, multi-sample) →
+           classify background by colour-cluster distance + soft-shadow tolerance + edge contrast →
+           flood-fill from the loop border → edge-contrast halo strip → morphology (open/close) →
+           keep the real object silhouette → dominant colours / metrics / voxel grid / textured crop canvas.
+
+   v3 cutout: a single averaged border colour failed whenever the loop crossed two surfaces (table + wall,
+   shadow + bright floor) and left the lasso cut. Now every border colour cluster gets its own tolerance,
+   and the boundary is refined with the luminance edge contrast + morphological open/close so only the
+   object's own contour survives.
 ------------------------------------------------------------------- */
+
+function kmeansBorder(data, idxs, kMax = 4, iters = 10) {
+  const n = idxs.length;
+  if (!n) return [];
+  const stride = Math.max(1, Math.floor(n / 1400));
+  const pts = [];
+  for (let i = 0; i < n; i += stride) {
+    const k4 = idxs[i] * 4;
+    pts.push([data[k4], data[k4 + 1], data[k4 + 2]]);
+  }
+  if (!pts.length) return [];
+  let mr = 0, mg = 0, mb = 0;
+  for (const p of pts) { mr += p[0]; mg += p[1]; mb += p[2]; }
+  mr /= pts.length; mg /= pts.length; mb /= pts.length;
+  const centers = [[mr, mg, mb]];
+  while (centers.length < kMax) {
+    let best = -1, bi = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      let dmin = Infinity;
+      for (const c of centers) {
+        const d = Math.abs(p[0] - c[0]) + Math.abs(p[1] - c[1]) + Math.abs(p[2] - c[2]);
+        if (d < dmin) dmin = d;
+      }
+      if (dmin > best) { best = dmin; bi = i; }
+    }
+    if (best < 24) break; // remaining pixels are close to existing clusters
+    centers.push(pts[bi].slice());
+  }
+  const assign = new Int32Array(pts.length);
+  for (let it = 0; it < iters; it++) {
+    const sum = centers.map(() => [0, 0, 0, 0]);
+    let moved = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      let bd = Infinity, bc = 0;
+      for (let c = 0; c < centers.length; c++) {
+        const cc = centers[c];
+        const d = Math.abs(p[0] - cc[0]) + Math.abs(p[1] - cc[1]) + Math.abs(p[2] - cc[2]);
+        if (d < bd) { bd = d; bc = c; }
+      }
+      if (assign[i] !== bc) { assign[i] = bc; moved++; }
+      const s = sum[bc];
+      s[0] += p[0]; s[1] += p[1]; s[2] += p[2]; s[3]++;
+    }
+    for (let c = 0; c < centers.length; c++) {
+      const s = sum[c];
+      if (s[3] > 0) centers[c] = [s[0] / s[3], s[1] / s[3], s[2] / s[3]];
+    }
+    if (moved === 0 && it > 1) break;
+  }
+  const stats = centers.map((c) => ({ r: c[0], g: c[1], b: c[2], count: 0, spread: 0 }));
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    const c = stats[assign[i]];
+    c.count++;
+    c.spread += Math.abs(p[0] - c.r) + Math.abs(p[1] - c.g) + Math.abs(p[2] - c.b);
+  }
+  const out = [];
+  const minCount = Math.max(4, pts.length * 0.08);
+  for (const c of stats) {
+    if (c.count < minCount) continue; // a sliver of object colour touched by the loop is not "background"
+    c.spread /= c.count;
+    const sum = Math.max(1, c.r + c.g + c.b);
+    out.push({
+      r: c.r, g: c.g, b: c.b, count: c.count,
+      cr: c.r / sum, cg: c.g / sum, cb: c.b / sum,
+      lum: (0.299 * c.r + 0.587 * c.g + 0.114 * c.b) / 255,
+      tol: clamp(30 + c.spread * 1.9, 30, 88),
+    });
+  }
+  if (out.length) return out;
+  const sum = Math.max(1, mr + mg + mb);
+  return [{
+    r: mr, g: mg, b: mb, count: pts.length, cr: mr / sum, cg: mg / sum, cb: mb / sum,
+    lum: (0.299 * mr + 0.587 * mg + 0.114 * mb) / 255, tol: 38,
+  }];
+}
+
+function morph(fg, w, h, mode, r = 1) {
+  const out = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = y * w + x;
+      const c = fg[idx];
+      if (mode === 'erode') {
+        let keep = 1;
+        if (!c) keep = 0;
+        else {
+          for (let d = 1; d <= r && keep; d++) {
+            if (x - d < 0 || !fg[idx - d]) keep = 0;
+            else if (x + d >= w || !fg[idx + d]) keep = 0;
+            else if (y - d < 0 || !fg[idx - d * w]) keep = 0;
+            else if (y + d >= h || !fg[idx + d * w]) keep = 0;
+          }
+        }
+        out[idx] = keep;
+      } else {
+        let grow = c ? 1 : 0;
+        if (!grow) {
+          for (let d = 1; d <= r && !grow; d++) {
+            if (x - d >= 0 && fg[idx - d]) grow = 1;
+            else if (x + d < w && fg[idx + d]) grow = 1;
+            else if (y - d >= 0 && fg[idx - d * w]) grow = 1;
+            else if (y + d < h && fg[idx + d * w]) grow = 1;
+          }
+        }
+        out[idx] = grow;
+      }
+    }
+  }
+  return out;
+}
 
 export function analyzeLasso(srcCanvas, polygon) {
   const SW = srcCanvas.width, SH = srcCanvas.height;
@@ -35,19 +154,25 @@ export function analyzeLasso(srcCanvas, polygon) {
   const loopFrac = clamp(loopArea / Math.max(1, SW * SH), 0.002, 0.6);
   const lassoSize = clamp(0.40 + 1.55 * Math.sqrt(loopFrac), 0.40, 0.96);
 
-  // analysis resolution (max 300 on the long side — high-res silhouette + texture)
-  const MAX = 300;
-  const scale = Math.min(1, MAX / Math.max(bw0, bh0));
-  const w = Math.max(12, Math.round(bw0 * scale));
-  const h = Math.max(12, Math.round(bh0 * scale));
+  // analysis resolution (max 420 on the long side — high-res silhouette + texture)
+  // v3: the analysis crop is padded beyond the loop so we can also sample the ring just OUTSIDE the loop —
+  // that ring is the real background (pure wall/table/floor), never the object the loop was drawn around.
+  const MAX = 420;
+  const padPx = Math.max(6, Math.round(Math.min(bw0, bh0) * 0.1));
+  const cx0 = clamp(minX - padPx, 0, SW - 1), cy0 = clamp(minY - padPx, 0, SH - 1);
+  const cx1 = clamp(maxX + padPx, 1, SW), cy1 = clamp(maxY + padPx, 1, SH);
+  const bwC = Math.max(12, cx1 - cx0), bhC = Math.max(12, cy1 - cy0);
+  const scale = Math.min(1, MAX / Math.max(bwC, bhC));
+  const w = Math.max(12, Math.round(bwC * scale));
+  const h = Math.max(12, Math.round(bhC * scale));
 
-  // 2) colour pixels of the loop bbox
+  // 2) colour pixels of the padded loop bbox
   const cCan = document.createElement('canvas');
   cCan.width = w; cCan.height = h;
   const cctx = cCan.getContext('2d', { willReadFrequently: true });
   cctx.imageSmoothingEnabled = true;
   cctx.imageSmoothingQuality = 'high';
-  cctx.drawImage(srcCanvas, minX, minY, bw0, bh0, 0, 0, w, h);
+  cctx.drawImage(srcCanvas, cx0, cy0, bwC, bhC, 0, 0, w, h);
   const imgData = cctx.getImageData(0, 0, w, h);
   const data = imgData.data;
 
@@ -59,7 +184,7 @@ export function analyzeLasso(srcCanvas, polygon) {
   mctx.fillStyle = '#fff';
   mctx.beginPath();
   polygon.forEach(([px, py], i) => {
-    const x = (px - minX) * scale, y = (py - minY) * scale;
+    const x = (px - cx0) * scale, y = (py - cy0) * scale;
     if (i === 0) mctx.moveTo(x, y); else mctx.lineTo(x, y);
   });
   mctx.closePath();
@@ -73,57 +198,92 @@ export function analyzeLasso(srcCanvas, polygon) {
   }
   if (maskCount < 48) return null;
 
-  // 4) border band of the loop (outer edge inside the loop) → background colour estimate
-  const band = Math.max(3, Math.round(Math.min(w, h) * 0.075));
-  const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [0.707, 0.707], [-0.707, 0.707], [0.707, -0.707], [-0.707, -0.707]];
-  const borderPix = [];
+  // 4) background colour samples: the ring just OUTSIDE the loop (multi-sample clusters)
+  const padScaled = Math.max(2, Math.round(padPx * scale));
+  let curRing = mask.slice();
+  for (let step = 0; step < padScaled; step++) {
+    const nxt = new Uint8Array(n);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = y * w + x;
+        if (curRing[idx]) { nxt[idx] = 1; continue; }
+        if ((x > 0 && curRing[idx - 1]) || (x < w - 1 && curRing[idx + 1]) || (y > 0 && curRing[idx - w]) || (y < h - 1 && curRing[idx + w])) nxt[idx] = 1;
+      }
+    }
+    curRing = nxt;
+  }
+  const outerPix = [];
+  for (let i = 0; i < n; i++) if (curRing[i] && !mask[i]) outerPix.push(i);
+
+  let borderPix = outerPix;
+  if (outerPix.length < 40) {
+    // tiny loop / outer ring clipped at the photo edge → fall back to the inner border band of the loop
+    const band = Math.max(3, Math.round(Math.min(w, h) * 0.07));
+    const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [0.707, 0.707], [-0.707, 0.707], [0.707, -0.707], [-0.707, -0.707]];
+    borderPix = [];
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = y * w + x;
+        if (!mask[idx]) continue;
+        let isBorder = false;
+        if (x === 0 || y === 0 || x === w - 1 || y === h - 1) isBorder = true;
+        else {
+          for (const [ox, oy] of DIRS) {
+            const sx = Math.round(x + ox * band), sy = Math.round(y + oy * band);
+            if (sx < 0 || sy < 0 || sx >= w || sy >= h || !mask[sy * w + sx]) { isBorder = true; break; }
+          }
+        }
+        if (isBorder) borderPix.push(idx);
+      }
+    }
+  }
+  const clusters = kmeansBorder(data, borderPix, 4);
+
+  // luminance (all pixels — the outer background ring is classified too) + edge contrast (sobel-lite) inside the loop
+  const lum = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const k = i * 4;
+    lum[i] = (0.299 * data[k] + 0.587 * data[k + 1] + 0.114 * data[k + 2]) / 255;
+  }
+  const grad = new Float32Array(n);
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const idx = y * w + x;
       if (!mask[idx]) continue;
-      let isBorder = false;
-      if (x === 0 || y === 0 || x === w - 1 || y === h - 1) isBorder = true;
-      else {
-        for (const [ox, oy] of DIRS) {
-          const sx = Math.round(x + ox * band), sy = Math.round(y + oy * band);
-          if (sx < 0 || sy < 0 || sx >= w || sy >= h || !mask[sy * w + sx]) { isBorder = true; break; }
-        }
-      }
-      if (isBorder) borderPix.push(idx);
+      const l = lum[idx];
+      const lx = (x > 0 && mask[idx - 1]) ? lum[idx - 1] : l;
+      const rx = (x < w - 1 && mask[idx + 1]) ? lum[idx + 1] : l;
+      const uy = (y > 0 && mask[idx - w]) ? lum[idx - w] : l;
+      const dy = (y < h - 1 && mask[idx + w]) ? lum[idx + w] : l;
+      grad[idx] = Math.hypot(rx - lx, dy - uy) * 0.5;
     }
   }
-  let br = 0, bgG = 0, bb = 0;
-  for (const idx of borderPix) { const k = idx * 4; br += data[k]; bgG += data[k + 1]; bb += data[k + 2]; }
-  const bl = borderPix.length || 1;
-  const bg = [br / bl, bgG / bl, bb / bl];
-  let bgVar = 0;
-  for (const idx of borderPix) {
-    const k = idx * 4;
-    bgVar += Math.abs(data[k] - bg[0]) + Math.abs(data[k + 1] - bg[1]) + Math.abs(data[k + 2] - bg[2]);
-  }
-  bgVar /= bl;
 
-  const thresh = clamp(34 + bgVar * 1.35, 34, 92);
-  const bgSum = Math.max(1, bg[0] + bg[1] + bg[2]);
-  const bgLum = (0.299 * bg[0] + 0.587 * bg[1] + 0.114 * bg[2]) / 255;
-  const bgCr = bg[0] / bgSum, bgCg = bg[1] / bgSum, bgCb = bg[2] / bgSum;
-
-  // 5) background-like classification + flood fill from the loop border
+  // 5) background-like classification: any background colour cluster close enough, or a soft cast shadow of one
   const bgLike = new Uint8Array(n);
-  const lum = new Float32Array(n);
+  const ratioArr = new Float32Array(n); // dmin / tol : <=1 means "background coloured"
   for (let i = 0; i < n; i++) {
-    if (!mask[i]) continue;
     const k = i * 4;
     const r = data[k], g = data[k + 1], b = data[k + 2];
-    lum[i] = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-    const dist = Math.abs(r - bg[0]) + Math.abs(g - bg[1]) + Math.abs(b - bg[2]);
-    if (dist <= thresh) { bgLike[i] = 1; continue; }
-    // soft cast shadow: keeps the background's hue, only moderately darker/lighter
-    const sum = Math.max(1, r + g + b);
-    const chroma = Math.abs(r / sum - bgCr) + Math.abs(g / sum - bgCg) + Math.abs(b / sum - bgCb);
-    const ratio = bgLum > 0.04 ? lum[i] / bgLum : 1;
-    if (chroma < 0.04 && ratio > 0.45 && ratio < 1.4) bgLike[i] = 1;
+    let bd = Infinity, bc = clusters[0];
+    for (const c of clusters) {
+      const d = Math.abs(r - c.r) + Math.abs(g - c.g) + Math.abs(b - c.b);
+      if (d < bd) { bd = d; bc = c; }
+    }
+    const ratio = bd / bc.tol;
+    ratioArr[i] = ratio;
+    let like = ratio <= 1;
+    if (!like) {
+      // soft cast shadow / highlight with the same hue as the nearest background surface
+      const sum = Math.max(1, r + g + b);
+      const chroma = Math.abs(r / sum - bc.cr) + Math.abs(g / sum - bc.cg) + Math.abs(b / sum - bc.cb);
+      const lr = bc.lum > 0.04 ? lum[i] / bc.lum : 1;
+      if (chroma < 0.05 && lr > 0.48 && lr < 1.34 && ratio < 2.4) like = true;
+    }
+    bgLike[i] = like ? 1 : 0;
   }
+
+  // 6) flood-fill background from the loop border (4-connected)
   const bgMask = new Uint8Array(n);
   const stack = [];
   for (const idx of borderPix) {
@@ -149,6 +309,45 @@ export function analyzeLasso(srcCanvas, polygon) {
     fg = mask.slice();
     fgCount = maskCount;
   } else {
+    // 7) edge-contrast halo strip: peel boundary pixels that still read as background colour and have low edge contrast
+    for (let pass = 0; pass < 2; pass++) {
+      const strip = [];
+      for (let y = 1; y < h - 1; y++) {
+        for (let x = 1; x < w - 1; x++) {
+          const idx = y * w + x;
+          if (!fg[idx]) continue;
+          const boundary = !fg[idx - 1] || !fg[idx + 1] || !fg[idx - w] || !fg[idx + w];
+          if (!boundary) continue;
+          if (ratioArr[idx] <= 1.2 && grad[idx] < 0.17) strip.push(idx);
+        }
+      }
+      if (!strip.length) break;
+      for (const idx of strip) fg[idx] = 0;
+    }
+    // 8) morphology: opening (erode → dilate) removes fringe/specks, closing (dilate → erode) fills pinholes
+    fg = morph(fg, w, h, 'erode', 1);
+    fg = morph(fg, w, h, 'dilate', 1);
+    fg = morph(fg, w, h, 'dilate', 1);
+    fg = morph(fg, w, h, 'erode', 1);
+    // second gentle halo strip on the cleaned silhouette (soft shadows hugging the object)
+    for (let pass = 0; pass < 2; pass++) {
+      const strip = [];
+      for (let y = 1; y < h - 1; y++) {
+        for (let x = 1; x < w - 1; x++) {
+          const idx = y * w + x;
+          if (!fg[idx]) continue;
+          const boundary = !fg[idx - 1] || !fg[idx + 1] || !fg[idx - w] || !fg[idx + w];
+          if (!boundary) continue;
+          if (ratioArr[idx] <= 0.95 && grad[idx] < 0.13) strip.push(idx); // only clear background-coloured pixels
+        }
+      }
+      if (!strip.length) break;
+      for (const idx of strip) fg[idx] = 0;
+    }
+
+    fgCount = 0;
+    for (let i = 0; i < n; i++) if (fg[i]) fgCount++;
+
     // connected components — keep the main object (+ large attached parts)
     const label = new Int32Array(n);
     const comps = [];
@@ -171,7 +370,7 @@ export function analyzeLasso(srcCanvas, polygon) {
     }
     comps.sort((a, b) => b.area - a.area);
     const largest = comps[0]?.area || 0;
-    const keep = new Set(comps.filter((c) => c.area >= Math.max(14, largest * 0.1)).map((c) => c.id));
+    const keep = new Set(comps.filter((c) => c.area >= Math.max(16, largest * 0.1)).map((c) => c.id));
     const fg2 = new Uint8Array(n);
     let cnt = 0;
     for (let i = 0; i < n; i++) if (fg[i] && keep.has(label[i])) { fg2[i] = 1; cnt++; }
@@ -183,7 +382,15 @@ export function analyzeLasso(srcCanvas, polygon) {
     }
   }
 
-  // 6) bbox & shape metrics
+  // 8.5) trim one pixel off the silhouette so background-mixed anti-alias fringe stays out of the texture
+  {
+    const er = morph(fg, w, h, 'erode', 1);
+    let erCount = 0;
+    for (let i = 0; i < n; i++) if (er[i]) erCount++;
+    if (erCount > fgCount * 0.35) { fg = er; fgCount = erCount; }
+  }
+
+  // 9) bbox & shape metrics
   let bx0 = w, by0 = h, bx1 = 0, by1 = 0;
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
@@ -213,7 +420,7 @@ export function analyzeLasso(srcCanvas, polygon) {
   const fillRatio = clamp(area / (bw * bh), 0, 1);
   const aspect = bw / bh; // > 1 wide, < 1 tall
 
-  // 7) colour statistics over the real silhouette
+  // 10) colour statistics over the real silhouette
   let rSum = 0, gSum = 0, bSum = 0, satSum = 0, lSum = 0, warmCount = 0;
   const buckets = new Map();
   const hsv = { h: 0, s: 0, v: 0 };
@@ -256,7 +463,7 @@ export function analyzeLasso(srcCanvas, polygon) {
     if (mx < 0.2) colors[i] = lightenHex(colors[i], 0.25);
   }
 
-  // 8) voxel grid (max 14 cells on the long side) with the real average colour of each cell
+  // 11) voxel grid (max 14 cells on the long side) with the real average colour of each cell
   const G = 14;
   const gridW = clamp(Math.round((G * bw) / Math.max(bw, bh)), 2, G);
   const gridH = clamp(Math.round((G * bh) / Math.max(bw, bh)), 2, G);
@@ -298,16 +505,20 @@ export function analyzeLasso(srcCanvas, polygon) {
   // world size follows the drawn loop's share of the screen (clamped so physics/screen stay safe)
   const size = lassoSize;
   const cellSize = size / Math.max(gridW, gridH, 1);
-  const thickness = clamp(size * 0.2, 0.1, 0.2);
+  // v3: chubby inflated cushion thickness (full depth)
+  const thickness = clamp(size * 0.42, 0.24, 0.44);
   const worldW = size * (bw / longSide);
   const worldH = size * (bh / longSide);
-  const colliderR = clamp(Math.max(worldW, worldH) * 0.42 + thickness * 0.12, 0.22, 0.5);
+  const colliderR = clamp(Math.max(worldW, worldH) * 0.42 + thickness * 0.1, 0.22, 0.5);
 
-  // 9) texture crop canvas (real pixels, transparent outside the silhouette)
-  const cropCanvas = document.createElement('canvas');
-  cropCanvas.width = bw; cropCanvas.height = bh;
-  const c2 = cropCanvas.getContext('2d');
+  // 12) texture crop canvas (real pixels) + separate silhouette mask canvas
+  //     The texture is opaque with the silhouette colours bled outward, so the inflated 3D rim / UV edges
+  //     never sample transparent black; the geometry mask lives in its own black/white canvas.
+  const baseCanvas = document.createElement('canvas');
+  baseCanvas.width = bw; baseCanvas.height = bh;
+  const c2 = baseCanvas.getContext('2d');
   const outImg = c2.createImageData(bw, bh);
+  let mR = 0, mG = 0, mB = 0, mC = 0;
   for (let y = 0; y < bh; y++) {
     for (let x = 0; x < bw; x++) {
       const idx = (by0 + y) * w + (bx0 + x);
@@ -318,14 +529,60 @@ export function analyzeLasso(srcCanvas, polygon) {
         outImg.data[k + 1] = data[s + 1];
         outImg.data[k + 2] = data[s + 2];
         outImg.data[k + 3] = 255;
+        mR += data[s]; mG += data[s + 1]; mB += data[s + 2]; mC++;
       } else {
-        outImg.data[k + 3] = 0;
+        outImg.data[k + 3] = 255; // RGB 0 = "empty" marker during the bleed passes
       }
     }
   }
+  const avg = mC ? [mR / mC, mG / mC, mB / mC] : [200, 200, 200];
+  for (let pass = 0; pass < 8; pass++) {
+    let changed = 0;
+    const snap = new Uint8ClampedArray(outImg.data);
+    for (let y = 0; y < bh; y++) {
+      for (let x = 0; x < bw; x++) {
+        const k = (y * bw + x) * 4;
+        if (snap[k] || snap[k + 1] || snap[k + 2]) continue;
+        let r = 0, g = 0, b = 0, c = 0;
+        if (x + 1 < bw) { const kk = k + 4; if (snap[kk] || snap[kk + 1] || snap[kk + 2]) { r += snap[kk]; g += snap[kk + 1]; b += snap[kk + 2]; c++; } }
+        if (x > 0) { const kk = k - 4; if (snap[kk] || snap[kk + 1] || snap[kk + 2]) { r += snap[kk]; g += snap[kk + 1]; b += snap[kk + 2]; c++; } }
+        if (y + 1 < bh) { const kk = k + bw * 4; if (snap[kk] || snap[kk + 1] || snap[kk + 2]) { r += snap[kk]; g += snap[kk + 1]; b += snap[kk + 2]; c++; } }
+        if (y > 0) { const kk = k - bw * 4; if (snap[kk] || snap[kk + 1] || snap[kk + 2]) { r += snap[kk]; g += snap[kk + 1]; b += snap[kk + 2]; c++; } }
+        if (c) { outImg.data[k] = r / c; outImg.data[k + 1] = g / c; outImg.data[k + 2] = b / c; changed++; }
+      }
+    }
+    if (!changed) break;
+  }
+  for (let i = 0; i < bw * bh; i++) {
+    const k = i * 4;
+    if (!outImg.data[k] && !outImg.data[k + 1] && !outImg.data[k + 2]) {
+      outImg.data[k] = avg[0]; outImg.data[k + 1] = avg[1]; outImg.data[k + 2] = avg[2];
+    }
+  }
   c2.putImageData(outImg, 0, 0);
+  // 2× smooth-upscaled texture canvas so the inflated cushion never shows blocky texels when magnified
+  const cropCanvas = document.createElement('canvas');
+  cropCanvas.width = bw * 2; cropCanvas.height = bh * 2;
+  const c3 = cropCanvas.getContext('2d');
+  c3.imageSmoothingEnabled = true;
+  c3.imageSmoothingQuality = 'high';
+  c3.drawImage(baseCanvas, 0, 0, bw * 2, bh * 2);
 
-  // 10) traits
+  const maskCanvas = document.createElement('canvas');
+  maskCanvas.width = bw; maskCanvas.height = bh;
+  const m2 = maskCanvas.getContext('2d');
+  const maskImg = m2.createImageData(bw, bh);
+  for (let y = 0; y < bh; y++) {
+    for (let x = 0; x < bw; x++) {
+      const idx = (by0 + y) * w + (bx0 + x);
+      const k = (y * bw + x) * 4;
+      const on = fg[idx] ? 255 : 0;
+      maskImg.data[k] = on; maskImg.data[k + 1] = on; maskImg.data[k + 2] = on; maskImg.data[k + 3] = 255;
+    }
+  }
+  m2.putImageData(maskImg, 0, 0);
+
+  // 13) traits
   let shape = 'flat';
   if (elongation > 1.55) shape = 'long';
   else if (circularity > 0.6 && fillRatio > 0.55) shape = 'round';
@@ -336,7 +593,8 @@ export function analyzeLasso(srcCanvas, polygon) {
   const mass = clamp(0.4 + fillRatio * 0.8 + (1 - avgBright) * 0.55 + (area / n) * 0.5, 0.35, 2.2);
   const length = clamp((elongation - 1) * 0.9, 0, 1);
   const foodLike = warmFrac > 0.42 && avgSat > 0.28 && avgBright > 0.18;
-  const salience = clamp(avgSat * 0.75 + Math.abs(avgBright - bgLum) * 0.35 + warmFrac * 0.1, 0, 1);
+  const bgLumMain = clusters.reduce((a, b) => (b.count > a.count ? b : a), clusters[0]).lum;
+  const salience = clamp(avgSat * 0.75 + Math.abs(avgBright - bgLumMain) * 0.35 + warmFrac * 0.1, 0, 1);
 
   // reproducibility fingerprint (quantized so minor noise doesn't change the genome)
   const q = (v) => Math.round(v / 24) * 24;
@@ -374,7 +632,9 @@ export function analyzeLasso(srcCanvas, polygon) {
     grid: { w: gridW, h: gridH, cells, cellSize, thickness, worldW, worldH },
     colliderR,
     size,
+    bgClusters: clusters.length,
     cropCanvas,
+    maskCanvas,
     fingerprint,
   };
 }

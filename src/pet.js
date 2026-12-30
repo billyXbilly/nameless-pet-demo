@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import {
-  clamp, lerp, damp, angleLerp, shortAngle, easeOutCubic, easeInOutQuad, easeOutBack, TAU,
+  clamp, lerp, damp, angleLerp, shortAngle, easeOutCubic, easeInOutQuad, easeOutBack, smoothstep, TAU,
 } from './utils.js';
 import { buildCreature, baseGenome } from './genome.js';
+import { makeBangTexture } from './face.js';
 
 const K_SQUASH = 190;
 const C_SQUASH = 13;
@@ -78,7 +79,42 @@ export class Pet {
     this.listening = false;
     this.tasteT = 0;
 
+    // v3: live gaze (pointer / front camera) + greeting wave with a vector "!" mark
+    this.gazeTarget = new THREE.Vector3(0, 0.9, 3.2);
+    this.gazeActive = false;
+    this.greet = null;
+    this.greetCooldown = 0;
+    this.greetLog = [];
+    this._buildBang();
+
     this.buildGenome(null, 1);
+  }
+
+  /* ------------------------------------------------ v3 greeting: vector "!" pop + arm wave ------------------------------------------------ */
+  _buildBang() {
+    const tex = makeBangTexture();
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: true });
+    const sprite = new THREE.Sprite(mat);
+    sprite.center.set(0.5, 0.5);
+    sprite.visible = false;
+    sprite.scale.setScalar(0.42);
+    sprite.renderOrder = 6;
+    this.scene.add(sprite);
+    this.bang = sprite;
+    this.bangMat = mat;
+  }
+
+  greetWave(reason = 'hello') {
+    if (this.state === 'evolveCharge') return false;
+    if (this.greetCooldown > 0) return false;
+    if (this.state === 'sleep') this._setState('wake', 0.7);
+    this.greet = { t: 0, dur: 1.75, reason };
+    this.greetCooldown = 2.0;
+    this.greetLog.push({ reason, at: +this.t.toFixed(2) });
+    if (this.greetLog.length > 12) this.greetLog.shift();
+    this.audio.play('happy');
+    this.squashVel -= 1.1;
+    return true;
   }
 
   /* ------------------------------------------------ voice / touch reactions ------------------------------------------------ */
@@ -420,6 +456,8 @@ export class Pet {
     this.stateT += dt;
     if (cameraPos) this.camPos = cameraPos;
     if (this.tasteT > 0) this.tasteT = Math.max(0, this.tasteT - dt);
+    if (this.greetCooldown > 0) this.greetCooldown = Math.max(0, this.greetCooldown - dt);
+    if (this.greet) { this.greet.t += dt; if (this.greet.t >= this.greet.dur) this.greet = null; }
     if (this.voice && ['wander', 'lonely'].includes(this.state)) this._setState('idle');
 
     switch (this.state) {
@@ -481,6 +519,19 @@ export class Pet {
       default: break;
     }
 
+    // v3 live gaze: pointer / front-camera tracking drives the eyes whenever the pet isn't busy with something specific
+    if (this.greet && this.camPos) {
+      this.lookTarget.copy(this.camPos);
+    } else if (this.gazeActive && this.gazeTarget) {
+      const gazeBusy = ['notice', 'scared', 'approach', 'inspect', 'fuss', 'buildWatch', 'idea', 'evolveCharge', 'play', 'delight', 'evolved'].includes(this.state);
+      const vSulk = this.voice && this.voice.kind === 'sulk';
+      if (!gazeBusy && !vSulk) this.lookTarget.copy(this.gazeTarget);
+      // while being watched (pointer / front camera), softly turn the body toward the viewer so the face — and the following pupils — are visible
+      if (!gazeBusy && !vSulk && this.camPos && ['idle', 'evolveReady', 'confused', 'proud', 'wake'].includes(this.state)) {
+        this._faceDir(this.camPos.x - this.pos.x, this.camPos.z - this.pos.z, dt, 3.4);
+      }
+    }
+
     // face the player while showing off (proud / ready to evolve / freshly evolved)
     if (this.camPos && ['proud', 'evolveReady', 'evolved', 'confused'].includes(this.state) && this.stateT > 0.15) {
       this._faceDir(this.camPos.x - this.pos.x, this.camPos.z - this.pos.z, dt, 4.5);
@@ -534,8 +585,9 @@ export class Pet {
     this.lookTarget.set(this.pos.x + lookPhase * 1.4, 0.6 + Math.sin(this.t * 0.3) * 0.2, this.pos.z + 1.6);
     if (Math.sin(this.t * 0.31 + 1) > 0.75) this.lookTarget.copy(cam);
     if (this.idleT > this.nextWander && !bodies.length) {
-      this._setState('wander');
-      return;
+      // while the viewer is watching (pointer / front camera), stay put and keep looking at them instead of wandering off
+      if (this.gazeActive) this.nextWander = this.idleT + 2 + Math.random() * 2;
+      else { this._setState('wander'); return; }
     }
     if (this.idleT > 5 && bodies.length) {
       this._setState('fuss');
@@ -1320,28 +1372,43 @@ export class Pet {
     // creature details
     const c = this.creature;
     if (c) {
-      // eyes
+      /* ---- v3 2D face decal: pupils follow the gaze target, expression by state/voice ---- */
       this.root.updateMatrixWorld(true);
       const localTarget = this.root.worldToLocal(this.lookTarget.clone());
       localTarget.y -= this.bodyCenterY;
-      for (const key of ['left', 'right']) {
-        const eye = c.eyes[key];
-        const dir = localTarget.clone().sub(eye.holder.position).normalize();
-        const px = clamp(dir.x * 1.7, -0.8, 0.8);
-        const py = clamp(dir.y * 1.7, -0.55, 0.55);
-        const pz = Math.sqrt(Math.max(0.05, 1 - px * px - py * py));
-        const r = eye.r;
-        eye.pupilPivot.position.set(px * r * 0.6, py * r * 0.6, pz * r * 0.6);
-        // eye open scale (blink / sleep / happy)
-        const open = st === 'sleep' ? 0 : clamp(this.eyeOpen, 0, 1.2);
-        const es = Math.max(0.06, open);
-        eye.holder.scale.set(this.eyeWide, es * this.eyeWide, 1);
+      localTarget.normalize();
+      const lookX = clamp(localTarget.x * 2.0, -1, 1);
+      const lookY = clamp(localTarget.y * 2.0, -1, 1);
+
+      let expr = 'neutral';
+      if (vL) {
+        if (vL.kind === 'anger' || vL.kind === 'fight') expr = 'angry';
+        else if (vL.kind === 'sulk' || vL.kind === 'no') expr = 'sulk';
+        else if (['yes', 'praise', 'greet', 'play', 'touch', 'stretch'].includes(vL.kind)) expr = 'happy';
+        else if (vL.kind === 'listen' || vL.kind === 'unsure') expr = 'curious';
+        else expr = 'neutral';
+      } else if (st === 'delight' || st === 'proud' || st === 'evolved' || st === 'play') expr = 'happy';
+      else if (st === 'evolveReady' || st === 'evolveCharge') expr = 'excited';
+      else if (st === 'grumpy' || st === 'lonely') expr = 'sulk';
+      else if (st === 'inspect') expr = (this.phase && this.phase.type === 'nuzzle') ? 'shy' : 'curious';
+      else if (['notice', 'scared', 'approach', 'idea', 'confused', 'buildWatch', 'wake'].includes(st)) expr = 'curious';
+      else if (this.greet && !vL) expr = 'happy';
+      if (!vL && this.listening) expr = 'curious';
+
+      if (c.face) {
+        c.face.render({
+          expr,
+          lookX, lookY,
+          eyeOpen: st === 'sleep' ? 0 : clamp(this.eyeOpen, 0, 1.3),
+          eyeWide: this.eyeWide,
+          smile: this.mouthSmile,
+          mouthOpen: mouthOpen,
+          blush: this.blushV * (this.genome.stage > 0 ? 1 : 0.85),
+          tremble: expr === 'angry' ? 1 : clamp(tremble, 0, 2),
+          intensity: expr === 'angry' ? 1 : (st === 'evolveReady' ? 0.55 + 0.45 * Math.sin(this.t * 3.0) : 0.5),
+          t: this.t,
+        });
       }
-      // mouth smile: rotation.z π = smile, 0 = frown
-      const m = clamp((this.mouthSmile + 1) / 2, 0, 1);
-      c.mouth.rotation.z = lerp(0, Math.PI, m);
-      c.mouth.scale.set(lerp(0.85, 1.25, m) * (1 + mouthOpen * 0.15), lerp(0.9, 1.05, m) * (1 + mouthOpen * 1.7), 1);
-      c.blushMat.opacity = this.blushV * (this.genome.stage > 0 ? 1 : 0.4);
 
       // antennae spring sway
       if (c.antennae && c.antennae.length) {
@@ -1364,13 +1431,23 @@ export class Pet {
         c.tail.rotation.y = Math.sin(this.t * (st === 'delight' ? 14 : 3.4)) * 0.32;
         c.tail.rotation.x = Math.sin(this.t * 2.1) * 0.06;
       }
-      // arms
+      // arms (v3: always present; greeting = raise the right arm and wave)
       if (c.arms) {
+        const g = this.greet;
         c.arms.forEach((arm) => {
           const side = arm.userData.side;
-          const raise = this.armRaise;
-          arm.rotation.z = side * (0.15 + raise * 1.9) + Math.sin(this.t * 2.2 + side) * 0.04;
-          arm.rotation.x = raise * -0.3;
+          if (g && side > 0) {
+            const gt = g.t;
+            const up = smoothstep(0, 0.22, gt) * (1 - smoothstep(g.dur - 0.34, g.dur - 0.06, gt));
+            const waveWin = smoothstep(0.18, 0.3, gt) * (1 - smoothstep(g.dur - 0.42, g.dur - 0.28, gt));
+            const osc = Math.sin(gt * 17) * waveWin;
+            arm.rotation.z = side * (0.15 + 1.98 * up) + osc * 0.52;
+            arm.rotation.x = -0.22 * up;
+          } else {
+            const raise = this.armRaise;
+            arm.rotation.z = side * (0.15 + raise * 1.9) + Math.sin(this.t * 2.2 + side) * 0.04;
+            arm.rotation.x = raise * -0.3 + Math.sin(this.t * 2.2 + side) * 0.02;
+          }
         });
       }
       // glowing/seeping visuals
@@ -1398,6 +1475,29 @@ export class Pet {
         c.bodyMat.emissiveIntensity = Math.max(c.bodyMat.emissiveIntensity, emissiveVoiceInt);
       }
     }
+
+    // greeting "!" mark: pops above the head with a spring, bobs, fades at the end
+    if (this.bang) {
+      const g = this.greet;
+      if (g) {
+        const pop = easeOutBack(clamp(g.t / 0.26, 0, 1));
+        const fade = 1 - smoothstep(g.dur - 0.32, g.dur - 0.02, g.t);
+        const bob = Math.sin(g.t * 7.5) * 0.022;
+        const rise = (1 - easeOutCubic(clamp(g.t / 0.22, 0, 1))) * -0.1;
+        this.bang.visible = true;
+        this.bangMat.opacity = clamp(fade, 0, 1);
+        const sc = 0.44 * (0.3 + 0.7 * pop) * (0.94 + 0.06 * Math.sin(g.t * 15));
+        this.bang.scale.set(sc, sc, 1);
+        this.bang.position.set(
+          this.pos.x,
+          this.baseY + this.hopY + this.lift + this.bodyCenterY * 2 + 0.36 + bob + rise,
+          this.pos.z,
+        );
+        this.bangMat.rotation = Math.sin(g.t * 9.5) * 0.07;
+      } else if (this.bang.visible) {
+        this.bang.visible = false;
+      }
+    }
   }
 }
 
@@ -1407,7 +1507,11 @@ function disposeGroup(group) {
   group.traverse((o) => {
     if (o.isMesh) {
       if (o.geometry) geos.add(o.geometry);
-      (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => { if (m) mats.add(m); });
+      (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => {
+        if (!m) return;
+        if (m.map && m.map.isCanvasTexture) m.map.dispose();
+        mats.add(m);
+      });
     }
   });
   geos.forEach((g) => g.dispose());

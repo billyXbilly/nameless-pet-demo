@@ -11,8 +11,21 @@
   <body>
     <canvas id="scene" aria-label="3D 장면 — 손가락으로 돌리고 확대할 수 있어요"></canvas>
 
+    <video id="gaze-preview" class="hidden" autoplay playsinline muted aria-hidden="true"></video>
+
+    <div id="battle-hp" aria-hidden="true">
+      <div class="hp-track hp-me"><i class="hp-fill"></i><i class="hp-flash"></i></div>
+      <div class="hp-track hp-foe"><i class="hp-fill"></i><i class="hp-flash"></i></div>
+    </div>
+
     <div id="ui">
       <div class="corner top-right">
+        <button id="btn-gaze" class="ibtn" aria-label="전면 카메라로 나를 보기" title="눈으로 나를 따라오기" aria-pressed="false">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2.5 12s3.4-5.8 9.5-5.8S21.5 12 21.5 12s-3.4 5.8-9.5 5.8S2.5 12 2.5 12z" />
+            <circle cx="12" cy="12" r="2.7" />
+          </svg>
+        </button>
         <button id="btn-sound" class="ibtn" aria-label="소리 켜기/끄기" title="소리"></button>
         <button id="btn-history" class="ibtn hidden" aria-label="진화 전 모습 보기" title="진화 전 모습">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">

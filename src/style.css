@@ -379,3 +379,84 @@ body.in-battle #btn-camera {
   40%, 70% { transform: translateX(-50%) rotate(18deg); }
   100% { transform: translateX(-50%) rotate(0deg); }
 }
+
+/* ================================================================ v3: front-camera gaze preview */
+#gaze-preview {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 16px);
+  left: 16px;
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  object-fit: cover;
+  transform: scaleX(-1);
+  background: #f2ede4;
+  border: 3px solid rgba(255, 255, 255, 0.95);
+  box-shadow: 0 5px 18px rgba(80, 66, 50, 0.22), 0 0 0 1px rgba(120, 105, 88, 0.16);
+  z-index: 6;
+  pointer-events: none;
+}
+body.in-battle #gaze-preview {
+  opacity: 0;
+}
+#btn-gaze {
+  transition: transform 0.14s ease, opacity 0.22s ease, background 0.2s ease, color 0.2s ease, box-shadow 0.25s ease;
+}
+#btn-gaze.active {
+  background: rgba(255, 226, 168, 0.96);
+  color: #8a4b12;
+  border-color: rgba(255, 205, 130, 0.9);
+  box-shadow: 0 0 0 4px rgba(255, 200, 120, 0.28), var(--shadow);
+}
+#btn-gaze.unsupported {
+  opacity: 0.35;
+}
+
+/* ================================================================ v3: textless battle HP bars (top, no numbers/names) */
+#battle-hp {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 22px);
+  left: 50%;
+  transform: translateX(-50%) translateY(-8px);
+  width: min(600px, 66vw);
+  display: flex;
+  gap: 14px;
+  z-index: 6;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.35s ease, transform 0.35s ease;
+}
+body.in-battle #battle-hp {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+.hp-track {
+  position: relative;
+  flex: 1;
+  height: 11px;
+  border-radius: 999px;
+  background: rgba(70, 58, 46, 0.09);
+  box-shadow: inset 0 1px 2px rgba(80, 60, 40, 0.14);
+  overflow: hidden;
+}
+.hp-fill,
+.hp-flash {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  border-radius: 999px;
+}
+.hp-me .hp-fill {
+  background: linear-gradient(90deg, #ffc766, #ff9b3a);
+}
+.hp-foe .hp-fill {
+  left: auto;
+  right: 0;
+  background: linear-gradient(270deg, #a9c5ff, #6f93ee);
+}
+.hp-flash {
+  background: #ffffff;
+  opacity: 0;
+}

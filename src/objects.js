@@ -1,275 +1,315 @@
 import * as THREE from 'three';
-import { clamp, darkenHex, rgbToHex, hashString } from './utils.js';
+import { clamp, hashString } from './utils.js';
 
 /* ==================================================================
-   Photo → high-resolution silhouette extrusion with real-photo UV mapping
-   1) trace the silhouette contour from the cropped alpha canvas (marching-edge + simplify + Chaikin smoothing)
-   2) THREE.Shape + ExtrudeGeometry (chunky, slight bevel)
-   3) front/back faces UV-mapped 0..1 to the actual cropped photo (CanvasTexture), sides in the object's dominant colour
+   Photo → chubby INFLATED 3D cushion with the real photo as UV texture (v3)
+   1) the lasso-cut silhouette alpha (analysis.cropCanvas) is resampled into a fine grid
+   2) a chamfer distance transform gives "how deep inside the silhouette" each cell is
+   3) height profile  h(d) = Hmax * sqrt(1 - (1-t)^2)  → quarter-ellipse rim, flat top = soft cushion/balloon
+   4) boundary-adjacent vertices are snapped onto the 0.5 alpha contour (gradient step) so the outline is smooth,
+      front (+h) and back (-h) surfaces share the rim → one continuous, rounded, genuinely 3D volume
+   5) indexed BufferGeometry + computeVertexNormals → smooth shading, real photo UV mapped on front/back
    The same builder is reused for room objects, pet attachments and structure pieces.
 ================================================================== */
 
-function gridFromCanvas(canvas, MAXG = 132) {
-  const W = canvas.width, H = canvas.height;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  const data = ctx.getImageData(0, 0, W, H).data;
-  const gw = Math.max(8, Math.round(MAXG * W / Math.max(W, H)));
-  const gh = Math.max(8, Math.round(MAXG * H / Math.max(W, H)));
-  const occ = new Uint8Array(gw * gh);
-  for (let gy = 0; gy < gh; gy++) {
-    const y0 = Math.floor(gy * H / gh), y1 = Math.max(y0 + 1, Math.floor((gy + 1) * H / gh));
-    for (let gx = 0; gx < gw; gx++) {
-      const x0 = Math.floor(gx * W / gw), x1 = Math.max(x0 + 1, Math.floor((gx + 1) * W / gw));
-      let cnt = 0, tot = 0;
-      for (let y = y0; y < y1 && y < H; y++) for (let x = x0; x < x1 && x < W; x++) {
-        tot++;
-        if (data[(y * W + x) * 4 + 3] > 128) cnt++;
-      }
-      if (tot && cnt / tot >= 0.46) occ[gy * gw + gx] = 1;
-    }
-  }
-  return { occ, gw, gh };
-}
+const INFLATE_LONG = 104; // grid cells along the long side
 
-function traceLoops(occ, gw, gh) {
-  const edges = new Map();
-  const addEdge = (x0, y0, x1, y1) => {
-    const k = x0 + ',' + y0;
-    let a = edges.get(k);
-    if (!a) { a = []; edges.set(k, a); }
-    a.push([x1, y1]);
-  };
-  for (let y = 0; y < gh; y++) {
-    for (let x = 0; x < gw; x++) {
-      if (!occ[y * gw + x]) continue;
-      if (y === 0 || !occ[(y - 1) * gw + x]) addEdge(x, y, x + 1, y);
-      if (x === gw - 1 || !occ[y * gw + x + 1]) addEdge(x + 1, y, x + 1, y + 1);
-      if (y === gh - 1 || !occ[(y + 1) * gw + x]) addEdge(x + 1, y + 1, x, y + 1);
-      if (x === 0 || !occ[y * gw + x - 1]) addEdge(x, y + 1, x, y);
-    }
-  }
-  let remaining = 0;
-  for (const a of edges.values()) remaining += a.length;
-  const loops = [];
-  let guard = 0;
-  while (remaining > 0 && guard++ < 4000) {
-    let startKey = null, startEnd = null;
-    for (const [k, a] of edges) {
-      if (a.length) { startKey = k; startEnd = a.pop(); remaining--; break; }
-    }
-    if (startKey == null) break;
-    const [sx, sy] = startKey.split(',').map(Number);
-    const loop = [[sx, sy], startEnd];
-    let cx = startEnd[0], cy = startEnd[1];
-    let closed = false;
-    while (true) {
-      const a = edges.get(cx + ',' + cy);
-      if (!a || !a.length) break;
-      const pick = a.pop(); remaining--;
-      if (pick[0] === sx && pick[1] === sy) { closed = true; break; }
-      loop.push(pick);
-      cx = pick[0]; cy = pick[1];
-      if (loop.length > 30000) break;
-    }
-    if (closed && loop.length >= 6) loops.push(loop);
-  }
-  return loops;
-}
-
-function loopSignedArea(loop) {
-  let s = 0;
-  for (let i = 0; i < loop.length; i++) {
-    const [x0, y0] = loop[i], [x1, y1] = loop[(i + 1) % loop.length];
-    s += x0 * y1 - x1 * y0;
-  }
-  return s / 2;
-}
-
-function removeCollinear(loop) {
-  const out = [];
-  const n = loop.length;
-  for (let i = 0; i < n; i++) {
-    const p = loop[(i - 1 + n) % n], c = loop[i], q = loop[(i + 1) % n];
-    const cross = (c[0] - p[0]) * (q[1] - p[1]) - (c[1] - p[1]) * (q[0] - p[0]);
-    if (cross !== 0) out.push(c);
-  }
-  return out;
-}
-
-function rdp(points, eps) {
-  if (points.length < 3) return points;
-  const [ax, ay] = points[0], [bx, by] = points[points.length - 1];
-  let maxD = -1, idx = 0;
-  const dx = bx - ax, dy = by - ay;
-  const len = Math.hypot(dx, dy) || 1e-9;
-  for (let i = 1; i < points.length - 1; i++) {
-    const d = Math.abs((points[i][0] - ax) * dy - (points[i][1] - ay) * dx) / len;
-    if (d > maxD) { maxD = d; idx = i; }
-  }
-  if (maxD > eps) {
-    const left = rdp(points.slice(0, idx + 1), eps);
-    const right = rdp(points.slice(idx), eps);
-    return left.slice(0, -1).concat(right);
-  }
-  return [points[0], points[points.length - 1]];
-}
-
-function simplifyClosed(loop, eps) {
-  const n = loop.length;
-  let far = 0, fd = -1;
-  for (let i = 1; i < n; i++) {
-    const d = Math.hypot(loop[i][0] - loop[0][0], loop[i][1] - loop[0][1]);
-    if (d > fd) { fd = d; far = i; }
-  }
-  const a = rdp(loop.slice(0, far + 1), eps);
-  const b = rdp(loop.slice(far).concat([loop[0]]), eps);
-  return a.slice(0, -1).concat(b.slice(0, -1));
-}
-
-function chaikinClosed(loop, iters = 2) {
-  let pts = loop;
-  for (let k = 0; k < iters; k++) {
-    const out = [];
-    for (let i = 0; i < pts.length; i++) {
-      const p = pts[i], q = pts[(i + 1) % pts.length];
-      out.push([p[0] * 0.75 + q[0] * 0.25, p[1] * 0.75 + q[1] * 0.25]);
-      out.push([p[0] * 0.25 + q[0] * 0.75, p[1] * 0.25 + q[1] * 0.75]);
-    }
-    pts = out;
-  }
-  return pts;
-}
-
-function roundedRectShape(w, h, r) {
-  const s = new THREE.Shape();
-  const x = -w / 2, y = -h / 2;
-  r = Math.min(r, w / 2, h / 2);
-  s.moveTo(x + r, y);
-  s.lineTo(x + w - r, y); s.quadraticCurveTo(x + w, y, x + w, y + r);
-  s.lineTo(x + w, y + h - r); s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  s.lineTo(x + r, y + h); s.quadraticCurveTo(x, y + h, x, y + h - r);
-  s.lineTo(x, y + r); s.quadraticCurveTo(x, y, x + r, y);
-  return s;
-}
-
-function buildShapes(analysis) {
-  const worldW = analysis.worldW, worldH = analysis.worldH;
-  if (analysis._shapeCache && analysis._shapeCache.worldW === worldW && analysis._shapeCache.worldH === worldH
-    && analysis._shapeCache.canvas === analysis.cropCanvas) {
-    return analysis._shapeCache.shapes;
-  }
-  let shapes = null;
+/* sample the silhouette mask into a vertex field F (0..1) on a (NX+1)x(NY+1) grid */
+function getMaskSource(analysis) {
+  if (analysis.maskCanvas) return analysis.maskCanvas;
+  // legacy (v2 saved) analysis: the silhouette was the alpha channel of cropCanvas
   if (analysis.cropCanvas) {
-    try {
-      const { occ, gw, gh } = gridFromCanvas(analysis.cropCanvas);
-      const loops = traceLoops(occ, gw, gh);
-      const outer = [], holes = [];
-      for (const lp of loops) {
-        const area = loopSignedArea(lp);
-        if (area > 0) outer.push({ pts: lp, area });
-        else if (area < 0) holes.push({ pts: lp, area: Math.abs(area) });
-      }
-      outer.sort((a, b) => b.area - a.area);
-      if (outer.length) {
-        const toWorld = (pts) => pts.map(([gx, gy]) => [
-          (gx / gw - 0.5) * worldW,
-          (0.5 - gy / gh) * worldH,
-        ]);
-        const smooth = (pts, area) => {
-          let p = removeCollinear(pts);
-          p = simplifyClosed(p, 0.75);
-          if (p.length < 4) p = pts;
-          p = chaikinClosed(p, 2);
-          return toWorld(p);
-        };
-        const mainArea = outer[0].area;
-        const mainW = smooth(outer[0].pts, mainArea);
-        const main = new THREE.Shape(mainW.map(([x, y]) => new THREE.Vector2(x, y)));
-        for (const h of holes) {
-          if (h.area < mainArea * 0.012) continue;
-          const hw = smooth(h.pts, h.area);
-          if (hw.length < 4) continue;
-          const path = new THREE.Path(hw.map(([x, y]) => new THREE.Vector2(x, y)));
-          main.holes.push(path);
-        }
-        shapes = [main];
-        for (let i = 1; i < outer.length; i++) {
-          if (outer[i].area < mainArea * 0.05) continue;
-          const ow = smooth(outer[i].pts, outer[i].area);
-          if (ow.length < 4) continue;
-          shapes.push(new THREE.Shape(ow.map(([x, y]) => new THREE.Vector2(x, y))));
-        }
-      }
-    } catch (e) { shapes = null; }
+    const cv = analysis.cropCanvas;
+    const t = document.createElement('canvas');
+    t.width = cv.width; t.height = cv.height;
+    const tc = t.getContext('2d', { willReadFrequently: true });
+    tc.drawImage(cv, 0, 0);
+    const img = tc.getImageData(0, 0, cv.width, cv.height);
+    let transparent = 0;
+    for (let i = 0; i < img.data.length; i += 4) {
+      const on = img.data[i + 3] >= 128 ? 255 : 0;
+      if (!on) transparent++;
+      img.data[i] = on; img.data[i + 1] = on; img.data[i + 2] = on; img.data[i + 3] = 255;
+    }
+    if (!transparent) return null;
+    tc.putImageData(img, 0, 0);
+    analysis._derivedMask = t;
+    return t;
   }
-  if (!shapes) shapes = [roundedRectShape(worldW * 0.98, worldH * 0.98, Math.min(worldW, worldH) * 0.12)];
-  analysis._shapeCache = { worldW, worldH, canvas: analysis.cropCanvas, shapes };
-  return shapes;
+  return null;
 }
 
-function makeUVGenerator(worldW, worldH) {
-  const uv = (i, vertices) => new THREE.Vector2(
-    vertices[i * 3] / worldW + 0.5,
-    vertices[i * 3 + 1] / worldH + 0.5
-  );
-  return {
-    generateTopUV(geometry, vertices, indexA, indexB, indexC) {
-      return [uv(indexA, vertices), uv(indexB, vertices), uv(indexC, vertices)];
-    },
-    generateSideWallUV(geometry, vertices, indexA, indexB, indexC, indexD) {
-      const z = new THREE.Vector2(0.5, 0.5);
-      return [z, z, z, z];
-    },
-  };
+function sampleAlphaField(maskCv, NX0, NY0, PAD) {
+  const bw = maskCv.width, bh = maskCv.height;
+  const ctx = maskCv.getContext('2d', { willReadFrequently: true });
+  const img = ctx.getImageData(0, 0, bw, bh).data;
+  const GW = NX0 + 2 * PAD + 1, GH = NY0 + 2 * PAD + 1;
+  const F = new Float32Array(GW * GH);
+  const rx = Math.max(1, Math.round((bw / NX0) * 0.55));
+  const ry = Math.max(1, Math.round((bh / NY0) * 0.55));
+  for (let gj = 0; gj < GH; gj++) {
+    const jj = gj - PAD;
+    if (jj < 0 || jj > NY0) continue; // padded margin stays empty
+    const cy = Math.min(bh - 1, Math.max(0, Math.round((jj / NY0) * (bh - 1))));
+    for (let gi = 0; gi < GW; gi++) {
+      const ii = gi - PAD;
+      if (ii < 0 || ii > NX0) continue;
+      const cx = Math.min(bw - 1, Math.max(0, Math.round((ii / NX0) * (bw - 1))));
+      let sum = 0, cnt = 0;
+      for (let y = cy - ry; y <= cy + ry; y++) {
+        if (y < 0 || y >= bh) continue;
+        for (let x = cx - rx; x <= cx + rx; x++) {
+          if (x < 0 || x >= bw) continue;
+          sum += img[(y * bw + x) * 4]; // mask canvas: white = silhouette (RGB, not alpha)
+          cnt++;
+        }
+      }
+      F[gj * GW + gi] = cnt ? (sum / cnt) / 255 : 0;
+    }
+  }
+  return F;
+}
+
+function roundedBoxInflate(worldW, worldH, halfT) {
+  // fallback when a photo texture is unavailable: a smooth rounded pillow
+  const geo = new THREE.SphereGeometry(0.5, 32, 24);
+  geo.scale(worldW, worldH, halfT * 2);
+  return geo;
+}
+
+export function buildInflateGeometry(analysis) {
+  const worldW = analysis.worldW ?? analysis.grid?.worldW ?? 0.7;
+  const worldH = analysis.worldH ?? analysis.grid?.worldH ?? 0.7;
+  const thickness = analysis.thickness ?? clamp(Math.max(worldW, worldH) * 0.4, 0.24, 0.44);
+  const Hmax0 = thickness * 0.5;
+  const cv = analysis.cropCanvas;
+  const maskCv = cv ? getMaskSource(analysis) : null;
+  if (!cv || !maskCv || cv.width < 5 || cv.height < 5) return roundedBoxInflate(worldW, worldH, Hmax0);
+
+  const PAD = 2; // cells of empty margin around the silhouette box (guarantees a closed rim everywhere)
+  const long = Math.max(maskCv.width, maskCv.height);
+  const NX0 = Math.max(6, Math.round(INFLATE_LONG * maskCv.width / long));
+  const NY0 = Math.max(6, Math.round(INFLATE_LONG * maskCv.height / long));
+  const GW = NX0 + 2 * PAD + 1, GH = NY0 + 2 * PAD + 1;
+  const F = sampleAlphaField(maskCv, NX0, NY0, PAD);
+  const idx = (i, j) => j * GW + i;
+  const inside = new Uint8Array(GW * GH);
+  let insideCount = 0;
+  for (let v = 0; v < GW * GH; v++) if (F[v] >= 0.5) { inside[v] = 1; insideCount++; }
+  if (insideCount < 4) return roundedBoxInflate(worldW, worldH, Hmax0);
+
+  // exact Euclidean distance transform to the boundary (boundary = outside cells that touch an inside cell)
+  const boundary = [];
+  for (let j = 0; j < GH; j++) {
+    for (let i = 0; i < GW; i++) {
+      const v = idx(i, j);
+      if (inside[v]) continue;
+      let adj = false;
+      for (let dj = -1; dj <= 1 && !adj; dj++) {
+        for (let di = -1; di <= 1; di++) {
+          if (!di && !dj) continue;
+          const ii = i + di, jj = j + dj;
+          if (ii < 0 || jj < 0 || ii >= GW || jj >= GH) continue;
+          if (inside[idx(ii, jj)]) { adj = true; break; }
+        }
+      }
+      if (adj) boundary.push(i, j);
+    }
+  }
+  const dist = new Float32Array(GW * GH);
+  let dmax = 1;
+  for (let j = 0; j < GH; j++) {
+    for (let i = 0; i < GW; i++) {
+      const v = idx(i, j);
+      if (!inside[v]) continue;
+      let best = 1e9;
+      for (let b = 0; b < boundary.length; b += 2) {
+        const dx = i - boundary[b], dy = j - boundary[b + 1];
+        const d2 = dx * dx + dy * dy;
+        if (d2 < best) best = d2;
+      }
+      const d = Math.max(0.5, Math.sqrt(best) - 0.5);
+      dist[v] = d;
+      if (d > dmax) dmax = d;
+    }
+  }
+
+  const cellX = worldW / NX0, cellY = worldH / NY0;
+  const dRef = Math.max(1.3, dmax * 0.62);
+  const Hmax = Hmax0 * clamp(0.55 + 0.45 * (dmax / 7), 0.55, 1.0);
+
+  // height field from the distance transform (quarter-ellipse rim → flat pillow top), then lightly smoothed
+  let hf = new Float32Array(GW * GH);
+  for (let j = 0; j < GH; j++) {
+    for (let i = 0; i < GW; i++) {
+      const v = idx(i, j);
+      if (!inside[v]) continue;
+      const t = clamp((dist[v] - 0.35) / dRef, 0, 1);
+      hf[v] = Hmax * Math.sqrt(Math.max(0, 1 - (1 - t) * (1 - t)));
+    }
+  }
+  for (let pass = 0; pass < 3; pass++) {
+    const next = new Float32Array(hf);
+    for (let j = 1; j < GH - 1; j++) {
+      for (let i = 1; i < GW - 1; i++) {
+        const v = idx(i, j);
+        if (!inside[v]) continue;
+        const avgN = (hf[v - 1] + hf[v + 1] + hf[v - GW] + hf[v + GW]) * 0.25;
+        next[v] = hf[v] * 0.45 + avgN * 0.55;
+      }
+    }
+    hf = next;
+  }
+
+  // vertex presence: inside, or outside-but-adjacent to an inside vertex (the rim)
+  const state = new Uint8Array(GW * GH); // 0 none, 1 inside, 2 rim
+  for (let j = 0; j < GH; j++) {
+    for (let i = 0; i < GW; i++) {
+      const v = idx(i, j);
+      if (inside[v]) { state[v] = 1; continue; }
+      let adj = false;
+      for (let dj = -1; dj <= 1 && !adj; dj++) {
+        for (let di = -1; di <= 1; di++) {
+          if (!di && !dj) continue;
+          const ii = i + di, jj = j + dj;
+          if (ii < 0 || jj < 0 || ii >= GW || jj >= GH) continue;
+          if (inside[idx(ii, jj)]) { adj = true; break; }
+        }
+      }
+      if (adj) state[v] = 2;
+    }
+  }
+
+  const gridXY = (i, j) => [((i - PAD) / NX0 - 0.5) * worldW, (0.5 - (j - PAD) / NY0) * worldH];
+  const gridUV = (i, j) => [(i - PAD) / NX0, 1 - (j - PAD) / NY0];
+
+  // rim vertices: snap onto the 0.5 contour (gradient step), clamp the step, relax along the outline
+  const rimXY = new Map();
+  for (let j = 0; j < GH; j++) {
+    for (let i = 0; i < GW; i++) {
+      const v = idx(i, j);
+      if (state[v] !== 2) continue;
+      let [x, y] = gridXY(i, j);
+      const [xg, yg] = [x, y];
+      const i0 = Math.max(0, i - 1), i1 = Math.min(GW - 1, i + 1);
+      const j0 = Math.max(0, j - 1), j1 = Math.min(GH - 1, j + 1);
+      const gx = (F[idx(i1, j)] - F[idx(i0, j)]) / Math.max(1, i1 - i0);
+      const gy = (F[idx(i, j1)] - F[idx(i, j0)]) / Math.max(1, j1 - j0);
+      const g2 = gx * gx + gy * gy;
+      if (g2 > 1e-4) {
+        let s = (F[v] - 0.5) / g2;
+        const len = Math.hypot(s * gx, s * gy);
+        if (len > 0.55) s *= 0.55 / len;
+        x -= s * gx * cellX;
+        y += s * gy * cellY;
+      }
+      const offL = Math.hypot((x - xg) / cellX, (y - yg) / cellY);
+      if (offL > 0.55) { x = xg + ((x - xg) / offL) * 0.55; y = yg + ((y - yg) / offL) * 0.55; }
+      rimXY.set(v, [x, y]);
+    }
+  }
+  for (let pass = 0; pass < 2 && rimXY.size; pass++) {
+    const smoothed = new Map();
+    for (const [v, p] of rimXY) {
+      const i = v % GW, j = (v - i) / GW;
+      let sx = 0, sy = 0, c = 0;
+      for (let dj = -1; dj <= 1; dj++) {
+        for (let di = -1; di <= 1; di++) {
+          if (!di && !dj) continue;
+          const ii = i + di, jj = j + dj;
+          if (ii < 0 || jj < 0 || ii >= GW || jj >= GH) continue;
+          const q = rimXY.get(idx(ii, jj));
+          if (q) { sx += q[0]; sy += q[1]; c++; }
+        }
+      }
+      smoothed.set(v, c ? [p[0] * 0.55 + (sx / c) * 0.45, p[1] * 0.55 + (sy / c) * 0.45] : p);
+    }
+    for (const [v] of rimXY) rimXY.set(v, smoothed.get(v));
+  }
+
+  const positions = [], uvs = [], frontI = new Int32Array(GW * GH).fill(-1), backI = new Int32Array(GW * GH).fill(-1);
+  for (let j = 0; j < GH; j++) {
+    for (let i = 0; i < GW; i++) {
+      const v = idx(i, j);
+      const st = state[v];
+      if (!st) continue;
+      if (st === 1) {
+        const [x, y] = gridXY(i, j);
+        const [uF, vF] = gridUV(i, j);
+        const h = hf[v];
+        const vf = positions.length / 3;
+        positions.push(x, y, h);
+        uvs.push(uF, vF);
+        const vb = positions.length / 3;
+        positions.push(x, y, -h);
+        uvs.push(1 - uF, vF);
+        frontI[v] = vf; backI[v] = vb;
+      } else {
+        // texture uv: average of the adjacent inside vertices → the rim always samples inside the silhouette
+        let su = 0, sv = 0, sc = 0;
+        for (let dj = -1; dj <= 1; dj++) {
+          for (let di = -1; di <= 1; di++) {
+            if (!di && !dj) continue;
+            const ii = i + di, jj = j + dj;
+            if (ii < 0 || jj < 0 || ii >= GW || jj >= GH) continue;
+            if (!inside[idx(ii, jj)]) continue;
+            su += (ii - PAD) / NX0; sv += 1 - (jj - PAD) / NY0; sc++;
+          }
+        }
+        const uF = sc ? su / sc : (i - PAD) / NX0, vF = sc ? sv / sc : 1 - (j - PAD) / NY0;
+        const p = rimXY.get(v);
+        const vi = positions.length / 3;
+        positions.push(p[0], p[1], 0);
+        uvs.push(uF, vF);
+        frontI[v] = vi; backI[v] = vi;
+      }
+    }
+  }
+
+  const indices = [];
+  for (let j = 0; j < GH - 1; j++) {
+    for (let i = 0; i < GW - 1; i++) {
+      const A = idx(i, j), B = idx(i + 1, j), C = idx(i, j + 1), D = idx(i + 1, j + 1);
+      if (!(inside[A] || inside[B] || inside[C] || inside[D])) continue;
+      if (frontI[A] < 0 || frontI[B] < 0 || frontI[C] < 0 || frontI[D] < 0) continue;
+      // front (+z)
+      indices.push(frontI[A], frontI[C], frontI[D], frontI[A], frontI[D], frontI[B]);
+      // back (−z)
+      indices.push(backI[A], backI[D], backI[C], backI[A], backI[B], backI[D]);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  const vcount = positions.length / 3;
+  geo.setIndex(vcount > 65535 ? new THREE.Uint32BufferAttribute(indices, 1) : new THREE.Uint16BufferAttribute(indices, 1));
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
 }
 
 export function buildObjectGroup(analysis, opts = {}) {
-  const worldW = analysis.worldW ?? analysis.grid?.worldW ?? 0.7;
-  const worldH = analysis.worldH ?? analysis.grid?.worldH ?? 0.7;
-  const thickness = analysis.thickness ?? clamp(Math.max(worldW, worldH) * 0.2, 0.1, 0.2);
   const group = new THREE.Group();
+  const geometry = buildInflateGeometry(analysis);
 
-  const shapes = buildShapes(analysis);
-  const bevelT = clamp(thickness * 0.16, 0.008, 0.026);
-  const geometry = new THREE.ExtrudeGeometry(shapes, {
-    depth: thickness,
-    steps: 1,
-    bevelEnabled: true,
-    bevelThickness: bevelT,
-    bevelSize: bevelT * 0.9,
-    bevelSegments: 2,
-    curveSegments: 8,
-    UVGenerator: makeUVGenerator(worldW, worldH),
-  });
-  geometry.computeBoundingBox();
-  const zc = (geometry.boundingBox.min.z + geometry.boundingBox.max.z) / 2;
-  geometry.translate(0, 0, -zc);
-  geometry.computeVertexNormals();
-
-  // front/back caps: the real cropped photo as texture (UV 0..1 over the silhouette box)
-  const faceMat = new THREE.MeshStandardMaterial({
-    color: '#ffffff', roughness: 0.78, metalness: 0,
-  });
+  // one soft clay-like material: the real cropped photo is UV-mapped over the inflated front/back (rim samples the edge pixels)
+  const mat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.72, metalness: 0 });
   if (analysis.cropCanvas) {
     const tex = new THREE.CanvasTexture(analysis.cropCanvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 4;
     tex.needsUpdate = true;
-    faceMat.map = tex;
-    faceMat.alphaTest = 0.35;
-    faceMat.needsUpdate = true;
+    mat.map = tex;
+    mat.needsUpdate = true;
   } else {
-    faceMat.color.set(analysis.colors?.[0] || '#cccccc');
+    mat.color.set(analysis.colors?.[0] || '#cccccc');
   }
-  // side walls: single matte colour from the object's dominant colour
-  const sideColor = darkenHex(analysis.colors?.[0] || '#c9bca7', 0.08);
-  const sideMat = new THREE.MeshStandardMaterial({
-    color: sideColor, roughness: 0.88, metalness: 0, flatShading: true,
-  });
 
-  const mesh = new THREE.Mesh(geometry, [faceMat, sideMat]);
+  const mesh = new THREE.Mesh(geometry, mat);
   mesh.castShadow = true;
-  mesh.receiveShadow = true;
+  mesh.receiveShadow = false; // avoids shadow-map acne on the steep inflated rim
   group.add(mesh);
 
   if (opts.scale && opts.scale !== 1) group.scale.setScalar(opts.scale);
@@ -391,17 +431,29 @@ function virtualAnalysis(tpl, rng, idx) {
   const size = clamp(0.52 + 0.24 * Math.sqrt(fillRatio), 0.52, 0.82);
   const worldW = size * (gridW / Math.max(gridW, gridH));
   const worldH = size * (gridH / Math.max(gridW, gridH));
-  const thickness = clamp(size * 0.2, 0.1, 0.2);
-  const colliderR = clamp(Math.max(worldW, worldH) * 0.42 + thickness * 0.12, 0.22, 0.5);
+  const thickness = clamp(size * 0.42, 0.24, 0.44);
+  const colliderR = clamp(Math.max(worldW, worldH) * 0.42 + thickness * 0.1, 0.22, 0.5);
 
-  // tiny texture canvas painted from the grid (transparent outside silhouette)
+  // opaque bled texture (background pre-filled with the average colour) + binary silhouette mask canvas
+  const avgCol = colors[0];
   const cropCanvas = document.createElement('canvas');
   const px = 14;
   cropCanvas.width = gridW * px; cropCanvas.height = gridH * px;
   const ctx = cropCanvas.getContext('2d');
+  ctx.fillStyle = avgCol;
+  ctx.fillRect(0, 0, cropCanvas.width, cropCanvas.height);
   for (const c of cells) {
     ctx.fillStyle = c.color;
     ctx.fillRect(c.gx * px, c.gy * px, px, px);
+  }
+  const maskCanvas = document.createElement('canvas');
+  maskCanvas.width = gridW * px; maskCanvas.height = gridH * px;
+  const mctx = maskCanvas.getContext('2d');
+  mctx.fillStyle = '#000';
+  mctx.fillRect(0, 0, maskCanvas.width, maskCanvas.height);
+  mctx.fillStyle = '#fff';
+  for (const c of cells) {
+    mctx.fillRect(c.gx * px, c.gy * px, px, px);
   }
 
   const elasticity = clamp(tpl.shape === 'round' ? 0.68 : tpl.shape === 'soft' ? 0.45 : 0.18, 0.1, 0.9);
@@ -440,6 +492,7 @@ function virtualAnalysis(tpl, rng, idx) {
     colliderR,
     size,
     cropCanvas,
+    maskCanvas,
     fingerprint,
     virtualName: tpl.name,
   };

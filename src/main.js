@@ -11,6 +11,7 @@ import { buildStructures, disposeStructures } from './structures.js';
 import { buildPhotoObject } from './objects.js';
 import { baseGenome, deriveGenome, buildCreature } from './genome.js';
 import { CameraCapture } from './camera.js';
+import { GazeCamera } from './gaze.js';
 import { VoiceController } from './voice.js';
 
 /* ------------------------------------------------------------------ renderer / scene (infinite white studio) */
@@ -64,12 +65,12 @@ scene.add(hemi);
 const sun = new THREE.DirectionalLight('#fffaf2', 2.25);
 sun.position.set(4.2, 8.5, 4.5);
 sun.castShadow = true;
-sun.shadow.mapSize.set(window.innerWidth < 800 ? 1024 : 2048, window.innerWidth < 800 ? 1024 : 2048);
+sun.shadow.mapSize.set(1024, 1024);
 sun.shadow.camera.left = -6.5; sun.shadow.camera.right = 6.5;
 sun.shadow.camera.top = 6.5; sun.shadow.camera.bottom = -6.5;
 sun.shadow.camera.near = 1; sun.shadow.camera.far = 24;
-sun.shadow.bias = -0.0004;
-sun.shadow.normalBias = 0.02;
+sun.shadow.bias = -0.0006;
+sun.shadow.normalBias = 0.055;
 scene.add(sun);
 const fill = new THREE.DirectionalLight('#ffffff', 0.36);
 fill.position.set(-5, 3.5, -4);
@@ -179,6 +180,8 @@ const battle = new SumoBattle({
       roomGroup.visible = false;
       pet.root.visible = false;
       ghostGroup.visible = false;
+      if (pet.bang) pet.bang.visible = false;
+      pet.greet = null;
       document.body.classList.add('in-battle');
       battleBtn.classList.add('active');
       animateCamera(CAM_BATTLE.pos, CAM_BATTLE.target, 1.0);
@@ -195,6 +198,7 @@ const battle = new SumoBattle({
     },
     onResult: () => { updateUI(); saveSoon(); },
     onShake: (a) => addShake(a),
+    getCameraPos: () => camera.position,
   },
 });
 
@@ -372,6 +376,7 @@ function refreshGhosts() {
     holder.rotation.y = Math.atan2(-spot.x, -spot.z) * 0.7;
     c.group.position.y = c.bodyCenterY;
     c.group.position.z = 0;
+    if (c.face) c.face.render({ expr: 'happy', lookX: 0, lookY: 0, eyeOpen: 0.55, smile: 1.1, blush: 0.5, t: 0 }, true);
     holder.traverse((o) => {
       if (o.isMesh) {
         o.castShadow = false;
@@ -387,8 +392,6 @@ function refreshGhosts() {
         });
       }
     });
-    c.eyes.left.holder.scale.set(1, 0.55, 1);
-    c.eyes.right.holder.scale.set(1, 0.55, 1);
     ghostGroup.add(holder);
     ancestorGhosts.push({ holder, baseY: 0, phase: i * 1.7 });
   });
@@ -476,6 +479,109 @@ function toggleMic() {
 }
 micBtn.addEventListener('click', toggleMic);
 camMicBtn.addEventListener('click', toggleMic);
+
+/* ------------------------------------------------------------------ v3 gaze (pointer + front camera), greeting wave & textless HP bars */
+const gazeBtn = document.getElementById('btn-gaze');
+const gazePreview = document.getElementById('gaze-preview');
+const pointer = { x: 0, y: 0, lastT: -999, seen: false };
+
+const gazeCam = new GazeCamera({
+  videoEl: gazePreview,
+  onPresence: () => { updateUI(); },
+});
+const gaze = { active: false, source: 'none', x: 0, y: 0, sx: 0, sy: 0, camPresent: false, vfPresent: false };
+
+function noteUserSeen(source) {
+  if (pointer.seen) return;
+  pointer.seen = true;
+  pet.greetWave(source);
+}
+function updatePointerFromEvent(e) {
+  pointer.x = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
+  pointer.y = -((e.clientY / Math.max(1, window.innerHeight)) * 2 - 1);
+  pointer.lastT = elapsed;
+}
+window.addEventListener('pointermove', (e) => {
+  updatePointerFromEvent(e);
+  noteUserSeen('pointer');
+}, { passive: true });
+window.addEventListener('pointerdown', (e) => {
+  updatePointerFromEvent(e);
+  noteUserSeen('touch');
+}, { passive: true });
+window.addEventListener('focus', () => { if (elapsed > 1.5) pet.greetWave('return'); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && elapsed > 1.5) pet.greetWave('return');
+});
+
+function syncGazeUI() {
+  if (!gazeBtn) return;
+  gazeBtn.classList.toggle('active', gazeCam.active);
+  gazeBtn.classList.toggle('unsupported', !!gazeCam.error && !gazeCam.active);
+  gazeBtn.setAttribute('aria-pressed', gazeCam.active ? 'true' : 'false');
+  if (gazePreview) gazePreview.classList.toggle('hidden', !gazeCam.active);
+  updateUI();
+}
+if (gazeBtn) {
+  gazeBtn.addEventListener('click', async () => {
+    audio.unlock();
+    if (gazeCam.active) gazeCam.disable();
+    else {
+      const ok = await gazeCam.enable();
+      if (!ok) audio.play('nope');
+    }
+    syncGazeUI();
+  });
+}
+
+function updateGaze(dt) {
+  const nowMs = performance.now();
+  gazeCam.update(dt, nowMs);
+  const cg = gazeCam.getState();
+  let src = 'none', gx = 0, gy = 0;
+  if (cg.active && cg.present) {
+    src = 'camera'; gx = cg.x; gy = cg.y;
+    if (!gaze.camPresent) { gaze.camPresent = true; pet.greetCooldown = 0; pet.greetWave('camera'); }
+  } else {
+    gaze.camPresent = false;
+    if (cameraCapture.isOpen()) {
+      const sal = cameraCapture.salience;
+      if (sal && sal.color) {
+        src = 'viewfinder';
+        gx = clamp((sal.cx - 0.5) * 2.6, -1, 1);
+        gy = clamp((0.5 - sal.cy) * 2.6, -1, 1);
+        if (sal.salient && !gaze.vfPresent) { gaze.vfPresent = true; pet.greetWave('camera'); }
+        if (!sal.salient) gaze.vfPresent = false;
+      }
+    } else if (elapsed - pointer.lastT < 14) {
+      src = 'pointer'; gx = pointer.x; gy = pointer.y;
+    }
+  }
+  gaze.source = src;
+  gaze.active = src !== 'none';
+  if (gaze.active) {
+    gaze.x = gx; gaze.y = gy;
+    const k = 1 - Math.exp(-11 * dt);
+    gaze.sx += (gx - gaze.sx) * k;
+    gaze.sy += (gy - gaze.sy) * k;
+  }
+  pet.gazeActive = gaze.active;
+  if (gaze.active) pet.gazeTarget.set(gaze.sx * 2.4, 1.0 + gaze.sy * 2.4, 2.7);
+}
+
+const battleHpEl = document.getElementById('battle-hp');
+const hpMeFill = battleHpEl ? battleHpEl.querySelector('.hp-me .hp-fill') : null;
+const hpFoeFill = battleHpEl ? battleHpEl.querySelector('.hp-foe .hp-fill') : null;
+const hpMeFlash = battleHpEl ? battleHpEl.querySelector('.hp-me .hp-flash') : null;
+const hpFoeFlash = battleHpEl ? battleHpEl.querySelector('.hp-foe .hp-flash') : null;
+function updateBattleHpUI() {
+  if (!battle.active || !hpMeFill) return;
+  const h = battle.getHp();
+  hpMeFill.style.width = clamp(h.player, 0, 100).toFixed(1) + '%';
+  hpFoeFill.style.width = clamp(h.opponent, 0, 100).toFixed(1) + '%';
+  hpMeFlash.style.opacity = clamp(h.flashPlayer, 0, 1).toFixed(2);
+  hpFoeFlash.style.opacity = clamp(h.flashOpponent, 0, 1).toFixed(2);
+}
 
 /* ------------------------------------------------------------------ UI wiring */
 const evolveBtn = document.getElementById('btn-evolve');
@@ -597,7 +703,7 @@ function serializeAnalysis(a) {
   if (!a) return null;
   const out = {};
   for (const k of Object.keys(a)) {
-    if (k === 'cropCanvas' || k === '_shapeCache') continue;
+    if (k === 'cropCanvas' || k === 'maskCanvas' || k === '_shapeCache' || k === '_derivedMask') continue;
     out[k] = a[k];
   }
   return out;
@@ -620,11 +726,15 @@ function saveState() {
   try {
     const analyses = {};
     const crops = {};
+    const masks = {};
     const regAnalysis = (an) => {
       if (!an || !an.fingerprint) return;
       if (!analyses[an.fingerprint]) analyses[an.fingerprint] = serializeAnalysis(an);
       if (an.cropCanvas && !crops[an.fingerprint]) {
         try { crops[an.fingerprint] = an.cropCanvas.toDataURL('image/png'); } catch (e) { /* ignore */ }
+      }
+      if (an.maskCanvas && !masks[an.fingerprint]) {
+        try { masks[an.fingerprint] = an.maskCanvas.toDataURL('image/png'); } catch (e) { /* ignore */ }
       }
     };
     for (const b of physics.bodies) regAnalysis(b.spec.analysis);
@@ -656,7 +766,7 @@ function saveState() {
       pet: { pos: { x: pet.pos.x, z: pet.pos.z }, yaw: pet.yaw, state: pet.state },
       genome: serializeGenome(pet.genome),
       ancestors: pet.ancestors.map(serializeGenome),
-      specs, structure, analyses, crops,
+      specs, structure, analyses, crops, masks,
     };
     localStorage.setItem(SAVE_KEY, JSON.stringify(data));
     lastSavedAt = performance.now();
@@ -704,9 +814,11 @@ async function restoreSaved() {
   } catch (e) { return false; }
   if (!data || data.version !== 2) return false;
 
-  // rebuild analysis map + crop canvases
+  // rebuild analysis map + crop canvases (+ v3 silhouette mask canvases)
   const crops = data.crops || {};
+  const masks = data.masks || {};
   const canvasByFp = {};
+  const maskByFp = {};
   await Promise.all(Object.entries(crops).map(async ([fp, url]) => {
     try {
       const img = await loadImg(url);
@@ -717,10 +829,21 @@ async function restoreSaved() {
       canvasByFp[fp] = cv;
     } catch (e) { /* skip */ }
   }));
+  await Promise.all(Object.entries(masks).map(async ([fp, url]) => {
+    try {
+      const img = await loadImg(url);
+      const cv = document.createElement('canvas');
+      cv.width = img.naturalWidth || img.width || 1;
+      cv.height = img.naturalHeight || img.height || 1;
+      cv.getContext('2d').drawImage(img, 0, 0);
+      maskByFp[fp] = cv;
+    } catch (e) { /* skip */ }
+  }));
   const analysisMap = {};
   for (const [fp, anScalars] of Object.entries(data.analyses || {})) {
     const an = { ...anScalars };
     if (canvasByFp[fp]) an.cropCanvas = canvasByFp[fp];
+    if (maskByFp[fp]) an.maskCanvas = maskByFp[fp];
     analysisMap[fp] = an;
   }
 
@@ -896,6 +1019,7 @@ function frame(now) {
 
   if (battle.active) {
     battle.update(dt);
+    updateBattleHpUI();
   } else {
     physics.update(dt);
     for (const b of physics.bodies) {
@@ -906,18 +1030,23 @@ function frame(now) {
       }
     }
     for (const s of structureList) s.update(dt);
+    updateGaze(dt);
     pet.update(dt, camera.position);
     if (!greeted && elapsed > 0.8) {
       greeted = true;
       pet.squashVel -= 0.9;
       effects.burst(new THREE.Vector3(pet.pos.x, 0.8, pet.pos.z), { count: 6, colors: ['#fff1c4', '#fff'], speed: 0.7, up: 1.0, size: 0.35, life: 0.8 });
-      // if we come back after being away, a happy hop follows the wake-up
+      // if we come back after being away, a happy hop follows the wake-up; otherwise a waving hello with the "!"
       if (offlineReport && offlineReport.applied) {
         setTimeout(() => {
           if (battle.active) return;
           if (pet.state === 'sleep') pet.reactVoice('stretch');
           else pet.reactVoice('greet');
+          pet.greetCooldown = 0;
+          pet.greetWave('return');
         }, 500);
+      } else {
+        pet.greetWave('welcome');
       }
     }
     for (const g of ancestorGhosts) {
@@ -987,6 +1116,18 @@ window.__namelessPet = {
       lastVoice: lastVoiceResult,
       voiceLog: pet.voiceLog.slice(-4),
       offline: offlineReport,
+      face: pet.creature && pet.creature.face && pet.creature.face.p ? {
+        expr: pet.creature.face.p.expr, lookX: +pet.creature.face.p.lookX.toFixed(2), lookY: +pet.creature.face.p.lookY.toFixed(2),
+        eyeOpen: +pet.creature.face.p.eyeOpen.toFixed(2), draws: pet.creature.face.drawCount,
+      } : null,
+      greet: pet.greet ? { active: true, t: +pet.greet.t.toFixed(2), reason: pet.greet.reason } : { active: false, log: pet.greetLog.slice(-4) },
+      greetLog: pet.greetLog.slice(-6),
+      bangVisible: !!(pet.bang && pet.bang.visible),
+      gaze: {
+        active: gaze.active, source: gaze.source, x: +gaze.x.toFixed(2), y: +gaze.y.toFixed(2),
+        cam: gazeCam.getState(), pointerSeen: pointer.seen,
+      },
+      hp: battle.active ? battle.getHp() : null,
       glLost: glLostCount,
       sound: audio.enabled,
       fps: +fpsAvg.toFixed(1),
@@ -997,6 +1138,7 @@ window.__namelessPet = {
   },
   _pet: pet, _physics: physics, _battle: battle, _scene: scene, _floor: floor, _sun: sun,
   _camera: camera, _controls: controls, _renderer: renderer, _cameraCapture: cameraCapture, _voice: voice,
+  _gazeCam: gazeCam, _gaze: gaze, _pointer: pointer,
   _save: saveState, _deriveGenome: deriveGenome, _baseGenome: baseGenome,
 };
 

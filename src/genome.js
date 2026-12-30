@@ -3,6 +3,7 @@ import {
   clamp, lerp, mulberry32, hashString, smoothstep, lightenHex, darkenHex, TAU, rgbToHex,
 } from './utils.js';
 import { buildObjectGroup } from './objects.js';
+import { FaceTexture, buildFacePatch } from './face.js';
 
 export const R0 = 0.46;
 
@@ -273,9 +274,10 @@ export function buildCreature(genome) {
     return d.multiplyScalar(t * inset);
   };
 
-  /* ---- smooth body (clean egg at stage 0; gradients & object-colour patches once evolved) ---- */
-  const segW = b.faceted ? 18 : 46;
-  const segH = b.faceted ? 14 : 32;
+  /* ---- smooth body (clean clay egg at stage 0; gradients & object-colour patches once evolved)
+     v3: always smooth-shaded high-segment surface — no angular low-poly facets ---- */
+  const segW = 52;
+  const segH = 40;
   const bodyGeo = new THREE.SphereGeometry(R0, segW, segH);
   const pos = bodyGeo.attributes.position;
   const colors = new Float32Array(pos.count * 3);
@@ -313,99 +315,57 @@ export function buildCreature(genome) {
   bodyGeo.computeVertexNormals();
   const bodyMat = new THREE.MeshStandardMaterial({
     vertexColors: true, roughness: b.roughness, metalness: 0,
-    flatShading: b.faceted, emissive: new THREE.Color('#ffcf8a'), emissiveIntensity: 0,
+    flatShading: false, emissive: new THREE.Color('#ffcf8a'), emissiveIntensity: 0,
   });
   const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
   bodyMesh.castShadow = true; bodyMesh.receiveShadow = true;
   group.add(bodyMesh);
 
-  /* ---- eyes (rolling pupils — clean symmetric at stage 0) ---- */
-  const eyeSep = eye.gap * sx;
-  const eyeY = 0.21 * bb;
-  const eyeRBase = eye.r * (0.96 + 0.1 * Math.min(1, sy));
-  const makeEye = (side) => {
-    const r = eyeRBase * (side < 0 ? 1 + eye.asym : 1 - eye.asym);
-    const dir = new THREE.Vector3(side * eyeSep, eyeY, 1).normalize();
-    const sp = surfacePoint(dir.x, dir.y, dir.z, 1.0);
-    const holder = new THREE.Group();
-    holder.position.copy(sp).multiplyScalar(0.935);
-    const white = new THREE.Mesh(
-      new THREE.SphereGeometry(r, 18, 14),
-      new THREE.MeshStandardMaterial({ color: '#fbf8f0', roughness: 0.28, metalness: 0 })
-    );
-    white.castShadow = true;
-    const pupilPivot = new THREE.Group();
-    const pupil = new THREE.Mesh(
-      new THREE.SphereGeometry(r * 0.55, 14, 10),
-      new THREE.MeshStandardMaterial({ color: '#221d1a', roughness: 0.22, metalness: 0 })
-    );
-    const glint = new THREE.Mesh(
-      new THREE.SphereGeometry(r * 0.19, 8, 6),
-      new THREE.MeshBasicMaterial({ color: '#ffffff' })
-    );
-    glint.position.set(r * 0.2, r * 0.22, r * 0.44);
-    pupilPivot.add(pupil, glint);
-    pupilPivot.position.set(0, 0, r * 0.6);
-    holder.add(white, pupilPivot);
-    holder.userData = { r, side };
-    group.add(holder);
-    return { holder, pupilPivot, white, r };
-  };
-  const eyeL = makeEye(-1);
-  const eyeR = makeEye(1);
-
-  /* ---- tiny minimal mouth ---- */
-  const mouthGeo = new THREE.TorusGeometry(0.034, 0.0085, 5, 10, Math.PI);
-  const mouthMat = new THREE.MeshStandardMaterial({ color: '#3a2b23', roughness: 0.8 });
-  const mouth = new THREE.Mesh(mouthGeo, mouthMat);
-  const mouthPos = surfacePoint(0, -0.14 * sy, 1, 1.0);
-  mouth.position.copy(mouthPos).multiplyScalar(0.995);
-  mouth.rotation.z = Math.PI;
-  group.add(mouth);
-
-  /* ---- faint blush (expression only) ---- */
-  const blushMat = new THREE.MeshStandardMaterial({
-    color: pal.accent, roughness: 1, transparent: true, opacity: 0,
+  /* ---- v3 face: high-res 2D CanvasTexture expression painted on a thin curved decal hugged onto the body front.
+     No protruding 3D eyeball spheres / torus mouth / cheek balls — every expression is drawn in 2D. ---- */
+  const face = new FaceTexture({ eye });
+  const faceGeo = buildFacePatch(a, bb, c, face, { offset: 1.006 });
+  const faceMat = new THREE.MeshStandardMaterial({
+    map: face.texture, transparent: true, roughness: 0.86, metalness: 0,
+    depthWrite: false, side: THREE.DoubleSide,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+    emissive: new THREE.Color('#ffffff'), emissiveMap: face.texture, emissiveIntensity: 0.2,
   });
-  for (const side of [-1, 1]) {
-    const dir = new THREE.Vector3(side * (eyeSep + 0.105 * sx), eyeY - 0.16 * sy, 1).normalize();
-    const p = surfacePoint(dir.x, dir.y, dir.z, 0.97);
-    const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.075, 9, 7), blushMat);
-    cheek.position.copy(p);
-    cheek.lookAt(p.clone().multiplyScalar(2));
-    cheek.scale.set(1.15, 0.8, 0.16);
-    group.add(cheek);
-  }
+  const faceMesh = new THREE.Mesh(faceGeo, faceMat);
+  faceMesh.renderOrder = 3;
+  faceMesh.castShadow = false;
+  faceMesh.receiveShadow = false;
+  group.add(faceMesh);
 
-  /* ---- tiny clean feet ---- */
+  /* ---- tiny clean smooth feet ---- */
   const feetMat = new THREE.MeshStandardMaterial({
     color: genome.stage === 0 ? '#e7dcc9' : darkenHex(pal.main, 0.07), roughness: 0.95,
   });
   for (const side of [-1, 1]) {
-    const foot = new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 9), feetMat);
+    const foot = new THREE.Mesh(new THREE.SphereGeometry(0.1, 24, 16), feetMat);
     foot.scale.set(1.05, 0.58, 1.3);
     foot.position.set(side * 0.185 * sx, -bb * 0.97, 0.11 * sz);
     foot.castShadow = true;
     group.add(foot);
   }
 
-  /* ---- stubby arms only once the pet has collected 2+ objects (used for waving / holding) ---- */
+  /* ---- stubby smooth nub arms (every pet has them from v3, so it can wave hello) ---- */
   const arms = [];
-  if (genome.arms) {
-    const armMat = new THREE.MeshStandardMaterial({ color: pal.main, roughness: b.roughness, metalness: 0 });
-    for (const side of [-1, 1]) {
-      const pivot = new THREE.Group();
-      pivot.position.copy(surfacePoint(side * 0.9, -0.14, 0.3, 0.93));
-      const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.14, 4, 6), armMat);
-      arm.position.set(side * 0.045, -0.08, 0);
-      arm.rotation.z = side * 0.55;
-      arm.castShadow = true;
-      pivot.add(arm);
-      pivot.userData.side = side;
-      pivot.userData.baseZ = 0;
-      group.add(pivot);
-      arms.push(pivot);
-    }
+  const armMat = new THREE.MeshStandardMaterial({
+    color: genome.stage === 0 ? darkenHex(pal.main, 0.035) : pal.main, roughness: b.roughness, metalness: 0,
+  });
+  for (const side of [-1, 1]) {
+    const pivot = new THREE.Group();
+    pivot.position.copy(surfacePoint(side * 0.9, -0.14, 0.3, 0.93));
+    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.14, 8, 16), armMat);
+    arm.position.set(side * 0.045, -0.08, 0);
+    arm.rotation.z = side * 0.55;
+    arm.castShadow = true;
+    pivot.add(arm);
+    pivot.userData.side = side;
+    pivot.userData.baseZ = 0;
+    group.add(pivot);
+    arms.push(pivot);
   }
 
   /* ---- attachments: the actual brought objects, miniaturised and merged onto the body ---- */
@@ -461,9 +421,9 @@ export function buildCreature(genome) {
     group,
     bodyMesh,
     bodyMat,
-    eyes: { left: eyeL, right: eyeR },
-    mouth,
-    blushMat,
+    face,
+    faceMesh,
+    faceMat,
     antennae: [],
     wings: [],
     tail: null,
