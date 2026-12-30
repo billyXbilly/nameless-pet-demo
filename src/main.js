@@ -844,6 +844,54 @@ async function restoreSaved() {
     const an = { ...anScalars };
     if (canvasByFp[fp]) an.cropCanvas = canvasByFp[fp];
     if (maskByFp[fp]) an.maskCanvas = maskByFp[fp];
+    // legacy v2 saves: silhouette lived in cropCanvas alpha and there was no mask canvas.
+    // v3 needs an opaque (colour-bled) texture + a separate mask canvas → rebuild both here.
+    if (!maskByFp[fp] && canvasByFp[fp]) {
+      try {
+        const cv = canvasByFp[fp];
+        const w = cv.width, h = cv.height;
+        const ctx = cv.getContext('2d', { willReadFrequently: true });
+        const img = ctx.getImageData(0, 0, w, h);
+        const maskCv = document.createElement('canvas');
+        maskCv.width = w; maskCv.height = h;
+        const mctx = maskCv.getContext('2d');
+        const mimg = mctx.createImageData(w, h);
+        let sr = 0, sg = 0, sb = 0, sc = 0;
+        for (let i = 0; i < w * h; i++) {
+          const k = i * 4;
+          const on = img.data[k + 3] >= 128;
+          if (on) { sr += img.data[k]; sg += img.data[k + 1]; sb += img.data[k + 2]; sc++; }
+          mimg.data[k] = on ? 255 : 0; mimg.data[k + 1] = on ? 255 : 0; mimg.data[k + 2] = on ? 255 : 0; mimg.data[k + 3] = 255;
+        }
+        mctx.putImageData(mimg, 0, 0);
+        const ar = sc ? sr / sc : 200, ag = sc ? sg / sc : 200, ab = sc ? sb / sc : 200;
+        for (let pass = 0; pass < 8; pass++) {
+          let changed = 0;
+          const snap = new Uint8ClampedArray(img.data);
+          for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+            const k = (y * w + x) * 4;
+            if (snap[k + 3] > 0) continue;
+            let r = 0, g = 0, b = 0, c = 0;
+            for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+              const xx = x + dx, yy = y + dy;
+              if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+              const kk = (yy * w + xx) * 4;
+              if (snap[kk + 3] === 0) continue;
+              r += snap[kk]; g += snap[kk + 1]; b += snap[kk + 2]; c++;
+            }
+            if (c) { img.data[k] = r / c; img.data[k + 1] = g / c; img.data[k + 2] = b / c; changed++; }
+          }
+          if (!changed) break;
+        }
+        for (let i = 0; i < w * h; i++) {
+          const k = i * 4;
+          if (img.data[k + 3] === 0) { img.data[k] = ar; img.data[k + 1] = ag; img.data[k + 2] = ab; }
+          img.data[k + 3] = 255;
+        }
+        ctx.putImageData(img, 0, 0);
+        an.maskCanvas = maskCv;
+      } catch (e) { /* leave legacy analysis; inflate falls back to alpha-derived mask */ }
+    }
     analysisMap[fp] = an;
   }
 
