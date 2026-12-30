@@ -1,18 +1,19 @@
 import './style.css';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { clamp, lerp, easeInOutQuad, easeOutCubic, easeOutBack, TAU, makeCanvasTexture } from './utils.js';
+import { clamp, lerp, easeInOutQuad, easeOutBack, mulberry32, hashString, TAU } from './utils.js';
 import { PhysicsWorld } from './physics.js';
 import { Effects } from './effects.js';
 import { ToyAudio } from './audio.js';
 import { Pet } from './pet.js';
 import { SumoBattle } from './battle.js';
 import { buildStructures, disposeStructures } from './structures.js';
-import { TRAY_ITEMS, getTrayItem, buildObjectMesh, buildPhotoObject } from './objects.js';
-import { analyzePhoto } from './photo.js';
+import { buildPhotoObject } from './objects.js';
 import { baseGenome, deriveGenome, buildCreature } from './genome.js';
+import { CameraCapture } from './camera.js';
+import { VoiceController } from './voice.js';
 
-/* ------------------------------------------------------------------ renderer / scene */
+/* ------------------------------------------------------------------ renderer / scene (infinite white studio) */
 const canvas = document.getElementById('scene');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -24,8 +25,10 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.02;
 
 const scene = new THREE.Scene();
+scene.background = new THREE.Color('#ffffff');
+scene.fog = new THREE.Fog('#ffffff', 16, 36);
 const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 80);
-const CAM_BATTLE = { pos: new THREE.Vector3(0, 3.15, 5.9), target: new THREE.Vector3(0, 0.5, 0) };
+const CAM_BATTLE = { pos: new THREE.Vector3(0, 3.1, 5.7), target: new THREE.Vector3(0, 0.55, 0) };
 function makeHomeCam() {
   const aspect = window.innerWidth / Math.max(1, window.innerHeight);
   if (aspect < 0.8) return { pos: new THREE.Vector3(0.15, 2.9, 6.8), target: new THREE.Vector3(0, 0.42, 0) };
@@ -47,34 +50,18 @@ controls.maxPolarAngle = 1.5;
 controls.rotateSpeed = 0.85;
 controls.zoomSpeed = 0.9;
 
-/* ------------------------------------------------------------------ warm studio floor & lights */
-function floorTexture() {
-  return makeCanvasTexture(512, 512, (ctx, w, h) => {
-    const g = ctx.createRadialGradient(w * 0.5, h * 0.48, w * 0.05, w * 0.5, h * 0.5, w * 0.5);
-    g.addColorStop(0, '#f6edde');
-    g.addColorStop(0.55, '#efe0cb');
-    g.addColorStop(1, '#e6d2b8');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, w, h);
-    // faint paper grain
-    for (let i = 0; i < 2600; i++) {
-      const x = Math.random() * w, y = Math.random() * h;
-      ctx.fillStyle = Math.random() < 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(160,130,95,0.04)';
-      ctx.fillRect(x, y, 1.5, 1.5);
-    }
-  });
-}
+/* ------------------------------------------------------------------ white floor with shadow only */
 const floor = new THREE.Mesh(
-  new THREE.CircleGeometry(16, 72),
-  new THREE.MeshStandardMaterial({ map: floorTexture(), roughness: 1, metalness: 0 })
+  new THREE.CircleGeometry(18, 72),
+  new THREE.ShadowMaterial({ opacity: 0.14 })
 );
 floor.rotation.x = -Math.PI / 2;
 floor.receiveShadow = true;
 scene.add(floor);
 
-const hemi = new THREE.HemisphereLight('#fff4e4', '#c7ae93', 0.85);
+const hemi = new THREE.HemisphereLight('#ffffff', '#f0f0f0', 1.05);
 scene.add(hemi);
-const sun = new THREE.DirectionalLight('#fff0d8', 2.35);
+const sun = new THREE.DirectionalLight('#fffaf2', 2.25);
 sun.position.set(4.2, 8.5, 4.5);
 sun.castShadow = true;
 sun.shadow.mapSize.set(window.innerWidth < 800 ? 1024 : 2048, window.innerWidth < 800 ? 1024 : 2048);
@@ -84,7 +71,7 @@ sun.shadow.camera.near = 1; sun.shadow.camera.far = 24;
 sun.shadow.bias = -0.0004;
 sun.shadow.normalBias = 0.02;
 scene.add(sun);
-const fill = new THREE.DirectionalLight('#ffe4c4', 0.38);
+const fill = new THREE.DirectionalLight('#ffffff', 0.36);
 fill.position.set(-5, 3.5, -4);
 scene.add(fill);
 
@@ -97,8 +84,7 @@ const effects = new Effects(scene);
 const physics = new PhysicsWorld();
 physics.onImpact = (body, strength, kind) => {
   const s = clamp(strength / 5, 0.25, 1.25);
-  if (kind === 'ground') audio.play('plop', { strength: s });
-  else audio.play('plop', { strength: s * 0.8 });
+  audio.play('plop', { strength: s });
   if (kind === 'ground' && strength > 2.2) {
     effects.ring(new THREE.Vector3(body.pos.x, 0.03, body.pos.z), {
       color: body.spec.colors?.[0] || '#ffe3a6', from: 0.06, to: body.r * 2.2, dur: 0.35, opacity: 0.35,
@@ -116,9 +102,14 @@ let ghostGroup = new THREE.Group();
 ghostGroup.visible = false;
 scene.add(ghostGroup);
 let elapsed = 0;
-let photoBusy = false;
+let offlineReport = null;
+let lastVoiceResult = null;
+let shakeAmt = 0;
 
-function observedBodies() { return physics.bodies.filter((b) => b.observed); }
+function addShake(a) { shakeAmt = Math.min(0.5, Math.max(shakeAmt, a)); }
+
+// observed objects not yet absorbed by an evolution
+function observedBodies() { return physics.bodies.filter((b) => b.observed && !b.absorbed); }
 function observedKey() { return observedBodies().map((b) => b.uid).sort((a, b) => a - b).join(','); }
 
 /* ------------------------------------------------------------------ pet */
@@ -130,57 +121,57 @@ const pet = new Pet({
     getStructureCenter: () => {
       const s = structureList[0];
       if (!s) return null;
-      return new THREE.Vector3(s.group.position.x, 0.75, s.group.position.z);
+      return new THREE.Vector3(s.group.position.x, 0.6, s.group.position.z);
     },
     getPlayStructure: () => {
       if (!structureList.length) return null;
-      // alternate which structure is played first
       const idx = (stage + generation) % structureList.length;
       return structureList[idx];
     },
-    isReady: () => observedBodies().length >= 3,
-    onObserved: () => { updateUI(); },
+    isReady: () => observedBodies().length >= 1,
+    onObserved: () => { updateUI(); saveSoon(); },
     onReadyChange: (ready) => { evolveBtn.classList.toggle('ready', ready); updateUI(); },
     onEvolved: (genome) => {
       audio.play('sparkle');
       refreshGhosts();
       updateUI();
+      saveSoon();
     },
   },
 });
-const startSeed = (Date.now() % 100000) + 3;
-pet.buildGenome(baseGenome(startSeed, null), 1);
+pet.buildGenome(baseGenome((Date.now() % 100000) + 3), 1);
 pet.getCameraPos = () => camera.position.clone();
 
-function rebuildStructures() {
+function rebuildStructures(opts = {}) {
   if (structureList.length) {
     physics.ramp = null;
     disposeStructures(structureList, roomGroup);
     structureList = [];
   }
   const specs = physics.bodies.map((b) => b.spec);
-  if (!specs.length) return false;
+  if (specs.length < 3) return false;
   const bodySpots = physics.bodies.map((b) => ({ x: b.pos.x, z: b.pos.z, r: b.r }));
-  structureList = buildStructures(specs, pet.genome.palette, roomGroup, bodySpots);
+  structureList = buildStructures(specs, pet.genome.palette, roomGroup, bodySpots, opts);
   for (const s of structureList) {
     s.onSnap = (part) => {
       audio.play('snap');
-      if (part && part.mesh) {
+      if (part && part.holder) {
         const p = new THREE.Vector3();
-        part.mesh.getWorldPosition(p);
+        part.holder.getWorldPosition(p);
         effects.burst(p, { count: 3, colors: ['#fff2cf', pet.genome.palette.accent], speed: 0.6, up: 0.8, size: 0.3, life: 0.45, spread: 0.1 });
       }
     };
   }
-  const rail = structureList.find((s) => s.type === 'rail');
-  physics.ramp = rail ? rail.ramp : null;
+  const rampStruct = structureList.find((s) => s.ramp);
+  physics.ramp = rampStruct ? rampStruct.ramp : null;
   builtObservedKey = observedKey();
   audio.play('chime');
   updateUI();
+  saveSoon();
   return structureList.length > 0;
 }
 
-/* ------------------------------------------------------------------ battle */
+/* ------------------------------------------------------------------ battle (with camera shake hook) */
 const battle = new SumoBattle({
   scene, effects, audio,
   hooks: {
@@ -202,7 +193,8 @@ const battle = new SumoBattle({
       animateCamera(CAM_HOME.pos, CAM_HOME.target, 0.9);
       updateUI();
     },
-    onResult: () => { updateUI(); },
+    onResult: () => { updateUI(); saveSoon(); },
+    onShake: (a) => addShake(a),
   },
 });
 
@@ -227,7 +219,6 @@ function updateCameraAnim(dt) {
   if (camAnim.t >= camAnim.dur) camAnim = null;
 }
 
-// gently pan the view (keeping the user's orbit angle & zoom) toward the structure being built / played
 function updateFocusPan(dt) {
   if (battle.active || camAnim) return;
   const home = new THREE.Vector3(0.05, 0.5, 0);
@@ -238,7 +229,6 @@ function updateFocusPan(dt) {
     const s = structureList[idx];
     desired = new THREE.Vector3(s.group.position.x * 0.78, 0.45, s.group.position.z * 0.78);
   } else {
-    // when the pet has wandered off (or just played on a structure), keep it in frame — especially on narrow phones
     const pr = Math.hypot(pet.pos.x, pet.pos.z);
     if (pr > 0.75) {
       const k = Math.min(0.9, (pr - 0.25) / pr);
@@ -258,18 +248,22 @@ function updateFocusPan(dt) {
 
 /* ------------------------------------------------------------------ spawning objects */
 function pickDropSpot(r, radius = 1.55) {
+  // narrow portrait phones see a much slimmer slice of the floor — keep drops inside the visible band
+  const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+  const narrow = aspect < 0.8;
+  const limX = narrow ? 0.8 : 2.4;
+  const limZ = narrow ? 1.0 : 2.4;
   let best = null, bestScore = -1e9;
-  for (let i = 0; i < 14; i++) {
+  for (let i = 0; i < 16; i++) {
     const ang = Math.random() * TAU;
     const d = 0.55 + Math.random() * radius;
-    const x = pet.pos.x + Math.sin(ang) * d;
-    const z = pet.pos.z + Math.cos(ang) * d;
+    const x = clamp(pet.pos.x + Math.sin(ang) * d, -limX, limX);
+    const z = clamp(pet.pos.z + Math.cos(ang) * d, -limZ, limZ);
     if (Math.hypot(x, z) > 3.3) continue;
     let minD = 99;
     for (const b of physics.bodies) minD = Math.min(minD, Math.hypot(b.pos.x - x, b.pos.z - z) - (b.r + r));
     for (const s of structureList) minD = Math.min(minD, Math.hypot(s.group.position.x - x, s.group.position.z - z) - 1.2);
     minD = Math.min(minD, Math.hypot(x, z) - 1.15);
-    // slightly avoid dropping right in front of the camera where objects block the view
     const score = minD - Math.max(0, z - 1.0) * 0.35 + Math.random() * 0.15;
     if (score > bestScore) { bestScore = score; best = { x, z }; }
   }
@@ -283,39 +277,16 @@ function spawnObject(spec, group) {
   roomGroup.add(group);
   const body = physics.add(spec, group, group.position, new THREE.Vector3((Math.random() - 0.5) * 0.5, 0, (Math.random() - 0.5) * 0.5));
   body.scaleT = 0;
-  body.yaw = spec.source === 'photo' ? (Math.random() - 0.5) * 0.3 : (Math.random() - 0.5) * 1.8;
+  body.absorbed = false;
+  body.yaw = (Math.random() - 0.5) * 0.35;
   if (!body.upright) body.quat.setFromEuler(new THREE.Euler(0, body.yaw, 0));
   body.group.scale.setScalar(0.01);
   body.group.position.copy(body.pos);
   audio.play('whoosh');
   pet.onBodyDropped(body);
   updateUI();
+  saveSoon();
   return body;
-}
-
-function dropTrayItem(id) {
-  audio.unlock();
-  if (battle.active) return;
-  const item = getTrayItem(id);
-  if (!item) return;
-  const group = buildObjectMesh(item, (Math.random() * 1e9) >>> 0);
-  spawnObject({ ...item }, group);
-}
-
-async function handlePhotoFile(file) {
-  if (!file || photoBusy || battle.active) return;
-  photoBusy = true;
-  audio.unlock();
-  try {
-    const analysis = await analyzePhoto(file);
-    const spec = buildPhotoObject(analysis, 'photo-' + Date.now());
-    const group = spec.build();
-    spawnObject(spec, group);
-  } catch (err) {
-    console.warn('photo analysis failed', err);
-  } finally {
-    photoBusy = false;
-  }
 }
 
 /* ------------------------------------------------------------------ evolution / generations */
@@ -329,23 +300,21 @@ function requestEvolve() {
   }
   const specs = physics.bodies.map((b) => b.spec);
   const nextStage = stage + 1;
-  const nextGenome = deriveGenome(specs, {
-    stage: nextStage,
-    seed: (((Date.now() & 0xffffff) ^ (nextStage * 2654435761)) >>> 0),
-  });
+  const nextGenome = deriveGenome(specs, { stage: nextStage });
   pet.ancestors.push(pet.genome);
   if (pet.ancestors.length > 4) pet.ancestors.shift();
   stage = nextStage;
+  for (const b of physics.bodies) b.absorbed = true;
   builtObservedKey = observedKey();
   pet.startEvolve(nextGenome);
   updateUI();
+  saveSoon();
 }
 
 function nextGeneration() {
   audio.unlock();
   if (battle.active) return;
   if (pet.state === 'evolveCharge') return;
-  const prevGenome = pet.genome;
   physics.clear();
   if (structureList.length) {
     physics.ramp = null;
@@ -355,7 +324,7 @@ function nextGeneration() {
   builtObservedKey = '';
   generation += 1;
   stage = 0;
-  const baby = baseGenome(((Date.now() & 0xffffff) + generation * 7919) >>> 0, prevGenome);
+  const baby = baseGenome(((Date.now() & 0xffffff) + generation * 7919) >>> 0);
   pet.resetFor(baby);
   evolveBtn.classList.remove('ready');
   audio.play('sparkle');
@@ -364,6 +333,7 @@ function nextGeneration() {
   effects.burst(new THREE.Vector3(0, 0.7, 0), { count: 24, colors: [baby.palette.main, baby.palette.secondary, baby.palette.accent, '#fff'], speed: 1.8, up: 2.0, size: 0.5, life: 1.1, spread: 0.35 });
   refreshGhosts();
   updateUI();
+  saveSoon();
 }
 
 /* ------------------------------------------------------------------ ancestor ghosts */
@@ -373,7 +343,11 @@ function clearGhosts() {
     g.traverse((o) => {
       if (o.isMesh) {
         if (o.geometry) o.geometry.dispose();
-        (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => { if (m) m.dispose(); });
+        (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => {
+          if (!m) return;
+          if (m.map && m.map.isCanvasTexture) m.map.dispose();
+          m.dispose();
+        });
       }
     });
   }
@@ -389,7 +363,8 @@ function refreshGhosts() {
     new THREE.Vector3(-0.95, 0, -1.25), new THREE.Vector3(0.95, 0, -1.25),
   ];
   pet.ancestors.slice(-4).forEach((genome, i) => {
-    const c = buildCreature(genome);
+    let c;
+    try { c = buildCreature(genome); } catch (e) { return; }
     const holder = new THREE.Group();
     holder.add(c.group);
     const spot = spots[i % spots.length];
@@ -403,15 +378,15 @@ function refreshGhosts() {
         o.receiveShadow = false;
         const mats = Array.isArray(o.material) ? o.material : [o.material];
         mats.forEach((m) => {
+          if (!m) return;
           m.transparent = true;
-          m.opacity = 0.34;
+          m.opacity = 0.32;
           m.depthWrite = false;
-          if (m.color) m.color.lerp(new THREE.Color('#dbe7ef'), 0.55);
-          if (m.emissive) { m.emissive.set('#c7d8e4'); m.emissiveIntensity = 0.25; }
+          if (m.color && !m.map) m.color.lerp(new THREE.Color('#dbe7ef'), 0.55);
+          if (m.emissive) { m.emissive.set('#c7d8e4'); m.emissiveIntensity = 0.22; }
         });
       }
     });
-    // eyes open, eyes slightly closed
     c.eyes.left.holder.scale.set(1, 0.55, 1);
     c.eyes.right.holder.scale.set(1, 0.55, 1);
     ghostGroup.add(holder);
@@ -429,14 +404,86 @@ function toggleGhost() {
   updateUI();
 }
 
+/* ------------------------------------------------------------------ camera capture (lasso) */
+const cameraCapture = new CameraCapture({
+  audio,
+  onCapture: (analysis) => {
+    try {
+      const spec = buildPhotoObject(analysis, 'photo-' + Date.now());
+      const group = spec.build();
+      spawnObject(spec, group);
+    } catch (err) {
+      console.warn('object build failed', err);
+    }
+  },
+  onOpenChange: () => { updateUI(); },
+});
+
+/* ------------------------------------------------------------------ voice (Web Speech API, body-only answers) */
+const micBtn = document.getElementById('btn-mic');
+const camMicBtn = document.getElementById('camera-mic');
+
+function pickTargetSpec() {
+  const bodies = physics.bodies;
+  for (let i = bodies.length - 1; i >= 0; i--) if (!bodies[i].absorbed) return bodies[i].spec;
+  return bodies.length ? bodies[bodies.length - 1].spec : null;
+}
+
+function voiceContext() {
+  return {
+    genome: pet.genome,
+    petState: pet.state,
+    stage, generation,
+    target: pickTargetSpec(),
+    cameraOpen: cameraCapture.isOpen(),
+    cameraHint: cameraCapture.isOpen() ? cameraCapture.getSceneHint() : null,
+    attachedColors: (pet.genome.attachments || []).map((a) => a.analysis?.colors?.[0] || a.colors?.[0]).filter(Boolean),
+  };
+}
+
+function handleVoiceResult(res) {
+  lastVoiceResult = res;
+  audio.unlock();
+  if (battle.active) { updateUI(); return; }
+  const kind = res.gesture || 'listen';
+  pet.reactVoice(kind, { text: res.text, decision: res.decision, intent: res.intent });
+  if (cameraCapture.isOpen()) cameraCapture.signalPet(kind);
+  updateUI();
+}
+
+const voice = new VoiceController({
+  audio,
+  getContext: () => voiceContext(),
+  onResult: (res) => handleVoiceResult(res),
+  onStateChange: (st) => updateMicUI(st),
+});
+
+function updateMicUI(st) {
+  const state = st || { listening: voice.listening, supported: voice.supported && !voice.unsupported, blocked: voice.blocked };
+  for (const b of [micBtn, camMicBtn]) {
+    if (!b) continue;
+    b.classList.toggle('listening', !!state.listening);
+    b.classList.toggle('unsupported', !state.supported);
+    b.setAttribute('aria-pressed', state.listening ? 'true' : 'false');
+  }
+  pet.setListening(!!state.listening);
+  updateUI();
+}
+
+function toggleMic() {
+  audio.unlock();
+  voice.toggle();
+}
+micBtn.addEventListener('click', toggleMic);
+camMicBtn.addEventListener('click', toggleMic);
+
 /* ------------------------------------------------------------------ UI wiring */
 const evolveBtn = document.getElementById('btn-evolve');
 const battleBtn = document.getElementById('btn-battle');
 const soundBtn = document.getElementById('btn-sound');
 const ghostBtn = document.getElementById('btn-history');
 const eggBtn = document.getElementById('btn-generation');
-const photoInput = document.getElementById('photo-input');
-const tray = document.getElementById('tray');
+const cameraBtn = document.getElementById('btn-camera');
 
 const ICONS = {
   soundOn: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.2L12 18.5v-13L7.2 9.5H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6"/><path d="M18 6.5a7.6 7.6 0 0 1 0 11"/></svg>',
@@ -452,16 +499,10 @@ soundBtn.addEventListener('click', () => {
   if (on) audio.play('pop');
 });
 
-tray.addEventListener('click', (e) => {
-  const btn = e.target.closest('[data-item]');
-  if (!btn) return;
-  dropTrayItem(btn.dataset.item);
-});
-
-photoInput.addEventListener('change', () => {
-  const f = photoInput.files && photoInput.files[0];
-  if (f) handlePhotoFile(f);
-  photoInput.value = '';
+cameraBtn.addEventListener('click', () => {
+  audio.unlock();
+  if (battle.active) return;
+  cameraCapture.openOverlay();
 });
 
 evolveBtn.addEventListener('click', requestEvolve);
@@ -477,10 +518,48 @@ battleBtn.addEventListener('click', () => {
 ghostBtn.addEventListener('click', toggleGhost);
 eggBtn.addEventListener('click', nextGeneration);
 
-// tapping the 3D scene gently wakes a sleeping pet
-canvas.addEventListener('pointerdown', () => { audio.unlock(); pet.wake(); }, { passive: true });
-// let three.js restore its GL resources automatically if the context is ever lost (e.g. backgrounded phone)
-canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); }, false);
+// tap / stroke the pet → happy squish reaction (touch fallback too); dragging still orbits the camera
+let tapDown = null;
+canvas.addEventListener('pointerdown', (e) => {
+  audio.unlock();
+  pet.wake();
+  tapDown = { x: e.clientX, y: e.clientY, t: performance.now() };
+}, { passive: true });
+canvas.addEventListener('pointerup', (e) => {
+  if (!tapDown) return;
+  const moved = Math.hypot(e.clientX - tapDown.x, e.clientY - tapDown.y);
+  const dtMs = performance.now() - tapDown.t;
+  tapDown = null;
+  if (moved > 10 || dtMs > 450 || battle.active) return;
+  try {
+    const p = new THREE.Vector3(pet.pos.x, pet.baseY + pet.hopY + pet.bodyCenterY, pet.pos.z);
+    p.project(camera);
+    const sx = (p.x * 0.5 + 0.5) * window.innerWidth;
+    const sy = (-p.y * 0.5 + 0.5) * window.innerHeight;
+    const radius = Math.max(72, window.innerHeight * 0.17);
+    if (p.z < 1 && Math.hypot(e.clientX - sx, e.clientY - sy) < radius) pet.reactTouch();
+  } catch (err) { /* ignore */ }
+});
+canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); glLostCount++; }, false);
+canvas.addEventListener('webglcontextrestored', () => {
+  // three.js re-creates GL resources, but CanvasTextures need a fresh upload flag
+  const refresh = () => {
+    scene.traverse((o) => {
+      if (!o.material) return;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of mats) {
+        if (!m) continue;
+        if (m.map) m.map.needsUpdate = true;
+        if (m.alphaMap) m.alphaMap.needsUpdate = true;
+        m.needsUpdate = true;
+      }
+    });
+  };
+  refresh();
+  setTimeout(refresh, 120);
+  setTimeout(refresh, 400);
+}, false);
+let glLostCount = 0;
 
 function updateUI() {
   const hasAncestors = pet.ancestors.length > 0;
@@ -490,6 +569,7 @@ function updateUI() {
   evolveBtn.classList.toggle('ready', pet.state === 'evolveReady');
   evolveBtn.classList.toggle('dim', pet.state !== 'evolveReady');
   document.body.classList.toggle('in-battle', battle.active);
+  document.body.classList.toggle('camera-open', cameraCapture.isOpen());
 }
 
 /* ------------------------------------------------------------------ resize */
@@ -500,15 +580,305 @@ function onResize() {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(w, h);
   CAM_HOME = makeHomeCam();
-  if (!battle.active) {
-    animateCamera(CAM_HOME.pos, CAM_HOME.target, 0.35);
-  }
+  if (!battle.active) animateCamera(CAM_HOME.pos, CAM_HOME.target, 0.35);
 }
 window.addEventListener('resize', onResize);
 
+/* ================================================================== persistence + offline play
+   localStorage: objects (analysis + crop dataURL), pose, structure, genome, ancestors, pet state, lastSeenAt.
+   On reopen, elapsed time since lastSeenAt is simulated: objects moved, unassembled pile 3+ → assembled structure,
+   sleep/mood change, evolve-ready. */
+const SAVE_KEY = 'namelessPetV2';
+let saveTimer = 0;
+let lastSavedAt = 0;
+let lastSig = '';
+
+function serializeAnalysis(a) {
+  if (!a) return null;
+  const out = {};
+  for (const k of Object.keys(a)) {
+    if (k === 'cropCanvas' || k === '_shapeCache') continue;
+    out[k] = a[k];
+  }
+  return out;
+}
+
+function serializeGenome(g) {
+  if (!g) return null;
+  const attachments = (g.attachments || []).map((a) => ({
+    slot: a.slot, scale: a.scale, fingerprint: a.fingerprint, colors: a.colors,
+    analysisFp: a.analysis?.fingerprint || a.fingerprint,
+  }));
+  return {
+    seed: g.seed, stage: g.stage, palette: g.palette, body: g.body, patterns: g.patterns,
+    arms: g.arms, patches: g.patches, attachments, eye: g.eye, stats: g.stats,
+    sources: g.sources, summary: g.summary, fingerprint: g.fingerprint,
+  };
+}
+
+function saveState() {
+  try {
+    const analyses = {};
+    const crops = {};
+    const regAnalysis = (an) => {
+      if (!an || !an.fingerprint) return;
+      if (!analyses[an.fingerprint]) analyses[an.fingerprint] = serializeAnalysis(an);
+      if (an.cropCanvas && !crops[an.fingerprint]) {
+        try { crops[an.fingerprint] = an.cropCanvas.toDataURL('image/png'); } catch (e) { /* ignore */ }
+      }
+    };
+    for (const b of physics.bodies) regAnalysis(b.spec.analysis);
+    for (const att of pet.genome.attachments || []) regAnalysis(att.analysis);
+    for (const g of pet.ancestors) for (const att of g.attachments || []) regAnalysis(att.analysis);
+
+    const specs = physics.bodies.map((b) => ({
+      id: b.spec.id,
+      source: b.spec.source || 'photo',
+      fp: b.spec.analysis?.fingerprint || b.spec.fingerprint,
+      pos: [b.pos.x, b.pos.y, b.pos.z],
+      quat: [b.quat.x, b.quat.y, b.quat.z, b.quat.w],
+      yaw: b.yaw,
+      observed: !!b.observed,
+      absorbed: !!b.absorbed,
+      sleeping: !!b.sleeping,
+      scale: b.scaleT,
+    }));
+    const structure = structureList[0] ? {
+      type: structureList[0].type,
+      x: structureList[0].group.position.x,
+      z: structureList[0].group.position.z,
+      rotY: structureList[0].group.rotation.y,
+    } : null;
+    const data = {
+      version: 2,
+      lastSeenAt: Date.now(),
+      generation, stage, builtObservedKey,
+      pet: { pos: { x: pet.pos.x, z: pet.pos.z }, yaw: pet.yaw, state: pet.state },
+      genome: serializeGenome(pet.genome),
+      ancestors: pet.ancestors.map(serializeGenome),
+      specs, structure, analyses, crops,
+    };
+    localStorage.setItem(SAVE_KEY, JSON.stringify(data));
+    lastSavedAt = performance.now();
+  } catch (e) { /* quota or privacy mode — ignore */ }
+}
+
+function saveSoon() {
+  if (saveTimer) return;
+  saveTimer = setTimeout(() => {
+    saveTimer = 0;
+    saveState();
+  }, 350);
+}
+
+function saveSig() {
+  const b = physics.bodies.map((x) => `${x.pos.x.toFixed(1)},${x.pos.z.toFixed(1)},${x.observed ? 1 : 0},${x.absorbed ? 1 : 0}`);
+  return `${b.join('|')}#${pet.state}#${stage}#${generation}#${structureList.length}#${pet.genome.summary}#${showGhost ? 1 : 0}`;
+}
+
+function saveOnExit() {
+  if (window.__skipUnloadSave) return; // test hook: lets verification edit lastSeenAt then reload
+  saveState();
+}
+window.addEventListener('pagehide', saveOnExit);
+window.addEventListener('beforeunload', saveOnExit);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') saveOnExit();
+});
+
+function loadImg(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('img decode failed'));
+    img.src = url;
+  });
+}
+
+async function restoreSaved() {
+  let data = null;
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return false;
+    data = JSON.parse(raw);
+  } catch (e) { return false; }
+  if (!data || data.version !== 2) return false;
+
+  // rebuild analysis map + crop canvases
+  const crops = data.crops || {};
+  const canvasByFp = {};
+  await Promise.all(Object.entries(crops).map(async ([fp, url]) => {
+    try {
+      const img = await loadImg(url);
+      const cv = document.createElement('canvas');
+      cv.width = img.naturalWidth || img.width || 1;
+      cv.height = img.naturalHeight || img.height || 1;
+      cv.getContext('2d').drawImage(img, 0, 0);
+      canvasByFp[fp] = cv;
+    } catch (e) { /* skip */ }
+  }));
+  const analysisMap = {};
+  for (const [fp, anScalars] of Object.entries(data.analyses || {})) {
+    const an = { ...anScalars };
+    if (canvasByFp[fp]) an.cropCanvas = canvasByFp[fp];
+    analysisMap[fp] = an;
+  }
+
+  // objects
+  for (const sSp of data.specs || []) {
+    const an = analysisMap[sSp.fp];
+    if (!an) continue;
+    let spec, group;
+    try { spec = buildPhotoObject(an, sSp.id, sSp.source || 'photo'); group = spec.build(); } catch (e) { continue; }
+    const pos = new THREE.Vector3(...(sSp.pos || [0, 0.35, 0]));
+    group.position.copy(pos);
+    roomGroup.add(group);
+    const body = physics.add(spec, group, pos, new THREE.Vector3());
+    body.yaw = sSp.yaw ?? 0;
+    if (Array.isArray(sSp.quat) && sSp.quat.length === 4) body.quat.set(sSp.quat[0], sSp.quat[1], sSp.quat[2], sSp.quat[3]);
+    body.observed = !!sSp.observed;
+    body.absorbed = !!sSp.absorbed;
+    body.sleeping = true;
+    body.onGround = true;
+    body.scaleT = sSp.scale ?? 1;
+    group.scale.setScalar(1);
+  }
+
+  // genomes
+  const hydrateGenome = (g) => {
+    if (!g) return null;
+    const out = { ...g };
+    out.attachments = (g.attachments || []).map((a) => ({
+      slot: a.slot, scale: a.scale, fingerprint: a.fingerprint, colors: a.colors,
+      analysis: analysisMap[a.analysisFp || a.fingerprint] || null,
+    }));
+    return out;
+  };
+
+  generation = data.generation || 1;
+  stage = data.stage || 0;
+  builtObservedKey = data.builtObservedKey ?? '';
+  const genome = hydrateGenome(data.genome) || baseGenome(1);
+  pet.buildGenome(genome, 1);
+  pet.ancestors = (data.ancestors || []).map(hydrateGenome).filter(Boolean);
+  if (data.pet) {
+    pet.pos.x = data.pet.pos?.x ?? 0;
+    pet.pos.z = data.pet.pos?.z ?? 0;
+    pet.yaw = data.pet.yaw ?? 0.15;
+  }
+  pet.newbornReset();
+
+  // structure
+  if (data.structure && physics.bodies.length >= 3) {
+    try {
+      structureList = buildStructures(physics.bodies.map((b) => b.spec), pet.genome.palette, roomGroup, [], {
+        type: data.structure.type, slot: { x: data.structure.x, z: data.structure.z }, rotY: data.structure.rotY, instant: true,
+      });
+      const rampStruct = structureList.find((s) => s.ramp);
+      physics.ramp = rampStruct ? rampStruct.ramp : null;
+      for (const s of structureList) {
+        s.onSnap = (part) => {
+          audio.play('snap');
+          if (part && part.holder) {
+            const p = new THREE.Vector3();
+            part.holder.getWorldPosition(p);
+            effects.burst(p, { count: 3, colors: ['#fff2cf', pet.genome.palette.accent], speed: 0.6, up: 0.8, size: 0.3, life: 0.45, spread: 0.1 });
+          }
+        };
+      }
+      builtObservedKey = data.builtObservedKey ?? builtObservedKey;
+    } catch (e) { structureList = []; }
+  }
+
+  // pet state
+  const savedState = data.pet?.state || 'idle';
+  if (savedState === 'evolveReady') pet._setState('evolveReady');
+  else if (savedState === 'sleep') pet._setState('sleep');
+  else pet._setState('idle');
+
+  // ---- offline simulation (time the app was closed: the pet kept playing & building by itself)
+  const lastSeenAt = data.lastSeenAt || Date.now();
+  const elapsedSec = Math.max(0, (Date.now() - lastSeenAt) / 1000);
+  offlineReport = applyOfflineProgress(elapsedSec);
+  updateUI();
+  saveState();
+  return true;
+}
+
+function applyOfflineProgress(elapsedSec) {
+  const report = {
+    elapsed: +elapsedSec.toFixed(1), moved: 0, builtStructure: false,
+    petState: pet.state, ready: false, slept: false, applied: false,
+  };
+  if (elapsedSec < 15) return report;
+  report.applied = true;
+  const bodies = physics.bodies;
+  const specs = bodies.map((b) => b.spec);
+  const seedBase = (Math.floor(elapsedSec) * 2654435761 ^ hashString(specs.map((s) => s.fingerprint || s.id).join('|'))) >>> 0;
+  const rng = mulberry32(seedBase);
+
+  // objects end up in new places (the pet played with them)
+  const placedList = [];
+  for (const b of bodies) {
+    let placed = null;
+    for (let attempt = 0; attempt < 28; attempt++) {
+      const ang = rng() * TAU;
+      const rad = 0.75 + rng() * 2.0;
+      const x = Math.cos(ang) * rad, z = Math.sin(ang) * rad;
+      if (placedList.every((s) => Math.hypot(s.x - x, s.z - z) > s.r + b.r + 0.2)) { placed = { x, z }; break; }
+    }
+    if (!placed) placed = { x: (rng() - 0.5) * 2.4, z: (rng() - 0.5) * 2.4 };
+    placedList.push({ ...placed, r: b.r });
+    b.pos.set(placed.x, b.r + 0.01, placed.z);
+    b.vel.set(0, 0, 0);
+    b.yaw = rng() * TAU;
+    b.quat.setFromEuler(new THREE.Euler(0, b.yaw, 0));
+    b.sleeping = true;
+    b.onGround = true;
+    b.scaleT = 1;
+    b.group.scale.setScalar(1);
+    report.moved++;
+  }
+
+  // an unassembled pile of 3+ → the pet built a structure on its own while away
+  if (!structureList.length && specs.length >= 3) {
+    report.builtStructure = !!rebuildStructures({ instant: true });
+  } else if (structureList.length) {
+    report.builtStructure = true;
+  }
+
+  // mood: long absence → asleep; shorter → pottering about near the objects
+  const unabsorbedObserved = observedBodies().length;
+  if (elapsedSec > 600) {
+    pet._setState('sleep');
+    report.slept = true;
+  } else {
+    pet._setState('idle');
+    if (bodies.length) {
+      const b = bodies[bodies.length - 1];
+      const ang = rng() * TAU;
+      pet.pos.x = clamp(b.pos.x + Math.cos(ang) * (b.r + 0.75), -2.2, 2.2);
+      pet.pos.z = clamp(b.pos.z + Math.sin(ang) * (b.r + 0.75), -2.2, 2.2);
+    }
+  }
+
+  // observed but not yet evolved → evolve-ready
+  if (unabsorbedObserved >= 1) {
+    if (pet.state === 'sleep') {
+      report.willBeReady = true;
+      report.ready = true;
+    } else {
+      pet._setState('evolveReady');
+      report.ready = true;
+    }
+  }
+  report.petState = pet.state;
+  return report;
+}
+
 /* ------------------------------------------------------------------ main loop */
 let last = performance.now();
-let frameCount = 0;
+let elapsed_t = 0;
 let fpsAvg = 60;
 let greeted = false;
 
@@ -517,7 +887,7 @@ function frame(now) {
   const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
   last = now;
   elapsed += dt;
-  frameCount++;
+  elapsed_t += dt;
   fpsAvg = fpsAvg * 0.95 + (1 / dt) * 0.05;
 
   updateCameraAnim(dt);
@@ -528,7 +898,6 @@ function frame(now) {
     battle.update(dt);
   } else {
     physics.update(dt);
-    // pop-in scale + gentle hover for freshly dropped objects
     for (const b of physics.bodies) {
       if (b.scaleT < 1) {
         b.scaleT = Math.min(1, b.scaleT + dt / 0.22);
@@ -542,20 +911,45 @@ function frame(now) {
       greeted = true;
       pet.squashVel -= 0.9;
       effects.burst(new THREE.Vector3(pet.pos.x, 0.8, pet.pos.z), { count: 6, colors: ['#fff1c4', '#fff'], speed: 0.7, up: 1.0, size: 0.35, life: 0.8 });
+      // if we come back after being away, a happy hop follows the wake-up
+      if (offlineReport && offlineReport.applied) {
+        setTimeout(() => {
+          if (battle.active) return;
+          if (pet.state === 'sleep') pet.reactVoice('stretch');
+          else pet.reactVoice('greet');
+        }, 500);
+      }
     }
-    // ghosts bob gently
     for (const g of ancestorGhosts) {
       g.holder.position.y = Math.sin(elapsed * 1.4 + g.phase) * 0.025;
       g.holder.scale.y = 1 + Math.sin(elapsed * 1.4 + g.phase) * 0.012;
       g.holder.rotation.y += dt * 0.12;
     }
+    // periodic autosave when anything meaningful changed
+    if (now - lastSavedAt > 1500) {
+      const sig = saveSig();
+      if (sig !== lastSig) {
+        lastSig = sig;
+        saveState();
+      }
+    }
   }
 
   controls.update();
-  renderer.render(scene, camera);
+
+  if (shakeAmt > 0.0006) {
+    const tt = now * 0.001;
+    const sx = (Math.sin(tt * 93.1) + Math.sin(tt * 57.7)) * 0.5 * shakeAmt;
+    const sy = (Math.sin(tt * 81.3 + 1.7) + Math.sin(tt * 43.9)) * 0.5 * shakeAmt;
+    const sz = Math.sin(tt * 67.1 + 0.6) * 0.4 * shakeAmt;
+    camera.position.x += sx; camera.position.y += sy; camera.position.z += sz;
+    renderer.render(scene, camera);
+    camera.position.x -= sx; camera.position.y -= sy; camera.position.z -= sz;
+    shakeAmt *= Math.exp(-7.5 * dt);
+  } else {
+    renderer.render(scene, camera);
+  }
 }
-requestAnimationFrame(frame);
-updateUI();
 
 /* ------------------------------------------------------------------ debug / test hook */
 window.__namelessPet = {
@@ -564,30 +958,60 @@ window.__namelessPet = {
     return {
       petState: pet.state,
       ready: pet.state === 'evolveReady',
+      voiceActive: pet.voice ? pet.voice.kind : null,
+      listening: pet.listening,
       stage,
       generation,
       objectCount: bodies.length,
-      observedCount: bodies.filter((b) => b.observed).length,
+      observedCount: observedBodies().length,
       photoCount: bodies.filter((b) => b.spec.source === 'photo').length,
       objectIds: bodies.map((b) => b.spec.id),
-      structureTypes: structureList.map((s) => s.type),
+      objectPositions: bodies.map((b) => ({
+        x: +b.pos.x.toFixed(2), z: +b.pos.z.toFixed(2),
+        observed: !!b.observed, absorbed: !!b.absorbed,
+        foodLike: !!b.spec.foodLike, size: +b.spec.size.toFixed(2),
+        loopFrac: b.spec.analysis?.loopFrac, fp: b.spec.fingerprint,
+      })),
+      structure: structureList.map((s) => ({ type: s.type, parts: s.parts.length, done: s.done })),
       structuresDone: structureList.length > 0 && structureList.every((s) => s.done),
       genomeSummary: pet.genome.summary,
       genomePalette: pet.genome.palette,
       genomeSeed: pet.genome.seed,
-      genomeTraits: pet.genome.traits,
-      genomeStats: pet.genome.stats,
-      bodyScale: pet.genome.body,
+      genomeBody: pet.genome.body,
+      attachments: (pet.genome.attachments || []).map((a) => ({ slot: a.slot, scale: a.scale, fp: a.fingerprint, color: a.colors?.[0], hasAnalysis: !!a.analysis })),
       ancestors: pet.ancestors.length,
       ghostVisible: ghostGroup.visible,
       battle: battle.getSummary(),
+      camera: cameraCapture.getDebug(),
+      voice: voice.getDebug(),
+      lastVoice: lastVoiceResult,
+      voiceLog: pet.voiceLog.slice(-4),
+      offline: offlineReport,
+      glLost: glLostCount,
       sound: audio.enabled,
       fps: +fpsAvg.toFixed(1),
-      camera: camera.position.toArray().map((v) => +v.toFixed(2)),
-      canvas: { w: renderer.domElement.width, h: renderer.domElement.height },
+      cam: camera.position.toArray().map((v) => +v.toFixed(2)),
       petPos: { x: +pet.pos.x.toFixed(2), z: +pet.pos.z.toFixed(2) },
+      savedAt: lastSavedAt ? 1 : 0,
     };
   },
-  // exposed for the automated verification script only
-  _pet: pet, _physics: physics, _battle: battle, _scene: scene, _floor: floor, _sun: sun, _camera: camera, _controls: controls, _renderer: renderer,
+  _pet: pet, _physics: physics, _battle: battle, _scene: scene, _floor: floor, _sun: sun,
+  _camera: camera, _controls: controls, _renderer: renderer, _cameraCapture: cameraCapture, _voice: voice,
+  _save: saveState, _deriveGenome: deriveGenome, _baseGenome: baseGenome,
 };
+
+/* ------------------------------------------------------------------ boot */
+(async function boot() {
+  updateMicUI();
+  let restored = false;
+  try { restored = await restoreSaved(); } catch (e) { console.warn('restore failed', e); }
+  if (!restored) {
+    offlineReport = null;
+    // fresh start: clean ivory baby
+    pet.buildGenome(baseGenome((Date.now() % 100000) + 3), 1);
+  }
+  lastSig = saveSig();
+  updateUI();
+  requestAnimationFrame(frame);
+  saveSoon();
+})();

@@ -3,16 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
-    <meta name="theme-color" content="#efe0cc" />
-    <meta name="description" content="말 없는 3D 인공생명체 — 물건을 넣으면 관찰하고, 조립하고, 물건에 맞게 진화하는 장난감" />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='34' r='22' fill='%23d9c3a5'/%3E%3Ccircle cx='24' cy='30' r='4.5' fill='%23241f1c'/%3E%3Ccircle cx='40' cy='30' r='4.5' fill='%23241f1c'/%3E%3Cpath d='M26 42q6 6 12 0' stroke='%23241f1c' stroke-width='2.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <meta name="theme-color" content="#ffffff" />
+    <meta name="description" content="말 없는 3D 인공생명체 — 카메라로 세상을 보고, 손가락으로 그린 원 안의 물건만 가져와, 그 물건으로 진화하고 놀고 싸우는 장난감" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='34' r='22' fill='%23f4efe4'/%3E%3Ccircle cx='24' cy='30' r='4.5' fill='%23241f1c'/%3E%3Ccircle cx='40' cy='30' r='4.5' fill='%23241f1c'/%3E%3C/svg%3E" />
     <title>말 없는 3D 펫</title>
   </head>
   <body>
     <canvas id="scene" aria-label="3D 장면 — 손가락으로 돌리고 확대할 수 있어요"></canvas>
 
     <div id="ui">
-      <div class="vignette"></div>
       <div class="corner top-right">
         <button id="btn-sound" class="ibtn" aria-label="소리 켜기/끄기" title="소리"></button>
         <button id="btn-history" class="ibtn hidden" aria-label="진화 전 모습 보기" title="진화 전 모습">
@@ -51,25 +50,49 @@
         </button>
       </div>
 
-      <div class="tray-wrap bottom">
-        <div id="tray" class="tray" role="toolbar" aria-label="물건 넣기">
-          <label id="btn-photo" class="tbtn photo" aria-label="사진 찍어서 물건 넣기" title="사진으로 물건 넣기">
-            <input id="photo-input" type="file" accept="image/*" capture="environment" />
-            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.6l1.1-1.6h5.6L15.9 6h1.6A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-8z" />
-              <circle cx="12" cy="12.5" r="3.2" />
-            </svg>
-          </label>
-          <span class="divider"></span>
-          <button class="tbtn" data-item="branch" aria-label="나뭇가지 떨어뜨리기" title="나뭇가지">🪵</button>
-          <button class="tbtn" data-item="stone" aria-label="돌멩이 떨어뜨리기" title="돌멩이">🪨</button>
-          <button class="tbtn" data-item="mug" aria-label="머그컵 떨어뜨리기" title="머그컵">☕</button>
-          <button class="tbtn" data-item="ball" aria-label="고무공 떨어뜨리기" title="고무공">🔴</button>
-          <button class="tbtn" data-item="sponge" aria-label="스펀지 떨어뜨리기" title="스펀지">🧽</button>
-          <button class="tbtn" data-item="remote" aria-label="리모컨 떨어뜨리기" title="리모컨">📱</button>
-        </div>
+      <div class="camera-wrap bottom">
+        <button id="btn-camera" class="ibtn cam" aria-label="카메라로 세상 보기" title="세상 보기">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.6l1.1-1.6h5.6L15.9 6h1.6A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-8z" />
+            <circle cx="12" cy="12.5" r="3.2" />
+          </svg>
+        </button>
       </div>
+
+      <button id="btn-mic" class="ibtn mic" aria-label="말 걸기" title="말 걸기">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="9" y="3" width="6" height="11" rx="3" />
+          <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0" />
+          <path d="M12 18v3" />
+        </svg>
+      </button>
     </div>
+
+    <div id="camera-overlay" class="hidden" data-mode="empty" aria-label="카메라로 세상 보기">
+      <canvas id="camera-canvas"></canvas>
+      <div id="camera-pet" class="camera-pet hidden" aria-hidden="true"><i class="cp-eye l"></i><i class="cp-eye r"></i></div>
+      <button id="camera-close" class="overlay-btn overlay-x" aria-label="닫기">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M6 6l12 12" /><path d="M18 6L6 18" /></svg>
+      </button>
+      <button id="camera-mic" class="overlay-btn overlay-mic" aria-label="말 걸기" title="말 걸기">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="9" y="3" width="6" height="11" rx="3" />
+          <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0" />
+          <path d="M12 18v3" />
+        </svg>
+      </button>
+      <button id="btn-upload" class="upload-btn" aria-label="사진 선택">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
+          <circle cx="9" cy="10" r="1.6" />
+          <path d="M4.5 17l4.6-4.4 3.4 3.2 2.2-2 4.8 4.2" />
+        </svg>
+        <span>사진 선택</span>
+      </button>
+      <canvas id="lasso-fly" class="hidden"></canvas>
+    </div>
+
+    <input id="photo-input" type="file" accept="image/*" hidden />
 
     <script type="module" src="/src/main.js"></script>
   </body>

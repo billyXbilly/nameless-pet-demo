@@ -72,7 +72,68 @@ export class Pet {
     this.ringTimer = 0;
     this.shiverTimer = 0;
 
+    // voice / touch reactions (body-only gestures)
+    this.voice = null;
+    this.voiceLog = [];
+    this.listening = false;
+    this.tasteT = 0;
+
     this.buildGenome(null, 1);
+  }
+
+  /* ------------------------------------------------ voice / touch reactions ------------------------------------------------ */
+  setListening(on) {
+    const v = !!on;
+    if (this.listening === v) return;
+    this.listening = v;
+    if (v && this.state === 'sleep') this._setState('wake', 0.75);
+  }
+
+  reactVoice(kind, opts = {}) {
+    if (this.state === 'evolveCharge') return false;
+    const durations = {
+      yes: 1.75, no: 1.6, unsure: 1.5, praise: 2.0, sulk: 2.1, anger: 1.9, greet: 1.4,
+      stretch: 1.6, sleep: 1.3, play: 1.9, fight: 1.8, listen: 1.6, touch: 1.2,
+    };
+    if (this.state === 'sleep' && !['sleep', 'stretch'].includes(kind)) this._setState('wake', 0.7);
+    if (['wander', 'lonely'].includes(this.state)) this._setState('idle');
+    this.voice = { kind, t: 0, dur: opts.dur ?? durations[kind] ?? 1.5, opts };
+    this.voiceLog.push({
+      kind, at: +this.t.toFixed(2), text: opts.text || '',
+      decision: opts.decision || null, intent: opts.intent || null,
+    });
+    if (this.voiceLog.length > 16) this.voiceLog.shift();
+
+    const c = this._center();
+    switch (kind) {
+      case 'yes':
+        this.audio.play('nod');
+        this.effects.burst(c, { count: 5, colors: ['#fff1c4', '#fff'], speed: 1.0, up: 1.5, size: 0.4, life: 0.7 });
+        break;
+      case 'no': this.audio.play('nope'); break;
+      case 'unsure': this.audio.play('curious'); break;
+      case 'praise':
+        this.audio.play('giggle');
+        this.effects.burst(c, { count: 8, colors: ['#fff1c4', '#ffd9a0', '#fff'], speed: 1.2, up: 1.7, size: 0.42, life: 0.85 });
+        break;
+      case 'sulk': this.audio.play('sulk'); break;
+      case 'anger': this.audio.play('huff'); break;
+      case 'greet': this.audio.play('happy'); break;
+      case 'stretch': this.audio.play('sleepy'); break;
+      case 'sleep': this.audio.play('sleepy'); break;
+      case 'play': this.audio.play('happy'); break;
+      case 'fight': this.audio.play('drum', { gain: 0.26 }); break;
+      case 'touch': this.audio.play('giggle'); break;
+      default: this.audio.play('curious'); break;
+    }
+    if (kind === 'yes' || kind === 'praise' || kind === 'greet') this.squashVel -= 1.2;
+    return true;
+  }
+
+  reactTouch() {
+    if (this.state === 'evolveCharge') return false;
+    if (this.state === 'sleep') this._setState('wake', 0.7);
+    return this.reactVoice('touch', {});
   }
 
   /* ------------------------------------------------ model ------------------------------------------------ */
@@ -160,6 +221,19 @@ export class Pet {
     this._prevState = null;
     this.applyGenome(genome);
     this._setState('idle');
+  }
+
+  // clear transient motion/state when a saved session is restored (genome & pos are set by the caller)
+  newbornReset() {
+    this.queue.length = 0;
+    this.currentBody = null;
+    this.pendingGenome = null;
+    this.ready = false;
+    this.baseY = 0; this.hopY = 0; this.hopPhase = 0; this.hopIndex = 0;
+    this.spinY = 0; this.lift = 0; this.lie = 0; this.lieTarget = 0;
+    this.squash = 0; this.squashVel = 0; this.phase = null;
+    this.voice = null; this.listening = false;
+    this._prevState = null;
   }
 
   confuse() {
@@ -272,6 +346,10 @@ export class Pet {
       this._setState('idea', 0.95);
       return;
     }
+    if (this.hooks.isReady && this.hooks.isReady()) {
+      this._setState('evolveReady');
+      return;
+    }
     this._setState('idle');
   }
 
@@ -341,6 +419,8 @@ export class Pet {
     this.t += dt;
     this.stateT += dt;
     if (cameraPos) this.camPos = cameraPos;
+    if (this.tasteT > 0) this.tasteT = Math.max(0, this.tasteT - dt);
+    if (this.voice && ['wander', 'lonely'].includes(this.state)) this._setState('idle');
 
     switch (this.state) {
       case 'idle': this._updateIdle(dt); break;
@@ -393,7 +473,9 @@ export class Pet {
       case 'wake':
         this._stopHop(dt);
         if (this.stateT >= this.stateDur) {
-          if (this.queue.length) this._startNextTask(); else this._setState('idle');
+          if (this.queue.length) this._startNextTask();
+          else if (this.hooks.isReady && this.hooks.isReady()) this._setState('evolveReady');
+          else this._setState('idle');
         }
         break;
       default: break;
@@ -404,12 +486,46 @@ export class Pet {
       this._faceDir(this.camPos.x - this.pos.x, this.camPos.z - this.pos.z, dt, 4.5);
     }
 
+    // voice gesture / listening progress (body-only reaction)
+    if (this.voice) {
+      const v = this.voice;
+      v.t += dt;
+      if (v.kind === 'sulk') this.lookTarget.set(this.pos.x, 0.05, this.pos.z + 0.85);
+      else if (this.camPos) this.lookTarget.copy(this.camPos);
+      const cam = this.camPos;
+      if (cam) {
+        const dx = this.pos.x - cam.x, dz = this.pos.z - cam.z;
+        const d = Math.hypot(dx, dz) || 1;
+        const nx = dx / d, nz = dz / d; // away from the user
+        const busy = ['play', 'inspect', 'approach', 'fuss', 'buildWatch', 'evolveCharge', 'notice', 'scared'].includes(this.state);
+        if (v.kind === 'no' && v.t < 0.42 && !busy) {
+          this.pos.x += nx * 1.25 * dt; this.pos.z += nz * 1.25 * dt;
+          this._stopHop(dt);
+          if (Math.hypot(this.pos.x, this.pos.z) > 2.2) { this.pos.x *= 0.98; this.pos.z *= 0.98; }
+        } else if (v.kind === 'play' && !busy) {
+          const tx = this.home.x - nx * 1.15, tz = this.home.z - nz * 1.15;
+          if (Math.hypot(tx - this.pos.x, tz - this.pos.z) > 0.14) this._moveToward(tx, tz, 1.75, dt, false);
+          else this._stopHop(dt);
+          this._faceDir(-nx, -nz, dt, 10);
+        }
+      }
+      if (v.t >= v.dur) {
+        const k = v.kind;
+        this.voice = null;
+        if (k === 'sleep') this._setState('sleep');
+        else if (k === 'stretch' && this.state === 'sleep') this._setState('wake', 0.5);
+      }
+    } else if (this.listening && this.camPos) {
+      this.lookTarget.copy(this.camPos);
+    }
+
     this._updateVisuals(dt);
   }
 
   _updateIdle(dt) {
     this._stopHop(dt);
     this.idleT += dt;
+    if (this.voice) return;
     if (this.queue.length) { this._startNextTask(); return; }
     const bodies = this.getBodies();
     // periodic little look around
@@ -508,7 +624,7 @@ export class Pet {
 
   _startInspect(b) {
     this.hopY = 0; this.hopPhase = 0; this.hopIndex = 0;
-    this._setState('inspect', 2.0 + (b.spec.roundness > 0.6 ? 0.4 : 0));
+    this._setState('inspect', b.spec.foodLike ? 2.0 : (2.0 + (b.spec.roundness > 0.6 ? 0.4 : 0)));
     this.phase = {
       t: 0, pokeT: 0.25, pokes: 0, startPos: b.pos.clone(), moved: false,
       type: this._inspectType(b), side: Math.sign(Math.random() - 0.5) || 1, relocated: false,
@@ -519,6 +635,7 @@ export class Pet {
 
   _inspectType(b) {
     const s = b.spec;
+    if (s.foodLike) return 'taste';
     if ((s.softness ?? 0) >= 0.75 && (s.elasticity ?? 0) < 0.75) return 'nuzzle';
     if ((s.roundness ?? 0) >= 0.6 && (b.rollFactor ?? 0) >= 0.45) return 'roll';
     if ((s.length ?? 0) >= 0.6) return 'long';
@@ -540,7 +657,22 @@ export class Pet {
 
     const face = () => this._faceDir(b.pos.x - this.pos.x, b.pos.z - this.pos.z, dt, 10);
 
-    if (p.type === 'nuzzle') {
+    if (p.type === 'taste') {
+      // food-like object: hop over and chomp it a few times (squash + open mouth)
+      if (dist > reach) {
+        const nx2 = dx / (dist || 1), nz2 = dz / (dist || 1);
+        this._moveToward(b.pos.x - nx2 * reach, b.pos.z - nz2 * reach, 2.1, dt);
+      } else {
+        this._stopHop(dt); face();
+        if (p.pokeT <= 0 && p.pokes < 3) {
+          p.pokeT = 0.4; p.pokes++;
+          this.tasteT = 0.3;
+          this.squashVel -= 1.1;
+          this.audio.play('pop');
+          this.effects.burst(new THREE.Vector3(b.pos.x, b.pos.y + 0.2, b.pos.z), { count: 3, colors: ['#ffd9a0', b.spec.colors?.[0] || '#fff', '#fff'], speed: 0.6, up: 1.0, size: 0.3, life: 0.55, spread: 0.12 });
+        }
+      }
+    } else if (p.type === 'nuzzle') {
       // rub against it, happy squints
       if (dist > reach + 0.02) {
         const nx = dx / dist, nz = dz / dist;
@@ -911,10 +1043,8 @@ export class Pet {
 
   _updateSleep(dt) {
     this._stopHop(dt);
-    if (this.queue.length || this.getBodies().length) {
-      // new thing arrived → wake with a start
-      this._setState('wake', 0.7);
-    }
+    // stay asleep even with objects lying around — only a newly dropped object wakes the pet
+    if (this.queue.length) this._setState('wake', 0.7);
   }
 
   /* ------------------------------------------------ visual pose / eyes ------------------------------------------------ */
@@ -931,6 +1061,8 @@ export class Pet {
     // defaults
     let tiltX = 0, tiltZ = 0, eyeOpen = 1, eyeWide = 1, smile = 1, armRaise = 0, tremble = 0, scaleY = 0, blush = 0.38;
     let lieTarget = 0;
+    let voiceHop = 0, voiceYaw = 0, bodyRoll = 0, sxzMult = 1, syMult = 1, mouthOpen = 0;
+    let emissiveVoice = null, emissiveVoiceInt = 0;
 
     switch (st) {
       case 'idle': {
@@ -1056,6 +1188,97 @@ export class Pet {
       default: break;
     }
 
+    // voice gesture & listening pose overlays (body-only reactions)
+    const vL = this.voice;
+    if (vL) {
+      if (st === 'sleep' && vL.kind !== 'sleep') lieTarget = 0;
+      const vt = vL.t;
+      const end = vL.dur - 0.3;
+      const env = vt < end ? 1 : clamp(1 - (vt - end) / 0.3, 0, 1);
+      switch (vL.kind) {
+        case 'yes':
+          tiltX = 0.34 * Math.abs(Math.sin(vt * Math.PI * 3.1)) * (vt < 1.25 ? 1 : env);
+          eyeOpen = 0.45; eyeWide = 1.16; smile = 1.35; blush = 0.75; armRaise = 0.85;
+          voiceHop = Math.max(0, Math.sin(clamp(vt / 0.55, 0, 1) * Math.PI)) * 0.24
+            + Math.max(0, Math.sin(clamp((vt - 0.55) / 0.55, 0, 1) * Math.PI)) * 0.2;
+          break;
+        case 'no':
+          voiceYaw = 0.55 * Math.sin(vt * Math.PI * 4.2) * env;
+          tiltX = -0.08; tiltZ = 0.06; eyeOpen = 0.85; eyeWide = 1.12; smile = -1.2; blush = 0.15;
+          tremble = 0.8 * env; armRaise = 0.3;
+          emissiveVoice = '#ff5a3c'; emissiveVoiceInt = 0.1 * env;
+          break;
+        case 'unsure':
+          tiltZ = 0.34 * easeOutCubic(clamp(vt / 0.25, 0, 1)) * env;
+          voiceYaw = 0.08 * Math.sin(vt * 2.4) * env;
+          eyeWide = 1.15; eyeOpen = 1.0; smile = 0.15; blush = 0.3;
+          if (vt > 0.78 && vt < 0.92) eyeOpen = 0.08;
+          break;
+        case 'praise':
+          bodyRoll = 0.15 * Math.sin(vt * Math.PI * 4.6) * env;
+          voiceHop = Math.abs(Math.sin(vt * Math.PI * 3.2)) * 0.19 * (vt < 1.5 ? 1 : env);
+          eyeOpen = 0.28; eyeWide = 1.1; smile = 1.45; blush = 1.0; armRaise = 0.8;
+          break;
+        case 'sulk':
+          tiltX = 0.42 * easeOutCubic(clamp(vt / 0.3, 0, 1)) * env;
+          scaleY = -0.07 * env;
+          eyeOpen = 0.32; eyeWide = 0.95; smile = -1.25; blush = 0.2; tremble = 0.22;
+          break;
+        case 'anger':
+          sxzMult = 1 + 0.07 * env; syMult = 1 - 0.09 * env;
+          tremble = 1.5 * env; tiltX = -0.04; eyeOpen = 0.62; eyeWide = 1.18; smile = -1.35; blush = 0.35;
+          voiceHop = Math.abs(Math.sin(vt * Math.PI * 5.5)) * 0.055 * env;
+          emissiveVoice = '#ff5236'; emissiveVoiceInt = 0.15 * env;
+          break;
+        case 'greet':
+          tiltX = 0.22 * Math.abs(Math.sin(vt * Math.PI * 2.2)) * env;
+          voiceHop = Math.abs(Math.sin(vt * Math.PI * 2.5)) * 0.2 * (vt < 1.0 ? 1 : env);
+          bodyRoll = 0.07 * Math.sin(vt * Math.PI * 4) * env;
+          eyeOpen = 0.55; eyeWide = 1.1; smile = 1.35; blush = 0.65; armRaise = 0.95;
+          break;
+        case 'stretch': {
+          const stK = Math.sin(clamp(vt / 0.95, 0, 1) * Math.PI);
+          scaleY = 0.2 * stK; voiceHop = 0.04 * stK;
+          eyeOpen = 0.08 + 0.92 * clamp((vt - 0.65) / 0.5, 0, 1);
+          eyeWide = 1.05; smile = 0.7; armRaise = 1.0; mouthOpen = 0.7 * stK;
+          break;
+        }
+        case 'sleep':
+          tiltX = 0.14; eyeOpen = 0.05; smile = 0.35; scaleY = -0.05; blush = 0.25;
+          break;
+        case 'play':
+          voiceHop = Math.abs(Math.sin(vt * Math.PI * 3.0)) * 0.22 * env;
+          bodyRoll = 0.08 * Math.sin(vt * Math.PI * 6) * env;
+          eyeOpen = 0.42; eyeWide = 1.14; smile = 1.4; blush = 0.75; armRaise = 0.9;
+          break;
+        case 'fight': {
+          const k = easeOutCubic(clamp(vt / 0.25, 0, 1)) * env;
+          tiltX = 0.24 * k; scaleY = -0.08 * k; tremble = 0.5 * env;
+          eyeOpen = 0.72; eyeWide = 1.15; smile = -0.5; armRaise = 1.0;
+          voiceHop = Math.abs(Math.sin(vt * Math.PI * 7)) * 0.055 * k;
+          emissiveVoice = '#ff7a4a'; emissiveVoiceInt = 0.08 * k;
+          break;
+        }
+        case 'touch':
+          voiceHop = Math.abs(Math.sin(vt * Math.PI * 4)) * 0.16;
+          bodyRoll = 0.1 * Math.sin(vt * Math.PI * 6) * env;
+          eyeOpen = 0.35; smile = 1.4; blush = 0.9;
+          break;
+        case 'listen':
+        default:
+          tiltZ = 0.22 * easeOutCubic(clamp(vt / 0.25, 0, 1)) * env;
+          eyeWide = 1.13; eyeOpen = 1.0; smile = 0.55;
+          if (vt > 0.8 && vt < 0.95) eyeOpen = 0.08;
+          break;
+      }
+    } else if (this.listening) {
+      tiltZ += 0.16 + Math.sin(this.t * 2.2) * 0.04;
+      eyeWide = 1.12; eyeOpen = 1.0; smile = 0.6;
+    } else if (st === 'inspect' && this.phase && this.phase.type === 'taste') {
+      mouthOpen = clamp(this.tasteT / 0.22, 0, 1);
+      eyeOpen = 0.45; smile = 1.3; blush = 0.7;
+    }
+
     // blinking
     this.blinkTimer -= dt;
     if (this.blinkTimer <= 0) {
@@ -1078,19 +1301,21 @@ export class Pet {
 
     // breathing
     const breath = st === 'sleep' ? Math.sin(this.t * 1.5) * 0.035 : Math.sin(this.t * 2.4) * 0.017;
-    let sy = clamp(1 + this.squash + breath + scaleY, 0.45, 1.75);
-    const sxz = 1 / Math.sqrt(sy);
+    const baseSy = clamp(1 + this.squash + breath + scaleY, 0.45, 1.75);
+    const sy = baseSy * syMult;
+    const sxz = (1 / Math.sqrt(baseSy)) * sxzMult;
     this.squashG.scale.set(sxz, sy, sxz);
+    this.squashG.rotation.z = bodyRoll;
 
     // root transform
     const jx = tremble ? (Math.random() - 0.5) * 0.035 * tremble : 0;
     const jz = tremble ? (Math.random() - 0.5) * 0.035 * tremble : 0;
     const jr = tremble ? (Math.random() - 0.5) * 0.06 * tremble : 0;
-    this.root.position.set(this.pos.x + jx, this.baseY + this.hopY + this.lift, this.pos.z + jz);
+    this.root.position.set(this.pos.x + jx, this.baseY + this.hopY + this.lift + voiceHop, this.pos.z + jz);
     this.root.rotation.y = this.yaw;
 
     this.squashG.position.y = -this.lie * (this.bodyCenterY - this.colliderR * 0.82);
-    this.pivotG.rotation.set(this.tiltX + this.lie * -1.32 + jr, this.spinY, this.tiltZ + jr * 0.6);
+    this.pivotG.rotation.set(this.tiltX + this.lie * -1.32 + jr, this.spinY + voiceYaw, this.tiltZ + jr * 0.6);
 
     // creature details
     const c = this.creature;
@@ -1115,8 +1340,8 @@ export class Pet {
       // mouth smile: rotation.z π = smile, 0 = frown
       const m = clamp((this.mouthSmile + 1) / 2, 0, 1);
       c.mouth.rotation.z = lerp(0, Math.PI, m);
-      c.mouth.scale.set(lerp(0.85, 1.25, m), lerp(0.9, 1.05, m), 1);
-      c.blushMat.opacity = this.blushV;
+      c.mouth.scale.set(lerp(0.85, 1.25, m) * (1 + mouthOpen * 0.15), lerp(0.9, 1.05, m) * (1 + mouthOpen * 1.7), 1);
+      c.blushMat.opacity = this.blushV * (this.genome.stage > 0 ? 1 : 0.4);
 
       // antennae spring sway
       if (c.antennae && c.antennae.length) {
@@ -1167,6 +1392,10 @@ export class Pet {
       } else {
         c.bodyMat.emissiveIntensity = damp(c.bodyMat.emissiveIntensity, 0, 8, dt);
         this.soakMat.opacity = damp(this.soakMat.opacity, 0, 8, dt);
+      }
+      if (emissiveVoice) {
+        c.bodyMat.emissive.set(emissiveVoice);
+        c.bodyMat.emissiveIntensity = Math.max(c.bodyMat.emissiveIntensity, emissiveVoiceInt);
       }
     }
   }

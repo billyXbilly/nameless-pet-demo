@@ -163,6 +163,50 @@ export class ToyAudio {
         this._tone({ freq: 880, dur: 0.3, type: 'sine', gain: 0.06 });
         this._tone({ freq: 1320, dur: 0.4, type: 'sine', gain: 0.04, delay: 0.05 });
         break;
+      /* ---- voice reaction sounds ---- */
+      case 'nod':
+        this._tone({ freq: 620, to: 880, dur: 0.09, type: 'triangle', gain: 0.12 });
+        this._tone({ freq: 880, to: 1100, dur: 0.1, type: 'triangle', gain: 0.11, delay: 0.11 });
+        break;
+      case 'nope':
+        this._tone({ freq: 230, to: 120, dur: 0.18, type: 'sawtooth', gain: 0.07 });
+        this._tone({ freq: 180, to: 90, dur: 0.22, type: 'sawtooth', gain: 0.065, delay: 0.16 });
+        break;
+      case 'giggle':
+        this._tone({ freq: 880, dur: 0.07, type: 'sine', gain: 0.075 });
+        this._tone({ freq: 1100, dur: 0.07, type: 'sine', gain: 0.07, delay: 0.075 });
+        this._tone({ freq: 1320, dur: 0.1, type: 'sine', gain: 0.065, delay: 0.15 });
+        break;
+      case 'huff':
+        this._noise({ dur: 0.24, gain: 0.085, freq: 480, type: 'lowpass' });
+        this._tone({ freq: 140, to: 88, dur: 0.3, type: 'sawtooth', gain: 0.055 });
+        break;
+      case 'sulk':
+        this._tone({ freq: 300, to: 170, dur: 0.42, type: 'sine', gain: 0.075 });
+        this._noise({ dur: 0.18, gain: 0.03, freq: 350, type: 'lowpass' });
+        break;
+      /* ---- heavy battle sounds ---- */
+      case 'thud': {
+        if (!this._gate('thud', 60)) return;
+        const s = opt.strength ?? 1;
+        this._tone({ freq: 86, to: 32, dur: 0.3, type: 'sine', gain: 0.34 * s });
+        this._noise({ dur: 0.14, gain: 0.12 * s, freq: 260, type: 'lowpass', q: 0.7 });
+        this._tone({ freq: 180, to: 70, dur: 0.09, type: 'square', gain: 0.05 * s });
+        break;
+      }
+      case 'splat': {
+        if (!this._gate('splat', 55)) return;
+        const s = opt.strength ?? 1;
+        this._noise({ dur: 0.16, gain: 0.11 * s, freq: 1300, type: 'bandpass', q: 1.6 });
+        this._tone({ freq: 420, to: 120, dur: 0.12, type: 'sawtooth', gain: 0.05 * s });
+        break;
+      }
+      case 'ko': {
+        this._tone({ freq: 70, to: 24, dur: 0.6, type: 'sine', gain: 0.4 });
+        this._noise({ dur: 0.5, gain: 0.16, freq: 220, type: 'lowpass', q: 0.6 });
+        this._tone({ freq: 240, to: 60, dur: 0.35, type: 'square', gain: 0.06 });
+        break;
+      }
       default:
         break;
     }

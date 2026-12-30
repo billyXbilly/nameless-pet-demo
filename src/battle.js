@@ -1,14 +1,33 @@
 import * as THREE from 'three';
 import {
-  clamp, lerp, damp, easeOutCubic, easeOutBack, angleLerp, shortAngle, mulberry32, TAU,
+  clamp, lerp, damp, easeOutCubic, easeOutBack, angleLerp, mulberry32, TAU,
 } from './utils.js';
 import { buildCreature, deriveGenome, R0 } from './genome.js';
-import { makeRandomVirtualObject } from './objects.js';
+import { makeVirtualObjects } from './objects.js';
 
+/* ==================================================================
+   1:1 sumo battle — long back-and-forth (≥ 15 s), grotesque splatter twist.
+   · early: ring cushion keeps both in the ring while they push, dash, dodge, counter, tumble
+   · late (~14 s): the ring slowly shrinks until someone is shoved off
+   · strong hits: hit-stop, camera shake, heavy thud, crimson clay/ink droplets that splat
+     on the platform/floor as persistent decals, and red bruises/scratches/dents accumulate on the body
+   · knockout: big recoil, particles, X / unfocused eyes, sprawled on the white floor
+   No HP bars, no words — the stains and dents ARE the fight's trace.
+================================================================== */
 const PLATFORM_Y = 0.22;
 const PLATFORM_R = 2.5;
 const RING_R = 2.42;
 const K = 170, C = 11;
+
+const CFG = {
+  ringShrinkStart: 16,
+  ringShrinkRate: 0.08,
+  ringMin: 0.9,
+  dashDur: 0.27,
+  windupMin: 0.15,
+  windupMax: 0.26,
+  hardTimeout: 50,
+};
 
 function makeFighterVisual(genome) {
   const root = new THREE.Group();
@@ -20,6 +39,159 @@ function makeFighterVisual(genome) {
   pivotG.position.y = c.bodyCenterY;
   pivotG.add(c.group);
   return { root, squashG, pivotG, c };
+}
+
+function makeSplatTexture(seed) {
+  const cv = document.createElement('canvas');
+  cv.width = 128; cv.height = 128;
+  const ctx = cv.getContext('2d');
+  const rng = mulberry32(seed);
+  const cols = ['#8f1710', '#a82018', '#740f0b'];
+  const blobs = 5 + Math.floor(rng() * 4);
+  for (let i = 0; i < blobs; i++) {
+    const ang = rng() * TAU;
+    const r = i === 0 ? 0 : 10 + rng() * 22;
+    const cx = 64 + Math.cos(ang) * r, cy = 64 + Math.sin(ang) * r;
+    const rad = i === 0 ? 24 + rng() * 8 : 8 + rng() * 12;
+    ctx.fillStyle = cols[Math.floor(rng() * cols.length)];
+    ctx.beginPath();
+    for (let k = 0; k <= 12; k++) {
+      const a = (k / 12) * TAU;
+      const rr = rad * (0.72 + rng() * 0.5);
+      const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr;
+      if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+  for (let i = 0; i < 14; i++) {
+    const ang = rng() * TAU;
+    const r = 24 + rng() * 34;
+    const cx = 64 + Math.cos(ang) * r, cy = 64 + Math.sin(ang) * r;
+    ctx.fillStyle = cols[Math.floor(rng() * cols.length)];
+    ctx.beginPath();
+    ctx.arc(cx, cy, 1.5 + rng() * 4, 0, TAU);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/* ---------------------------------------------------------------- ink droplets + persistent decals */
+class InkFX {
+  constructor(scene) {
+    this.scene = scene;
+    this.maxDrops = 96;
+    const geo = new THREE.IcosahedronGeometry(0.04, 1);
+    const mat = new THREE.MeshStandardMaterial({ color: '#9a1a12', roughness: 0.42, metalness: 0.05, flatShading: true });
+    this.mesh = new THREE.InstancedMesh(geo, mat, this.maxDrops);
+    this.mesh.frustumCulled = false;
+    this.dummy = new THREE.Object3D();
+    this.drops = [];
+    for (let i = 0; i < this.maxDrops; i++) {
+      this.drops.push({ alive: false, pos: new THREE.Vector3(), vel: new THREE.Vector3(), life: 0, maxLife: 1, size: 1 });
+    }
+    scene.add(this.mesh);
+    this._zeroAll();
+
+    this.splatTextures = [makeSplatTexture(11), makeSplatTexture(23), makeSplatTexture(37), makeSplatTexture(59)];
+    this.decalGroup = new THREE.Group();
+    this.decalGroup.visible = false;
+    scene.add(this.decalGroup);
+    this.maxDecals = 46;
+    this.decals = [];
+    const decalGeo = new THREE.PlaneGeometry(1, 1);
+    for (let i = 0; i < this.maxDecals; i++) {
+      const m = new THREE.Mesh(decalGeo, new THREE.MeshBasicMaterial({
+        map: this.splatTextures[i % 4], transparent: true, depthWrite: false, opacity: 0.9,
+        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+      }));
+      m.rotation.x = -Math.PI / 2;
+      m.visible = false;
+      this.decalGroup.add(m);
+      this.decals.push(m);
+    }
+    this.decalIdx = 0;
+  }
+
+  reset() {
+    for (const d of this.drops) d.alive = false;
+    this._zeroAll();
+    for (const m of this.decals) m.visible = false;
+    this.decalIdx = 0;
+    this.decalGroup.visible = false;
+  }
+
+  _zeroAll() {
+    this.dummy.position.set(0, -50, 0);
+    this.dummy.scale.setScalar(0.0001);
+    this.dummy.rotation.set(0, 0, 0);
+    this.dummy.updateMatrix();
+    for (let i = 0; i < this.maxDrops; i++) this.mesh.setMatrixAt(i, this.dummy.matrix);
+    this.mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  splat(pos, dir, count = 12, power = 1) {
+    let spawned = 0;
+    for (let i = 0; i < this.maxDrops && spawned < count; i++) {
+      const d = this.drops[i];
+      if (d.alive) continue;
+      d.alive = true; d.life = 0; d.maxLife = 0.5 + Math.random() * 0.55;
+      d.pos.copy(pos);
+      const a = Math.random() * TAU;
+      const el = 0.25 + Math.random() * 0.9;
+      const sp = (1.4 + Math.random() * 2.4) * power;
+      d.vel.set(Math.cos(a) * sp * 0.7 + dir.x * sp * 0.6, Math.sin(el) * sp * 0.9 + 1.0, Math.sin(a) * sp * 0.7 + dir.z * sp * 0.6);
+      d.size = 0.6 + Math.random() * 1.35;
+      spawned++;
+    }
+  }
+
+  addDecal(x, z, scale, onFloor) {
+    const m = this.decals[this.decalIdx % this.maxDecals];
+    this.decalIdx++;
+    m.material.map = this.splatTextures[Math.floor(Math.random() * this.splatTextures.length)];
+    const cd = Math.hypot(x, z);
+    const floor = onFloor || cd > PLATFORM_R;
+    m.position.set(x, (floor ? 0.012 : PLATFORM_Y + 0.015) + (this.decalIdx % 9) * 0.0006, z);
+    m.scale.setScalar(scale);
+    m.rotation.z = Math.random() * TAU;
+    m.visible = true;
+    this.decalGroup.visible = true;
+  }
+
+  update(dt) {
+    let dirty = false;
+    for (let i = 0; i < this.maxDrops; i++) {
+      const d = this.drops[i];
+      if (!d.alive) continue;
+      d.life += dt;
+      d.vel.y -= 11 * dt;
+      d.pos.addScaledVector(d.vel, dt);
+      const cd = Math.hypot(d.pos.x, d.pos.z);
+      const floorY = cd <= PLATFORM_R ? PLATFORM_Y + 0.03 : 0.03;
+      if (d.pos.y <= floorY) {
+        d.alive = false;
+        if (Math.random() < 0.55) this.addDecal(d.pos.x, d.pos.z, 0.16 + d.size * 0.1, cd > PLATFORM_R);
+      } else if (d.life > d.maxLife) {
+        d.alive = false;
+      }
+      if (d.alive) {
+        this.dummy.position.copy(d.pos);
+        this.dummy.scale.setScalar(d.size * 1.6);
+        this.dummy.rotation.set(d.life * 3, d.life * 2, 0);
+      } else {
+        this.dummy.position.set(0, -50, 0);
+        this.dummy.scale.setScalar(0.0001);
+        this.dummy.rotation.set(0, 0, 0);
+      }
+      this.dummy.updateMatrix();
+      this.mesh.setMatrixAt(i, this.dummy.matrix);
+      dirty = true;
+    }
+    if (dirty) this.mesh.instanceMatrix.needsUpdate = true;
+  }
 }
 
 class Fighter {
@@ -37,7 +209,7 @@ class Fighter {
     this.reach = this.stats.reach;
     this.wobble = this.stats.wobble;
     this.power = this.stats.power;
-    this.maxSpeed = 1.9 + this.speed * 1.05;
+    this.maxSpeed = 1.9 + this.speed * 1.15;
     this.accel = 3.6 + this.speed * 1.7;
     this.x = side * 1.45; this.z = 0;
     this.vx = 0; this.vz = 0;
@@ -49,16 +221,82 @@ class Fighter {
     this.squash = 0; this.squashVel = 0;
     this.tiltX = 0; this.tiltZ = 0;
     this.spinY = 0;
-    this.lungeT = 0.7 + Math.random() * 0.6;
     this.lungeFlash = 0;
     this.falling = false;
     this.out = false;
+    this.outTimer = 0;
+    this.landed = false;
     this.fallSpin = 0;
     this.lie = 0;
     this.eyeOpen = 1;
     this.cheer = 0;
     this.wobblePhase = Math.random() * TAU;
     this.stuckT = 0;
+    // battle state
+    this.state = 'neutral'; // neutral | push | windup | dash | recover | dodge | tumble
+    this.stateT = 0;
+    this.thinkT = 0.35 + Math.random() * 0.6;
+    this.windupDur = 0.2;
+    this.dashDirX = 0; this.dashDirZ = 0; this.dashSpeed = 4;
+    this.dodgeCd = 0;
+    this.counterT = 0;
+    this.pushT = 0;
+    this.retreatT = 0;
+    this.bumpCd = 0;
+    this.damage = 0;
+    this.stains = 0;
+    this.fatigue = 1;
+    this.dent = 0;
+    this.dentSeed = Math.random() * TAU;
+    this.hitFlash = 0;
+    this.tumbleT = 0;
+    this.fainted = false;
+    this.cheerT = 0;
+
+    // X-eyes for knockout
+    this.xEyes = [];
+    for (const key of ['left', 'right']) {
+      const eye = this.visual.c.eyes[key];
+      const g = new THREE.Group();
+      const bg = new THREE.BoxGeometry(eye.r * 1.5, eye.r * 0.24, eye.r * 0.16);
+      const bm = new THREE.MeshStandardMaterial({ color: '#1d1815', roughness: 0.4 });
+      const b1 = new THREE.Mesh(bg, bm); b1.rotation.z = Math.PI / 4;
+      const b2 = new THREE.Mesh(bg, bm); b2.rotation.z = -Math.PI / 4;
+      g.add(b1, b2);
+      g.position.set(0, 0, eye.r * 0.95);
+      g.visible = false;
+      eye.holder.add(g);
+      this.xEyes.push(g);
+    }
+
+    // red bruise / scratch marks hidden until hits accumulate
+    this.stainMeshes = [];
+    const gen = genome.body;
+    const a = R0 * gen.sx, bb = R0 * gen.sy, cdim = R0 * gen.sz;
+    const stainMatA = new THREE.MeshStandardMaterial({ color: '#8e1710', roughness: 0.5, metalness: 0, flatShading: true });
+    const stainMatB = new THREE.MeshStandardMaterial({ color: '#6d0f0a', roughness: 0.62, metalness: 0 });
+    for (let i = 0; i < 12; i++) {
+      const t = (i + 0.5) / 12;
+      const y = 0.92 - t * 1.9;
+      const th = i * 2.39996 + 1.3;
+      const rr = Math.sqrt(Math.max(0, 1 - y * y * 0.8));
+      let dx = Math.cos(th) * rr, dy = y * 0.8, dz = Math.sin(th) * rr;
+      if (dz > 0.3 && Math.abs(dy) < 0.5) dz = -Math.abs(dz) - 0.3;
+      const d = new THREE.Vector3(dx, dy, dz).normalize();
+      const tt = 1 / Math.sqrt((d.x / a) ** 2 + (d.y / bb) ** 2 + (d.z / cdim) ** 2);
+      const pos = d.clone().multiplyScalar(tt * 0.995);
+      const isScratch = i % 4 === 3;
+      const m = isScratch
+        ? new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.022, 0.02), i % 2 ? stainMatA : stainMatB)
+        : new THREE.Mesh(new THREE.SphereGeometry(0.07 + (i % 3) * 0.014, 7, 5), i % 2 ? stainMatA : stainMatB);
+      m.position.copy(pos);
+      m.lookAt(pos.clone().multiplyScalar(2));
+      if (!isScratch) m.scale.set(1.15, 0.9, 0.22);
+      m.visible = false;
+      m.castShadow = false;
+      this.visual.c.group.add(m);
+      this.stainMeshes.push(m);
+    }
   }
 
   get contactR() { return this.r + this.reach * 0.5; }
@@ -69,7 +307,11 @@ class Fighter {
     this.visual.root.traverse((o) => {
       if (o.isMesh) {
         if (o.geometry) geos.add(o.geometry);
-        (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => { if (m) mats.add(m); });
+        (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => {
+          if (!m) return;
+          if (m.map && m.map.isCanvasTexture) m.map.dispose();
+          mats.add(m);
+        });
       }
     });
     geos.forEach((g) => g.dispose());
@@ -92,38 +334,40 @@ export class SumoBattle {
     this.ringR = RING_R;
     this.pulseT = 0;
     this.countdownBeats = 0;
+    this.hitStop = 0;
+    this._face = 0;
     this._buildPlatform();
+    this.ink = new InkFX(scene);
   }
 
   _buildPlatform() {
     const g = new THREE.Group();
-    const mat = new THREE.MeshStandardMaterial({ color: '#e6cfae', roughness: 0.95, metalness: 0 });
-    const top = new THREE.Mesh(new THREE.CylinderGeometry(PLATFORM_R, PLATFORM_R + 0.12, PLATFORM_Y, 56), mat);
+    const mat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.95, metalness: 0 });
+    const top = new THREE.Mesh(new THREE.CylinderGeometry(PLATFORM_R, PLATFORM_R + 0.07, PLATFORM_Y, 64), mat);
     top.position.y = PLATFORM_Y / 2;
     top.receiveShadow = true; top.castShadow = true;
     g.add(top);
     const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(RING_R, 0.06, 8, 72),
-      new THREE.MeshStandardMaterial({ color: '#c96f4a', roughness: 0.85 })
+      new THREE.TorusGeometry(RING_R, 0.022, 6, 96),
+      new THREE.MeshStandardMaterial({ color: '#cfcac2', roughness: 0.85 })
     );
     ring.rotation.x = Math.PI / 2;
-    ring.position.y = PLATFORM_Y + 0.012;
-    ring.receiveShadow = true;
+    ring.position.y = PLATFORM_Y + 0.008;
     g.add(ring);
     this.ringMesh = ring;
     const inner = new THREE.Mesh(
-      new THREE.TorusGeometry(0.55, 0.035, 6, 40),
-      new THREE.MeshStandardMaterial({ color: '#d6b892', roughness: 0.9 })
+      new THREE.TorusGeometry(0.5, 0.012, 6, 48),
+      new THREE.MeshStandardMaterial({ color: '#e3dfd8', roughness: 0.9 })
     );
     inner.rotation.x = Math.PI / 2;
-    inner.position.y = PLATFORM_Y + 0.01;
+    inner.position.y = PLATFORM_Y + 0.006;
     g.add(inner);
     for (const side of [-1, 1]) {
       const mark = new THREE.Mesh(
-        new THREE.BoxGeometry(0.5, 0.015, 0.09),
-        new THREE.MeshStandardMaterial({ color: '#c96f4a', roughness: 0.9 })
+        new THREE.BoxGeometry(0.42, 0.01, 0.05),
+        new THREE.MeshStandardMaterial({ color: '#d6d1c8', roughness: 0.9 })
       );
-      mark.position.set(side * 1.45, PLATFORM_Y + 0.008, 0);
+      mark.position.set(side * 1.45, PLATFORM_Y + 0.006, 0);
       g.add(mark);
     }
     g.visible = false;
@@ -139,14 +383,17 @@ export class SumoBattle {
     this.time = 0;
     this.result = null;
     this.ringR = RING_R;
+    this.ringMesh.scale.setScalar(1);
     this.countdownBeats = 0;
+    this.hitStop = 0;
+    this._face = 0;
     this.cameraSide = Math.random() < 0.5 ? 1 : -1;
+    this.ink.reset();
 
-    // opponent: unique genome built from a different random object mix
+    // opponent: clean genome built from a virtual object mix (same object-driven pipeline)
     const rng = mulberry32((Date.now() ^ Math.floor(Math.random() * 1e9)) >>> 0);
-    const n = 2 + Math.floor(rng() * 3); // 2–4 objects
-    const virtual = [];
-    for (let i = 0; i < n; i++) virtual.push(makeRandomVirtualObject(rng));
+    const n = 2 + Math.floor(rng() * 2); // 2–3 virtual objects
+    const virtual = makeVirtualObjects(rng, n);
     const oppGenome = deriveGenome(virtual, { stage: 1, seed: Math.floor(rng() * 1e9) });
 
     this.playerGenome = playerGenome;
@@ -173,20 +420,27 @@ export class SumoBattle {
     this.active = false;
     this.state = 'idle';
     this.result = null;
+    this.hitStop = 0;
+    this.ink.reset();
     this.hooks.onExit && this.hooks.onExit();
   }
 
   update(dt) {
     if (!this.active) return;
+    if (this.hitStop > 0) {
+      this.hitStop -= dt;
+      return;
+    }
     dt = Math.min(dt, 0.05);
     this.t += dt;
 
     if (this.state === 'intro') {
       const k = clamp(this.t / 0.75, 0, 1);
       for (const f of this.fighters) f.visual.root.scale.setScalar(easeOutBack(k));
+      this._face = clamp(this.t / 0.55, 0, 1);
       if (this.t > 0.8) { this.state = 'countdown'; this.t = 0; this.countdownBeats = 0; }
     } else if (this.state === 'countdown') {
-      // three drum beats, ring pulses — no numbers
+      this._face = 1;
       const beat = Math.floor(this.t / 0.34);
       if (beat > this.countdownBeats && this.countdownBeats < 3) {
         this.countdownBeats++;
@@ -201,126 +455,175 @@ export class SumoBattle {
     } else if (this.state === 'fight') {
       this._updateFight(dt);
     } else if (this.state === 'falling') {
-      this.t += 0; // t already +=dt
       this._updateFalling(dt);
     } else if (this.state === 'result') {
       this._updateResult(dt);
     }
 
+    this.ink.update(dt);
     this._updateVisuals(dt);
+  }
+
+  /* ------------------------------------------------ fight AI + physics */
+  _fighterAI(f, o, dt, tt) {
+    f.stateT += dt;
+    f.thinkT -= dt;
+    f.dodgeCd = Math.max(0, f.dodgeCd - dt);
+    f.counterT = Math.max(0, f.counterT - dt);
+    f.pushT = Math.max(0, f.pushT - dt);
+    f.retreatT = Math.max(0, f.retreatT - dt);
+    f.bumpCd = Math.max(0, f.bumpCd - dt);
+    f.lungeFlash = Math.max(0, f.lungeFlash - dt);
+
+    let dx = o.x - f.x, dz = o.z - f.z;
+    const dist = Math.hypot(dx, dz) || 1e-4;
+    dx /= dist; dz /= dist;
+
+    // constant circling pressure toward the opponent
+    const steer = (f.state === 'windup' ? 0.8 : f.state === 'dash' ? 0 : 3.0) * f.fatigue;
+    const wob = Math.sin(tt * 2.4 + f.wobblePhase) * f.wobble * 1.15;
+    f.vx += (dx - dz * wob) * steer * dt;
+    f.vz += (dz + dx * wob) * steer * dt;
+
+    // dodge reaction to an incoming windup / dash
+    if ((o.state === 'windup' || o.state === 'dash') && dist < 1.8 && f.dodgeCd <= 0
+      && ['neutral', 'push'].includes(f.state) && Math.random() < dt * 6) {
+      const side = Math.random() < 0.5 ? 1 : -1;
+      f.vx += -dz * side * 3.8; f.vz += dx * side * 3.8;
+      f.state = 'dodge'; f.stateT = 0; f.dodgeCd = 0.85;
+      f.squashVel -= 1.6;
+      this.audio.play('whoosh');
+      return;
+    }
+
+    // counter attack right after being hit
+    if (f.counterT > 0 && f.counterT < 0.12 && f.state === 'neutral' && dist < 1.7) {
+      f.counterT = 0;
+      this._startWindup(f, o, 0.13);
+      return;
+    }
+
+    if (f.state === 'windup') {
+      // telegraph: pull back, crouch, tremble
+      f.vx -= dx * 2.6 * dt; f.vz -= dz * 2.6 * dt;
+      if (f.stateT >= f.windupDur) {
+        f.state = 'dash'; f.stateT = 0;
+        const ddx = o.x - f.x, ddz = o.z - f.z;
+        const dl = Math.hypot(ddx, ddz) || 1;
+        f.dashDirX = ddx / dl; f.dashDirZ = ddz / dl;
+        f.dashSpeed = (4.2 + f.speed * 0.55) * (0.85 + Math.random() * 0.3) * f.fatigue;
+        f.vx = f.dashDirX * f.dashSpeed; f.vz = f.dashDirZ * f.dashSpeed;
+        f.squashVel -= 2.6;
+        f.lungeFlash = 0.25;
+        this.audio.play('boing', { pitch: 0.55 + Math.random() * 0.3 });
+      }
+    } else if (f.state === 'dash') {
+      if (f.stateT < 0.09) {
+        const k = 1 - f.stateT / 0.09;
+        f.dashDirX = f.dashDirX * (1 - 0.35 * k) + dx * (0.35 * k);
+        f.dashDirZ = f.dashDirZ * (1 - 0.35 * k) + dz * (0.35 * k);
+        const l = Math.hypot(f.dashDirX, f.dashDirZ) || 1;
+        f.dashDirX /= l; f.dashDirZ /= l;
+        f.vx = f.dashDirX * f.dashSpeed; f.vz = f.dashDirZ * f.dashSpeed;
+      }
+      if (f.stateT >= CFG.dashDur) {
+        f.state = 'recover'; f.stateT = 0; f.thinkT = 0.16 + Math.random() * 0.2;
+      }
+    } else if (f.state === 'recover') {
+      if (f.stateT >= 0.2) { f.state = 'neutral'; f.stateT = 0; }
+    } else if (f.state === 'tumble') {
+      if (f.stateT >= 0.42) { f.state = 'neutral'; f.stateT = 0; f.thinkT = 0.12; }
+    } else {
+      if (f.state === 'dodge' && f.stateT > 0.18) { f.state = 'neutral'; f.stateT = 0; }
+      if (f.state === 'push') {
+        f.vx += dx * 3.0 * dt; f.vz += dz * 3.0 * dt;
+        if (f.pushT <= 0) f.state = 'neutral';
+      }
+      if (f.retreatT > 0) {
+        const cd = Math.hypot(f.x, f.z) || 1;
+        f.vx += (-f.x / cd) * 2.6 * dt; f.vz += (-f.z / cd) * 2.6 * dt;
+      }
+      if (f.state === 'neutral' && f.thinkT <= 0) this._chooseAction(f, o, dist);
+    }
+  }
+
+  _startWindup(f, o, dur) {
+    f.state = 'windup'; f.stateT = 0;
+    f.windupDur = dur ?? (CFG.windupMin + Math.random() * (CFG.windupMax - CFG.windupMin));
+    f.thinkT = 0.5;
+    f.squashVel -= 1.8;
+  }
+
+  _chooseAction(f, o, dist) {
+    const r = Math.random();
+    const edgeRisk = Math.hypot(f.x, f.z) / this.ringR;
+    f.thinkT = 0.3 + Math.random() * 0.45;
+    if (dist > 1.05) {
+      if (r < 0.44) { this._startWindup(f, o); return; }
+      if (r < 0.72) { f.pushT = 0.45; f.state = 'push'; f.stateT = 0; return; }
+      if (edgeRisk > 0.6 && r < 0.86) { f.retreatT = 0.5; return; }
+      return;
+    }
+    if (r < 0.42) { this._startWindup(f, o, 0.14 + Math.random() * 0.08); return; }
+    if (r < 0.66) { f.pushT = 0.5; f.state = 'push'; f.stateT = 0; return; }
+    if (r < 0.8 && edgeRisk > 0.55) { f.retreatT = 0.45; return; }
+    if (r < 0.92) { f.retreatT = 0.22; f.thinkT = 0.12; return; }
   }
 
   _updateFight(dt) {
     this.time += dt;
-    // sudden-death: ring slowly shrinks after 26s so a round always ends
-    if (this.time > 22) {
-      this.ringR = Math.max(0.85, this.ringR - dt * 0.22);
+    const time = this.time;
+    if (time > CFG.ringShrinkStart) {
+      const targetR = Math.max(CFG.ringMin, RING_R - (time - CFG.ringShrinkStart) * CFG.ringShrinkRate);
+      if (targetR < this.ringR) this.ringR = targetR;
       this.ringMesh.scale.setScalar(this.ringR / RING_R);
-      if (Math.random() < dt * 2) {
-        this.effects.ring(new THREE.Vector3(0, PLATFORM_Y + 0.03, 0), { color: '#ffd9a0', from: this.ringR * 0.95, to: this.ringR * 1.05, dur: 0.4, opacity: 0.4 });
+      if (Math.random() < dt * 1.6) {
+        this.effects.ring(new THREE.Vector3(0, PLATFORM_Y + 0.03, 0), { color: '#ffd9a0', from: this.ringR * 0.95, to: this.ringR * 1.05, dur: 0.45, opacity: 0.35 });
       }
     }
     const [a, b] = this.fighters;
-    const t = this.t + this.time;
+    const tt = this.t + this.time;
 
     for (const f of this.fighters) {
       const o = f === a ? b : a;
-      let dx = o.x - f.x, dz = o.z - f.z;
-      const d = Math.hypot(dx, dz) || 1;
-      dx /= d; dz /= d;
-      // steer toward the opponent, with a wobbling lateral drift for long/spiky builds
-      const wob = Math.sin(t * 2.6 + f.wobblePhase) * f.wobble * 1.35;
-      const sx = dx - dz * wob, sz = dz + dx * wob;
-      f.vx += sx * f.accel * dt;
-      f.vz += sz * f.accel * dt;
+      this._fighterAI(f, o, dt, tt);
+    }
 
-      // ground friction
-      const fr = Math.exp(-2.1 * dt);
+    for (const f of this.fighters) {
+      const fr = Math.exp(-(f.state === 'dodge' ? 4.0 : 2.05) * dt);
       f.vx *= fr; f.vz *= fr;
-
-      // periodic lunge hop
-      f.lungeT -= dt;
-      if (f.lungeT <= 0) {
-        f.lungeT = 1.05 + Math.random() * 0.75;
-        f.vx += dx * (0.65 + f.speed * 0.4);
-        f.vz += dz * (0.65 + f.speed * 0.4);
-        f.squashVel -= 2.0;
-        f.lungeFlash = 0.25;
-      }
-      if (f.lungeFlash > 0) f.lungeFlash -= dt;
-
-      // speed clamp
       const sp = Math.hypot(f.vx, f.vz);
-      if (sp > f.maxSpeed) { f.vx *= f.maxSpeed / sp; f.vz *= f.maxSpeed / sp; }
-
-      // keep inside for now (ring-out handled below)
-      f.x += f.vx * dt;
-      f.z += f.vz * dt;
-      // soft safety: don't drift far beyond the platform before detection
+      const maxSp = f.maxSpeed * (f.state === 'dash' ? 2.5 : 1.0) * f.fatigue;
+      if (sp > maxSp) { f.vx *= maxSp / sp; f.vz *= maxSp / sp; }
+      f.x += f.vx * dt; f.z += f.vz * dt;
       const cd = Math.hypot(f.x, f.z);
       if (cd > 8) { f.x *= 8 / cd; f.z *= 8 / cd; }
     }
 
-    // collision between fighters (sumo shove + elastic bump)
-    {
-      const dx = b.x - a.x, dz = b.z - a.z;
-      const d = Math.hypot(dx, dz) || 0.0001;
-      const nx = dx / d, nz = dz / d;
-      const minD = a.contactR + b.contactR;
-      if (d < minD) {
-        const overlap = minD - d;
-        const totalInv = a.invMass + b.invMass;
-        a.x -= nx * overlap * (a.invMass / totalInv) * 0.7;
-        a.z -= nz * overlap * (a.invMass / totalInv) * 0.7;
-        b.x += nx * overlap * (b.invMass / totalInv) * 0.7;
-        b.z += nz * overlap * (b.invMass / totalInv) * 0.7;
+    this._collide(dt);
 
-        const rvx = b.vx - a.vx, rvz = b.vz - a.vz;
-        const vn = rvx * nx + rvz * nz;
-        if (vn < 0) {
-          const e = clamp((a.bounce + b.bounce) * 0.5 * 0.65, 0.05, 0.85);
-          const j = (-(1 + e) * vn) / totalInv;
-          a.vx -= nx * j * a.invMass; a.vz -= nz * j * a.invMass;
-          b.vx += nx * j * b.invMass; b.vz += nz * j * b.invMass;
-
-          // continuous sumo push: heavier shoves lighter more
-          const pushA = 1.6 * (b.mass / (a.mass + b.mass)) * 2.0;
-          const pushB = 1.6 * (a.mass / (a.mass + b.mass)) * 2.0;
-          a.vx -= nx * pushA * dt; a.vz -= nz * pushA * dt;
-          b.vx += nx * pushB * dt; b.vz += nz * pushB * dt;
-
-          // long / spiky builds lose balance on contact: extra self recoil + sideways skid
-          a.vx -= nx * a.wobble * 0.9; a.vz -= nz * a.wobble * 0.9;
-          b.vx += nx * b.wobble * 0.9; b.vz += nz * b.wobble * 0.9;
-          const perpA = (Math.random() - 0.5) * a.wobble * 2.6;
-          const perpB = (Math.random() - 0.5) * b.wobble * 2.6;
-          a.vx += -nz * perpA; a.vz += nx * perpA;
-          b.vx += -nz * perpB; b.vz += nx * perpB;
-
-          const strength = clamp(Math.abs(vn) / 3.5, 0.25, 1.4);
-          a.squashVel -= 1.5 * strength; b.squashVel -= 1.5 * strength;
-          this.audio.play('hit', { strength: 0.7 + strength * 0.5, pitch: 0.8 + Math.random() * 0.5 });
-          const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2;
-          this.effects.burst(new THREE.Vector3(mx, PLATFORM_Y + 0.5, mz), {
-            count: 4, colors: ['#fff1c8', '#ffd28a'], speed: 1.1, up: 1.0, size: 0.35, life: 0.4, spread: 0.1,
-          });
+    // ring cushion: early on, neither can be pushed out — they struggle at the edge
+    for (const f of this.fighters) {
+      if (f.falling) continue;
+      const cd = Math.hypot(f.x, f.z) || 1e-4;
+      const nx = f.x / cd, nz = f.z / cd;
+      if (time < CFG.ringShrinkStart) {
+        const edge = this.ringR * 0.78;
+        if (cd > edge) {
+          const over = cd - edge;
+          f.vx -= nx * (over * 16 + 1.0) * dt;
+          f.vz -= nz * (over * 16 + 1.0) * dt;
         }
-
-        // stuck escape
-        const speedSum = Math.hypot(a.vx, a.vz) + Math.hypot(b.vx, b.vz);
-        if (speedSum < 0.7) {
-          a.stuckT += dt; b.stuckT += dt;
-          if (a.stuckT > 0.9) {
-            const ang = Math.random() * TAU;
-            const ex = Math.cos(ang), ez = Math.sin(ang);
-            a.vx += ex * 2.2 - nx * 1.2; a.vz += ez * 2.2 - nz * 1.2;
-            b.vx -= ex * 2.2 + nx * 1.2; b.vz -= ez * 2.2 + nz * 1.2;
-            a.squashVel -= 1.5; b.squashVel -= 1.5;
-            a.stuckT = 0; b.stuckT = 0;
-            this.audio.play('boing', { pitch: 0.8 });
-          }
-        } else { a.stuckT = 0; b.stuckT = 0; }
-      } else { a.stuckT = 0; b.stuckT = 0; }
+        const hard = this.ringR * 0.93;
+        if (cd > hard) {
+          f.x = nx * hard; f.z = nz * hard;
+          const vn = f.vx * nx + f.vz * nz;
+          if (vn > 0) { f.vx -= vn * nx * 1.3; f.vz -= vn * nz * 1.3; }
+        }
+      } else if (cd > this.ringR * 0.99) {
+        // late: slight inward drift only — strong hits can shove past the shrinking line
+        f.vx -= nx * 2.2 * dt; f.vz -= nz * 2.2 * dt;
+      }
     }
 
     // sanitize NaN
@@ -328,78 +631,238 @@ export class SumoBattle {
       if (!Number.isFinite(f.x) || !Number.isFinite(f.z)) { f.x = f.side * 1.45; f.z = 0; f.vx = 0; f.vz = 0; }
     }
 
-    // ring-out check
-    for (const f of this.fighters) {
-      if (Math.hypot(f.x, f.z) > this.ringR) {
-        f.falling = true;
-        f.fallSpin = 0;
-        f.vy = 0;
-        this.state = 'falling';
-        this.t = 0;
-        this.audio.play('whoosh');
-        break;
+    // ring-out only once the ring has started shrinking
+    if (time >= CFG.ringShrinkStart) {
+      for (const f of this.fighters) {
+        if (f.falling) continue;
+        if (Math.hypot(f.x, f.z) > this.ringR) {
+          f.falling = true; f.fainted = true;
+          f.fallSpin = 0; f.vy = 2.4;
+          f.vx = f.vx * 1.3 + (f.x / (Math.hypot(f.x, f.z) || 1)) * 1.4;
+          f.vz = f.vz * 1.3 + (f.z / (Math.hypot(f.x, f.z) || 1)) * 1.4;
+          f.state = 'tumble';
+          this.state = 'falling';
+          this.t = 0;
+          this.audio.play('ko');
+          this.hooks.onShake && this.hooks.onShake(0.32);
+          this.ink.splat(new THREE.Vector3(f.x, PLATFORM_Y + 0.5, f.z), new THREE.Vector3(f.x, 0, f.z).normalize(), 18, 1.4);
+          this.effects.burst(new THREE.Vector3(f.x, PLATFORM_Y + 0.4, f.z), { count: 14, colors: ['#ffffff', '#ffd9a0', '#a01d14'], speed: 1.9, up: 1.7, size: 0.5, life: 0.85 });
+          break;
+        }
       }
     }
 
-    // hard timeout safety
-    if (this.state === 'fight' && this.time > 70) {
-      // decide by distance from centre (smaller wins) — practically unreachable
-      const [p, o] = this.fighters;
-      const pf = Math.hypot(p.x, p.z) > Math.hypot(o.x, o.z) ? p : o;
-      pf.falling = true;
+    // hard timeout
+    if (this.state === 'fight' && this.time > CFG.hardTimeout) {
+      const weak = a.damage >= b.damage ? a : b;
+      weak.falling = true; weak.fainted = true; weak.vy = 1.6;
       this.state = 'falling'; this.t = 0;
+      this.audio.play('ko');
     }
+  }
+
+  _knock(f, nx, nz, power) {
+    f.vx += nx * power;
+    f.vz += nz * power;
+  }
+
+  _addStain(f, chance = 1) {
+    if (Math.random() > chance) return;
+    if (f.stains >= f.stainMeshes.length) return;
+    f.stainMeshes[f.stains].visible = true;
+    f.stains++;
+  }
+
+  _registerHit(attacker, defender, pos, power, nx, nz, heavy) {
+    defender.damage += 1;
+    defender.hitFlash = 0.22;
+    defender.dent = Math.min(0.32, defender.dent + 0.05 + 0.02 * power);
+    defender.dentSeed = Math.random() * TAU;
+    defender.counterT = 0.2 + Math.random() * 0.12;
+    defender.fatigue = Math.max(0.6, 1 - defender.damage * 0.055);
+    this._addStain(defender, 1);
+    if (attacker) this._addStain(attacker, 0.45);
+    this.hitStop = Math.max(this.hitStop, heavy ? 0.06 + Math.random() * 0.015 : 0.03);
+    this.hooks.onShake && this.hooks.onShake((heavy ? 0.14 : 0.06) * power);
+    this.audio.play('thud', { strength: 0.8 + power * 0.35 });
+    this.audio.play('splat', { strength: 0.7 + power * 0.3 });
+    this.ink.splat(pos, new THREE.Vector3(nx * 0.7, 0, nz * 0.7), heavy ? 16 : 6, 1.0 + power * 0.5);
+    const gx = pos.x + nx * 0.3, gz = pos.z + nz * 0.3;
+    if (heavy) this.ink.addDecal(gx, gz, 0.42 + Math.random() * 0.34, false);
+    this.ink.addDecal(pos.x + (Math.random() - 0.5) * 0.55, pos.z + (Math.random() - 0.5) * 0.55, 0.2 + Math.random() * 0.2, false);
+    this.effects.burst(pos, { count: heavy ? 9 : 3, colors: ['#fff1c8', '#ffd28a', '#a01d14'], speed: 1.4, up: 1.2, size: 0.38, life: 0.4, spread: 0.12 });
+  }
+
+  _collide(dt) {
+    const [a, b] = this.fighters;
+    const dx = b.x - a.x, dz = b.z - a.z;
+    const d = Math.hypot(dx, dz) || 0.0001;
+    const nx = dx / d, nz = dz / d;
+    const minD = a.contactR + b.contactR;
+    if (d >= minD) { a.stuckT = 0; b.stuckT = 0; return; }
+
+    const overlap = minD - d;
+    const totalInv = a.invMass + b.invMass;
+    a.x -= nx * overlap * (a.invMass / totalInv) * 0.72;
+    a.z -= nz * overlap * (a.invMass / totalInv) * 0.72;
+    b.x += nx * overlap * (b.invMass / totalInv) * 0.72;
+    b.z += nz * overlap * (b.invMass / totalInv) * 0.72;
+
+    const rvx = b.vx - a.vx, rvz = b.vz - a.vz;
+    const vn = rvx * nx + rvz * nz;
+    if (vn >= 0) return;
+    const approach = Math.max(0, -vn);
+    const aDash = a.state === 'dash', bDash = b.state === 'dash';
+    const impactPos = new THREE.Vector3((a.x + b.x) / 2, PLATFORM_Y + 0.42, (a.z + b.z) / 2);
+
+    if (aDash || bDash) {
+      const e = clamp((a.bounce + b.bounce) * 0.35, 0.08, 0.5);
+      const j = (-(1 + e) * vn) / totalInv;
+      a.vx -= nx * j * a.invMass; a.vz -= nz * j * a.invMass;
+      b.vx += nx * j * b.invMass; b.vz += nz * j * b.invMass;
+
+      if (aDash && bDash) {
+        this._knock(a, -nx, -nz, 2.3); this._knock(b, nx, nz, 2.3);
+        this._registerHit(a, b, impactPos, 0.9, nx, nz, true);
+        this._addStain(a, 1);
+        a.state = 'tumble'; a.stateT = 0; a.tumbleT = 0.4;
+        b.state = 'tumble'; b.stateT = 0; b.tumbleT = 0.4;
+      } else if (aDash) {
+        const power = clamp(a.dashSpeed / 5.0, 0.7, 1.4) * (0.72 + a.fatigue * 0.32);
+        this._knock(b, nx, nz, 3.3 * power);
+        this._knock(a, -nx, -nz, 1.3 * power);
+        this._registerHit(a, b, impactPos, power, nx, nz, true);
+        b.state = 'tumble'; b.stateT = 0; b.tumbleT = 0.44;
+        a.state = 'recover'; a.stateT = 0; a.thinkT = 0.15;
+      } else {
+        const power = clamp(b.dashSpeed / 5.0, 0.7, 1.4) * (0.72 + b.fatigue * 0.32);
+        this._knock(a, -nx, -nz, 3.3 * power);
+        this._knock(b, nx, nz, 1.3 * power);
+        this._registerHit(b, a, impactPos, power, -nx, -nz, true);
+        a.state = 'tumble'; a.stateT = 0; a.tumbleT = 0.44;
+        b.state = 'recover'; b.stateT = 0; b.thinkT = 0.15;
+      }
+      return;
+    }
+
+    // ordinary sumo bump & push
+    const e = clamp((a.bounce + b.bounce) * 0.32, 0.05, 0.45);
+    const j = (-(1 + e) * vn) / totalInv;
+    a.vx -= nx * j * a.invMass; a.vz -= nz * j * a.invMass;
+    b.vx += nx * j * b.invMass; b.vz += nz * j * b.invMass;
+
+    const pushA = 2.6 * (b.mass / (a.mass + b.mass)) * 2.0 * (a.state === 'push' ? 1.7 : 1) * a.fatigue;
+    const pushB = 2.6 * (a.mass / (a.mass + b.mass)) * 2.0 * (b.state === 'push' ? 1.7 : 1) * b.fatigue;
+    a.vx -= nx * pushA * dt; a.vz -= nz * pushA * dt;
+    b.vx += nx * pushB * dt; b.vz += nz * pushB * dt;
+
+    a.vx -= nx * a.wobble * 0.75; a.vz -= nz * a.wobble * 0.75;
+    b.vx += nx * b.wobble * 0.75; b.vz += nz * b.wobble * 0.75;
+    const perpA = (Math.random() - 0.5) * a.wobble * 2.2;
+    const perpB = (Math.random() - 0.5) * b.wobble * 2.2;
+    a.vx += -nz * perpA; a.vz += nx * perpA;
+    b.vx += -nz * perpB; b.vz += nx * perpB;
+
+    if (approach > 1.1 && a.bumpCd <= 0) {
+      a.bumpCd = 0.32; b.bumpCd = 0.32;
+      const strength = clamp(approach / 4, 0.25, 1.1);
+      a.squashVel -= 1.4 * strength; b.squashVel -= 1.4 * strength;
+      this.audio.play('hit', { strength: 0.55 + strength * 0.4, pitch: 0.65 + Math.random() * 0.4 });
+      this.effects.burst(impactPos, { count: 4, colors: ['#fff1c8', '#ffd28a'], speed: 1.0, up: 0.9, size: 0.32, life: 0.35, spread: 0.1 });
+      this.ink.splat(impactPos, new THREE.Vector3(nx, 0, nz), 3, 0.55);
+      if (strength > 0.75) {
+        this.hitStop = Math.max(this.hitStop, 0.03);
+        this.hooks.onShake && this.hooks.onShake(0.05);
+      }
+    }
+
+    // stuck escape
+    const speedSum = Math.hypot(a.vx, a.vz) + Math.hypot(b.vx, b.vz);
+    if (speedSum < 0.7) {
+      a.stuckT += dt; b.stuckT += dt;
+      if (a.stuckT > 0.9) {
+        const ang = Math.random() * TAU;
+        const ex = Math.cos(ang), ez = Math.sin(ang);
+        a.vx += ex * 2.2 - nx * 1.2; a.vz += ez * 2.2 - nz * 1.2;
+        b.vx -= ex * 2.2 + nx * 1.2; b.vz -= ez * 2.2 + nz * 1.2;
+        a.squashVel -= 1.5; b.squashVel -= 1.5;
+        a.stuckT = 0; b.stuckT = 0;
+        this.audio.play('boing', { pitch: 0.8 });
+      }
+    } else { a.stuckT = 0; b.stuckT = 0; }
   }
 
   _updateFalling(dt) {
     for (const f of this.fighters) {
       if (f.falling && !f.out) {
-        f.vy -= 12 * dt;
+        f.vy -= 13 * dt;
         f.y += f.vy * dt;
-        f.x += f.vx * dt * 0.6;
-        f.z += f.vz * dt * 0.6;
-        f.fallSpin += dt * 5;
-        if (f.y < PLATFORM_Y - 2.2) f.out = true;
+        f.x += f.vx * dt * 0.72;
+        f.z += f.vz * dt * 0.72;
+        f.vx *= Math.exp(-1.4 * dt); f.vz *= Math.exp(-1.4 * dt);
+        f.fallSpin += dt * 6.5;
+        if (f.y <= 0.02) {
+          f.y = 0.02;
+          f.vy = 0;
+          f.vx *= 0.45; f.vz *= 0.45;
+          if (!f.landed) {
+            f.landed = true;
+            this.audio.play('thud', { strength: 0.75 });
+            this.hooks.onShake && this.hooks.onShake(0.12);
+            this.ink.splat(new THREE.Vector3(f.x, 0.18, f.z), new THREE.Vector3(f.vx, 0, f.vz).normalize(), 10, 1.0);
+            this.ink.addDecal(f.x, f.z, 0.55, true);
+          }
+          f.outTimer += dt;
+          if (f.outTimer > 0.35) f.out = true;
+        }
       }
     }
-    if (this.t > 0.95) {
-      // who fell out first: the one flagged falling
-      const faller = this.fighters.find((f) => f.falling);
-      this.result = faller === this.player ? 'lose' : 'win';
-      this.state = 'result';
-      this.t = 0;
-      this.audio.play(this.result === 'win' ? 'win' : 'lose');
-      const winner = this.fighters.find((f) => f !== faller);
-      if (winner) {
-        winner.cheer = 1;
-        this.effects.ring(new THREE.Vector3(winner.x, PLATFORM_Y + 0.03, winner.z), { color: '#ffe3a6', from: 0.4, to: 1.9, dur: 0.9, opacity: 0.55 });
-        this.effects.burst(new THREE.Vector3(winner.x, PLATFORM_Y + 0.7, winner.z), { count: 18, colors: ['#fff1c4', '#ffd27a', '#ffffff'], speed: 1.6, up: 2.1, size: 0.5, life: 1.0 });
-      }
-      for (const f of this.fighters) if (!f.falling) { f.vx = 0; f.vz = 0; }
-      this.hooks.onResult && this.hooks.onResult(this.result);
+    if (this.t > 1.05) this._finishRound();
+  }
+
+  _finishRound() {
+    const faller = this.fighters.find((f) => f.falling);
+    if (!faller) return;
+    this.result = faller === this.player ? 'lose' : 'win';
+    this.state = 'result';
+    this.t = 0;
+    this.audio.play(this.result === 'win' ? 'win' : 'lose');
+    const winner = this.fighters.find((f) => f !== faller);
+    if (winner) {
+      winner.cheer = 1;
+      winner.vx = 0; winner.vz = 0;
+      this.effects.ring(new THREE.Vector3(winner.x, PLATFORM_Y + 0.03, winner.z), { color: '#ffe3a6', from: 0.4, to: 1.9, dur: 0.9, opacity: 0.55 });
+      this.effects.burst(new THREE.Vector3(winner.x, PLATFORM_Y + 0.7, winner.z), { count: 18, colors: ['#fff1c4', '#ffd27a', '#ffffff'], speed: 1.6, up: 2.1, size: 0.5, life: 1.0 });
     }
+    faller.vx = 0; faller.vz = 0;
+    this.hooks.onResult && this.hooks.onResult(this.result);
   }
 
   _updateResult(dt) {
     for (const f of this.fighters) {
       if (f.falling && !f.out) {
-        f.vy -= 12 * dt;
+        f.vy -= 13 * dt;
         f.y += f.vy * dt;
         f.fallSpin += dt * 4;
-        if (f.y < PLATFORM_Y - 2.6) f.out = true;
+        if (f.y <= 0.02) { f.y = 0.02; f.vy = 0; f.out = true; }
       }
     }
   }
 
   _updateVisuals(dt) {
-    const t = this.t;
     for (const f of this.fighters) {
       const v = f.visual;
-      // squash spring
+      const c = v.c;
+      const side = f.side;
+      f.cheerT += dt;
+      f.tumbleT = Math.max(0, f.tumbleT - dt);
+      f.hitFlash = Math.max(0, f.hitFlash - dt);
+      f.dent = damp(f.dent, 0, 0.45, dt);
       f.squashVel += (-K * f.squash - C * f.squashVel) * dt;
       f.squash = clamp(f.squash + f.squashVel * dt, -0.4, 0.4);
 
       const sp = Math.hypot(f.vx, f.vz);
+      const fainted = f.fainted || (f.falling && this.state === 'result');
       if (!f.falling) {
         if (this.state === 'fight') {
           f.hopPhase += dt * (2.2 + sp * 0.55);
@@ -411,7 +874,7 @@ export class SumoBattle {
           f.hopPhase += dt * 2.4;
           const fr = f.hopPhase - Math.floor(f.hopPhase);
           f.hopY = Math.sin(fr * Math.PI) * 0.24 * f.cheer;
-          f.spinY = easeOutCubic(Math.min(1, t / 0.8)) * TAU;
+          f.spinY = easeOutCubic(Math.min(1, f.cheerT / 0.8)) * TAU;
         } else {
           f.hopY = damp(f.hopY, 0, 10, dt);
         }
@@ -422,56 +885,102 @@ export class SumoBattle {
       let faceYaw;
       if (f.falling) faceYaw = f.yaw;
       else if (this.state === 'result' && f.cheer > 0) faceYaw = Math.atan2(o.x - f.x, o.z - f.z);
-      else if (Math.hypot(f.vx, f.vz) > 0.6) faceYaw = Math.atan2(f.vx, f.vz);
+      else if (sp > 0.6) faceYaw = Math.atan2(f.vx, f.vz);
       else faceYaw = Math.atan2(o.x - f.x, o.z - f.z);
       f.yaw = angleLerp(f.yaw, faceYaw, 1 - Math.exp(-8 * dt));
 
-      // lean into acceleration
       const tiltX = clamp(sp * 0.06, 0, 0.22);
-      f.tiltZ = damp(f.tiltZ, clamp((f.lungeFlash > 0 ? 0.18 : 0), 0, 0.3) * Math.sin(f.side), 8, dt);
+      f.tiltZ = damp(f.tiltZ, clamp((f.lungeFlash > 0 ? 0.18 : 0), 0, 0.3) * Math.sin(side), 8, dt);
 
-      // pose
       const lying = (this.state === 'result' || f.out) && f.falling;
       f.lie = damp(f.lie, lying ? 1 : 0, 6, dt);
-      const sy = clamp(1 + f.squash + Math.sin(this.time * 5 + f.side) * 0.01, 0.5, 1.6);
-      v.squashG.scale.set(1 / Math.sqrt(sy), sy, 1 / Math.sqrt(sy));
-      v.squashG.position.y = -f.lie * (v.c.bodyCenterY - v.c.colliderR * 0.8);
+
+      // grotesque face ramp + trembling
+      const face = this._face;
+      let tremble = face * 0.5;
+      if (f.state === 'windup') tremble = 1.6;
+      else if (this.state === 'countdown' || this.state === 'intro') tremble = 0.9;
+      else if (this.state === 'result' && f.cheer <= 0) tremble = 0;
+      const jr = (Math.random() - 0.5) * 0.05 * tremble * (f.falling ? 0 : 1);
+      const jz = (Math.random() - 0.5) * 0.02 * tremble * (f.falling ? 0 : 1);
+
+      // squashed deformation from accumulated dents
+      const dn = f.dent;
+      const d1 = 1 + dn * 0.5 * Math.cos(f.dentSeed);
+      const d2 = 1 - dn * 0.38 * Math.sin(f.dentSeed);
+
+      const baseSy = clamp(1 + f.squash + Math.sin(this.time * 5 + side) * 0.01, 0.5, 1.6);
+      const baseSxz = 1 / Math.sqrt(baseSy);
+      v.squashG.scale.set(baseSxz * d1, baseSy * d2, baseSxz * d1);
+      v.squashG.position.y = -f.lie * (c.bodyCenterY - c.colliderR * 0.8);
       v.root.position.set(f.x, f.y + f.hopY, f.z);
       v.root.rotation.y = f.yaw;
-      v.pivotG.rotation.set(tiltX + f.lie * -1.25, f.spinY, f.tiltZ + (f.falling ? f.fallSpin : 0));
 
-      // eyes toward opponent (or closed when out)
-      const c = v.c;
+      let tumbleAngle = 0;
+      if (f.state === 'tumble' && !f.falling) {
+        const k = clamp(1 - f.tumbleT / 0.44, 0, 1);
+        tumbleAngle = easeOutCubic(k) * TAU * (side < 0 ? 1 : -1);
+      }
+      v.pivotG.rotation.set(tiltX + f.lie * -1.25 + jr + tumbleAngle, f.spinY, f.tiltZ + jz + (f.falling ? f.fallSpin : 0));
+
+      // eyes
       let eyeOpen = 1;
       if (this.state === 'result') {
         if (f.cheer > 0) eyeOpen = 0.35;
-        else if (f.falling) eyeOpen = 0;
+        else if (f.falling || fainted) eyeOpen = 0;
       }
-      if (f.falling && this.state !== 'result') eyeOpen = 1.2;
+      if (f.falling && this.state !== 'result') eyeOpen = 1.25;
+      if (this.state === 'fight' || this.state === 'countdown' || this.state === 'intro') {
+        eyeOpen = Math.min(eyeOpen, f.state === 'dash' ? 1.2 : 0.92);
+      }
       f.eyeOpen = damp(f.eyeOpen, eyeOpen, 12, dt);
       const dx = o.x - f.x, dz = o.z - f.z;
       const local = new THREE.Vector3(dx, 0.1, dz).applyAxisAngle(new THREE.Vector3(0, 1, 0), -f.yaw).normalize();
       const px = clamp(local.x * 1.6, -0.75, 0.75);
       const py = clamp(local.y * 1.2, -0.35, 0.35);
       const pz = Math.sqrt(Math.max(0.05, 1 - px * px - py * py));
-      for (const key of ['left', 'right']) {
+      // pupil contraction: turns small & jittery as the battle face takes over
+      const pupilScale = lerp(1, 0.46, face) * (1 + Math.sin(this.time * 34 + side * 1.7) * 0.06 * face)
+        * (f.state === 'dash' ? 0.82 : 1);
+      for (let i = 0; i < 2; i++) {
+        const key = i === 0 ? 'left' : 'right';
         const eye = c.eyes[key];
+        if (fainted) {
+          eye.holder.scale.set(1, 1, 1);
+          eye.pupilPivot.visible = false;
+          f.xEyes[i].visible = true;
+          continue;
+        }
+        eye.pupilPivot.visible = true;
+        f.xEyes[i].visible = false;
+        eye.pupilPivot.scale.setScalar(pupilScale);
         eye.pupilPivot.position.set(px * eye.r * 0.6, py * eye.r * 0.6, pz * eye.r * 0.6);
         const es = Math.max(0.06, f.eyeOpen);
-        eye.holder.scale.set(eyeOpen > 1 ? 1.12 : 1, es, 1);
+        const wide = 1 + 0.22 * face;
+        eye.holder.scale.set(eyeOpen > 1 ? wide * 1.08 : wide, es * wide, 1);
       }
-      const m = this.state === 'result' && f.cheer > 0 ? 1.3 : (f.falling ? -0.2 : 1);
+
+      // mouth
+      const m = fainted ? -0.6 : (this.state === 'result' && f.cheer > 0 ? 1.3 : (f.state === 'windup' || f.state === 'dash' ? -0.9 : -0.2 * face));
       c.mouth.rotation.z = lerp(0, Math.PI, clamp((m + 1) / 2, 0, 1));
-      if (c.tail) c.tail.rotation.y = Math.sin(this.time * 8 + f.side) * 0.3 * (0.5 + sp * 0.2);
-      if (c.arms) c.arms.forEach((arm) => {
-        const side = arm.userData.side;
-        const up = this.state === 'result' && f.cheer > 0 ? 1 : 0.25;
-        arm.rotation.z = side * (0.15 + up * 1.7 + Math.sin(this.time * 10 + side) * 0.1);
-      });
-      if (c.wings) c.wings.forEach((w) => { w.rotation.z = -Math.sin(this.time * 22) * 0.5 * w.userData.side; });
-      if (this.state === 'fight' && !f.falling) {
-        c.bodyMat.emissiveIntensity = 0.04 + (f.lungeFlash > 0 ? 0.18 : 0);
+      c.mouth.scale.set(1, fainted ? 1.5 : 1, 1);
+
+      if (c.tail) c.tail.rotation.y = Math.sin(this.time * 8 + side) * 0.3 * (0.5 + sp * 0.2);
+      if (c.arms && c.arms.length) {
+        c.arms.forEach((arm) => {
+          const s2 = arm.userData.side;
+          const up = this.state === 'result' && f.cheer > 0 ? 1 : f.state === 'windup' ? 0.7 : 0.25;
+          arm.rotation.z = s2 * (0.15 + up * 1.7 + Math.sin(this.time * 10 + s2) * 0.1);
+        });
+      }
+
+      // body emissive: hit flash (crimson) else faint mood glow
+      if (f.hitFlash > 0) {
+        c.bodyMat.emissive.set('#c81e12');
+        c.bodyMat.emissiveIntensity = f.hitFlash * 1.8;
+      } else if (this.state === 'fight' && !f.falling) {
         c.bodyMat.emissive.set(f.genome.palette.accent);
+        c.bodyMat.emissiveIntensity = 0.03 + (f.lungeFlash > 0 ? 0.16 : 0);
       } else {
         c.bodyMat.emissiveIntensity = damp(c.bodyMat.emissiveIntensity, 0, 6, dt);
       }
@@ -486,7 +995,12 @@ export class SumoBattle {
       result: this.result,
       time: +this.time.toFixed(2),
       ringR: +this.ringR.toFixed(2),
+      hitStop: +this.hitStop.toFixed(3),
+      damage: this.fighters.map((f) => f.damage),
+      stains: this.fighters.map((f) => f.stains),
+      decalsVisible: this.ink.decals.filter((m) => m.visible).length,
       opponentSummary: this.opponent ? this.opponent.genome.summary : null,
+      opponentAttachments: this.opponent ? (this.opponent.genome.attachments || []).length : 0,
       opponentStats: this.opponent ? Object.fromEntries(Object.entries(this.opponent.stats).map(([k, v]) => [k, +v.toFixed(2)])) : null,
       playerStats: this.player ? Object.fromEntries(Object.entries(this.player.stats).map(([k, v]) => [k, +v.toFixed(2)])) : null,
     };

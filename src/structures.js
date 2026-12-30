@@ -1,315 +1,276 @@
 import * as THREE from 'three';
-import { clamp, easeOutCubic, lerp, softenHex, darkenHex, lightenHex } from './utils.js';
+import { clamp, easeOutCubic } from './utils.js';
 
-const SLOTS = {
-  rail: { x: 2.15, z: 0.25 },
-  bumper: { x: -2.15, z: 0.4 },
-  tower: { x: 0.1, z: -2.5 },
+/* ==================================================================
+   Object-built structures — NO preset props.
+   Every piece is a clone of a 3D object the user actually brought via camera lasso.
+   With 3+ objects the pet assembles them into one of:
+     · lean  : objects laid flat stacked as a base + one object stood on its edge leaning on them (경사/기대기)
+     · stack : objects laid flat, stacked unevenly into a small tower (쌓기)
+     · line  : objects stood in a touching row like a fence / bridge (나란히 잇기)
+   With 1–2 objects nothing is assembled.
+================================================================== */
+
+const SLOT_BASE = {
+  lean: { x: 1.95, z: 0.35 },
+  stack: { x: -1.85, z: 0.45 },
+  line: { x: 0.15, z: -2.3 },
 };
 
-function matte(color, roughness = 0.92) {
-  return new THREE.MeshStandardMaterial({ color, roughness, metalness: 0, flatShading: true });
-}
-
-function enableShadows(group) {
-  group.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-  return group;
-}
-
-/* ---------------------------------------------------------------
-   Decide which 1–2 structures the collected objects call for
---------------------------------------------------------------- */
-export function computeStructureTypes(objects) {
-  let round = 0, elastic = 0, soft = 0, long = 0, angular = 0, heavy = 0, round2 = 0, long2 = 0;
-  for (const o of objects) {
-    if (o.shape === 'round' || (o.roundness ?? 0) > 0.6) round++;
-    if (o.shape === 'round') round2++;
-    if (o.shape === 'long') long2++;
-    if ((o.elasticity ?? 0) > 0.5) elastic++;
-    if ((o.softness ?? 0) > 0.6) soft++;
-    if (o.shape === 'long' || (o.length ?? 0) > 0.5) long++;
-    if (o.shape === 'angular' || (o.spikiness ?? 0) > 0.3) angular++;
-    if ((o.mass ?? 0) >= 1.0) heavy++;
-  }
-  const scores = {
-    rail: round2 * 2.2 + round * 0.8 + long2 * 0.4 - 0.35,
-    bumper: elastic * 2.0 + soft * 1.3 - 0.3,
-    tower: long * 1.5 + angular * 0.9 + heavy * 0.9 + 0.25,
-  };
-  const ranked = Object.entries(scores).sort((a, b) => b[1] - a[1]);
-  const picked = [ranked[0][0]];
-  if (objects.length >= 3 && ranked[1][1] >= 1.2) picked.push(ranked[1][0]);
-  // heavy-only piles still get something to climb
-  if (!picked.length) picked.push('tower');
-  return { types: picked, scores, traits: { round, elastic, soft, long, angular, heavy } };
-}
-
-/* ---------------------------------------------------------------
-   Build one structure at its slot
---------------------------------------------------------------- */
-function chooseSlot(base, out, bodies) {
+function chooseSlot(base, bodies) {
   const cands = [[0, 0], [0.8, 0], [-0.8, 0], [0, 0.8], [0, -0.8], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]];
   let best = null, bestScore = -1e9;
   for (const [ox, oz] of cands) {
     const x = base.x + ox, z = base.z + oz;
-    if (Math.hypot(x, z) > 2.75) continue;
-    let score = Math.min(2.2, Math.hypot(x, z)) * 0.35; // prefer breathing room from the pet's home
+    if (Math.hypot(x, z) > 2.7) continue;
+    let score = Math.min(2.2, Math.hypot(x, z)) * 0.35;
     for (const b of bodies) {
       const d = Math.hypot(x - b.x, z - b.z) - b.r;
-      score += Math.min(d, 1.3) * 1.4; // stay clear of dropped objects
-    }
-    for (const s of out) {
-      const d = Math.hypot(x - s.group.position.x, z - s.group.position.z);
-      score += Math.min(d, 2.4) * 1.6;
+      score += Math.min(d, 1.3) * 1.4;
     }
     if (score > bestScore) { bestScore = score; best = { x, z }; }
   }
   return best || { x: base.x, z: base.z };
 }
 
-export function buildStructures(objects, palette, scene, bodies = []) {
-  const { types, scores } = computeStructureTypes(objects);
-  const out = [];
-  for (const type of types) {
-    const slot = chooseSlot(SLOTS[type], out, bodies);
-    let s;
-    if (type === 'rail') s = buildRail(slot, palette);
-    else if (type === 'bumper') s = buildBumper(slot, palette);
-    else s = buildTower(slot, palette);
-    s.type = type;
-    s.score = scores[type];
-    s.t = 0;
-    s.done = false;
-    s.group.position.set(slot.x, 0, slot.z);
-    s.group.rotation.y = s.rotY ?? 0;
-    scene.add(s.group);
-    out.push(s);
+export function computeStructureType(specs) {
+  const n = specs.length;
+  if (n < 3) return { type: null, scores: {} };
+  let tall = 0, wide = 0, round = 0, soft = 0, longC = 0;
+  for (const o of specs) {
+    const aspect = o.aspect ?? o.analysis?.aspect ?? 1;
+    const elong = o.elongation ?? Math.max(aspect, 1 / aspect);
+    if (aspect < 0.86) tall++;
+    if (aspect > 1.24) wide++;
+    if (o.shape === 'round') round++;
+    if (o.shape === 'soft' || (o.softness ?? 0) > 0.66) soft++;
+    if (elong > 1.45) longC++;
   }
-  return out;
-}
-
-function makeParts(group, parts, delayStep = 0.16) {
-  const list = [];
-  parts.forEach((mesh, i) => {
-    list.push({ mesh, baseY: mesh.position.y, delay: i * delayStep, landed: false });
-    mesh.visible = false;
-  });
-  return list;
-}
-
-function buildRail(slot, pal) {
-  const L = 2.3, W = 0.62, H = 0.95;
-  const group = new THREE.Group();
-  const dirX = slot.x, dirZ = slot.z;
-  const len = Math.hypot(dirX, dirZ);
-  const dx = dirX / len, dz = dirZ / len;
-  const rotY = Math.atan2(-dz, dx); // local +x points outward (uphill)
-
-  const deckCol = softenHex(pal.main, 0.45, '#efe0c8');
-  const supCol = softenHex(pal.secondary, 0.25, '#d8b78f');
-  const railCol = softenHex(pal.accent, 0.1, '#e8a37d');
-  const deckMat = matte(deckCol, 0.88);
-  const supMat = matte(supCol, 0.9);
-  const railMat = matte(railCol, 0.8);
-
-  const slope = Math.atan2(H, L);
-  const deckLen = Math.hypot(L, H);
-  const deck = new THREE.Mesh(new THREE.BoxGeometry(deckLen, 0.075, W), deckMat);
-  deck.position.set(0, H / 2 + 0.05, 0);
-  deck.rotation.z = slope;
-  group.add(deck);
-  // side rails (groove)
-  for (const side of [-1, 1]) {
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(deckLen * 1.02, 0.11, 0.075), railMat);
-    rail.position.set(0, H / 2 + 0.145, side * (W / 2 - 0.02));
-    rail.rotation.z = slope;
-    group.add(rail);
-  }
-  // stripes on the deck (visual rhythm)
-  const stripeMat = matte(lightenHex(railCol, 0.2), 0.9);
-  for (let i = 0; i < 4; i++) {
-    const u = (i + 0.5) / 4;
-    const s = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.02, W * 0.72), stripeMat);
-    s.position.set(-L / 2 + u * L, H * u + 0.095, 0);
-    s.rotation.z = slope;
-    group.add(s);
-  }
-  const supHigh = new THREE.Mesh(new THREE.BoxGeometry(0.34, H, W * 0.86), supMat);
-  supHigh.position.set(L / 2 - 0.3, H / 2, 0);
-  const supMid = new THREE.Mesh(new THREE.BoxGeometry(0.2, H * 0.52, W * 0.86), supMat);
-  supMid.position.set(0.12, H * 0.26, 0);
-  const supLow = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, W * 0.92), supMat);
-  supLow.position.set(-L / 2 + 0.1, 0.08, 0);
-  const cap = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), railMat);
-  cap.position.set(L / 2 - 0.05, H + 0.14, 0);
-  group.add(supHigh, supMid, supLow, cap);
-  enableShadows(group);
-
-  const parts = makeParts(group, [supLow, supMid, supHigh, deck, group.children[1], group.children[2], ...group.children.filter((c) => c.material === stripeMat), cap], 0.12);
-
-  const lowWorld = { x: slot.x - dx * (L / 2), z: slot.z - dz * (L / 2) };
-  const ramp = {
-    low: lowWorld, dir: { x: dx, z: dz }, length: L, width: W * 0.66, height: H * 0.985,
+  const scores = {
+    lean: longC * 1.5 + tall * 1.7 + (n >= 3 ? 0.5 : 0),
+    stack: wide * 1.3 + round * 0.9 + soft * 0.7 + 0.6,
+    line: round * 1.1 + soft * 1.0 + (n >= 3 ? 0.35 : 0) - longC * 0.5,
   };
-  // play path in local coords (u along slope from low to high)
-  const localPoint = (u, heightOffset = 0) => new THREE.Vector3(-L / 2 + u * L, (H * clamp(u, 0, 1)) + heightOffset, 0);
-  return {
-    group, parts, rotY, ramp,
-    play: {
-      kind: 'rail', L, H, W,
-      approach: localPoint(-0.28, 0),
-      climbStart: localPoint(0.04),
-      top: localPoint(0.94),
-      slideEnd: localPoint(-0.32),
-    },
-    update(dt) {
-      this.t += dt;
-      for (const p of this.parts) {
-        const k = clamp((this.t - p.delay) / 0.36, 0, 1);
-        if (k <= 0) continue;
-        p.mesh.visible = true;
-        p.mesh.position.y = p.baseY + (1 - easeOutCubic(k)) * 1.15;
-        if (k >= 1 && !p.landed) { p.landed = true; this.onSnap && this.onSnap(p); }
-      }
-      if (this.t > 3 && !this.done) this.done = true;
-    },
-  };
+  const ranked = Object.entries(scores).sort((a, b) => b[1] - a[1]);
+  return { type: ranked[0][0], scores };
 }
 
-function buildBumper(slot, pal) {
-  const group = new THREE.Group();
-  const baseCol = softenHex(pal.secondary, 0.2, '#d8b78f');
-  const padCol = softenHex(pal.accent, 0.08, '#e8a37d');
-  const springCol = softenHex(pal.main, 0.3, '#efe0c8');
-  const baseMat = matte(baseCol, 0.9);
-  const padMat = matte(padCol, 0.75);
-  const springMat = matte(springCol, 0.7);
+function makePiece(spec) {
+  const holder = new THREE.Group();
+  const orient = new THREE.Group();
+  const clone = spec.build();
+  clone.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(clone);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  clone.position.sub(center);
+  orient.add(clone);
+  holder.add(orient);
+  holder.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  return { holder, orient, w: Math.max(0.15, size.x), h: Math.max(0.15, size.y), t: Math.max(0.06, size.z) };
+}
 
-  const base = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.16, 1.2), baseMat);
-  base.position.y = 0.08;
-  group.add(base);
-  // corner springs
-  const springs = [];
-  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-    const coil = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.026, 6, 12), springMat);
-    coil.rotation.x = Math.PI / 2;
-    coil.position.set(sx * 0.43, 0.3, sz * 0.43);
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.24, 6), springMat);
-    post.position.set(sx * 0.43, 0.26, sz * 0.43);
-    const coil2 = coil.clone(); coil2.position.y = 0.4;
-    group.add(post, coil, coil2);
-    springs.push(coil, coil2);
+function makePart(holder, delay, baseY) {
+  return { holder, baseY, delay, landed: false };
+}
+
+function finalizeParts(group, parts, instant) {
+  for (const p of parts) {
+    if (instant) {
+      p.holder.visible = true;
+      p.holder.position.y = p.baseY;
+      p.landed = true;
+    } else {
+      p.holder.visible = false;
+    }
   }
-  const padGroup = new THREE.Group();
-  const pad = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.12, 0.98), padMat);
-  pad.position.y = 0.0;
-  const dome = new THREE.Mesh(new THREE.SphereGeometry(0.3, 12, 8), matte(lightenHex(padCol, 0.18), 0.7));
-  dome.scale.set(1, 0.35, 1);
-  dome.position.y = 0.1;
-  const button = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.06, 10), matte(springCol, 0.7));
-  button.position.y = 0.17;
-  padGroup.add(pad, dome, button);
-  padGroup.position.y = 0.56;
-  group.add(padGroup);
-  enableShadows(group);
-
-  const parts = makeParts(group, [base, ...springs, padGroup], 0.09);
   const self = {
-    group, parts, rotY: 0.2, padGroup,
-    play: {
-      kind: 'bumper',
-      approach: new THREE.Vector3(-0.95, 0, 0.5),
-      pad: new THREE.Vector3(0, 0.62, 0),
-    },
-    springT: 0,
-    hit() { this.springT = 0.0001; },
+    group, parts, t: instant ? 10 : 0, done: !!instant, instant: !!instant,
     update(dt) {
+      if (this.instant) return;
       this.t += dt;
       for (const p of this.parts) {
         const k = clamp((this.t - p.delay) / 0.36, 0, 1);
         if (k <= 0) continue;
-        p.mesh.visible = true;
-        p.mesh.position.y = p.baseY + (1 - easeOutCubic(k)) * 1.15;
-        if (k >= 1 && !p.landed) { p.landed = true; this.onSnap && this.onSnap(p); }
-      }
-      if (this.springT > 0) {
-        this.springT += dt;
-        const k = this.springT / 0.55;
-        if (k >= 1) { this.springT = 0; this.padGroup.position.y = 0.56; this.padGroup.scale.set(1, 1, 1); }
-        else {
-          const wob = Math.sin(k * Math.PI * 3) * (1 - k);
-          this.padGroup.position.y = 0.56 - wob * 0.22;
-          this.padGroup.scale.set(1 + wob * 0.08, 1 - wob * 0.14, 1 + wob * 0.08);
+        p.holder.visible = true;
+        p.holder.position.y = p.baseY + (1 - easeOutCubic(k)) * 1.15;
+        if (k >= 1 && !p.landed) {
+          p.landed = true;
+          p.holder.position.y = p.baseY;
+          this.onSnap && this.onSnap(p);
         }
       }
-      if (this.t > 3 && !this.done) this.done = true;
+      if (this.t > 3.2 && !this.done) this.done = true;
     },
   };
   return self;
 }
 
-function buildTower(slot, pal) {
+/* ---------------------------------------------------------------- stack: flat objects piled up */
+function buildStack(specs) {
   const group = new THREE.Group();
-  const woodCol = softenHex(pal.main, 0.4, '#efe0c8');
-  const blockCols = [
-    softenHex(pal.secondary, 0.15, '#d8b78f'),
-    softenHex(pal.accent, 0.1, '#e8a37d'),
-    softenHex(pal.main, 0.3, '#efe0c8'),
-  ];
-  const stepH = 0.36, stepD = 0.56, stepZ = 1.0;
-  const partsMeshes = [];
-  for (let i = 0; i < 3; i++) {
-    const h = stepH * (i + 1);
-    const step = new THREE.Mesh(new THREE.BoxGeometry(stepD, h, stepZ), matte(blockCols[i], 0.9));
-    step.position.set(-0.62 + i * stepD, h / 2, 0);
-    group.add(step);
-    partsMeshes.push(step);
-  }
-  // leaning plank from the ground up to the top step
-  const plankLen = Math.hypot(1.9, 1.08);
-  const plank = new THREE.Mesh(new THREE.BoxGeometry(plankLen, 0.07, 0.48), matte(woodCol, 0.88));
-  plank.position.set(-0.62 - 0.55, 0.54, 0.34);
-  plank.rotation.z = Math.atan2(1.08, 1.6);
-  plank.rotation.y = 0.0;
-  group.add(plank);
-  partsMeshes.push(plank);
-  // little flag on top
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.025, 0.5, 5), matte('#8d7a64', 0.9));
-  pole.position.set(0.5, stepH * 3 + 0.25, -0.3);
-  const flag = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.26, 4), matte(pal.accent, 0.8));
-  flag.position.set(0.5, stepH * 3 + 0.42, -0.22);
-  flag.rotation.z = -Math.PI / 2;
-  flag.rotation.y = 0.3;
-  group.add(pole, flag);
-  partsMeshes.push(pole, flag);
-  enableShadows(group);
-
-  const parts = makeParts(group, partsMeshes, 0.12);
-  const topY = stepH * 3;
-  return {
-    group, parts, rotY: 0.12,
-    play: {
-      kind: 'tower',
-      approach: new THREE.Vector3(-1.25, 0, 0.35),
-      steps: [
-        new THREE.Vector3(-0.62, stepH, 0.34),
-        new THREE.Vector3(-0.06, stepH * 2, 0.34),
-        new THREE.Vector3(0.5, topY, 0.34),
-      ],
-      jumpOff: new THREE.Vector3(1.55, 0, 1.25),
-    },
-    update(dt) {
-      this.t += dt;
-      for (const p of this.parts) {
-        const k = clamp((this.t - p.delay) / 0.36, 0, 1);
-        if (k <= 0) continue;
-        p.mesh.visible = true;
-        p.mesh.position.y = p.baseY + (1 - easeOutCubic(k)) * 1.15;
-        if (k >= 1 && !p.landed) { p.landed = true; this.onSnap && this.onSnap(p); }
-      }
-      if (this.t > 3 && !this.done) this.done = true;
-    },
+  const parts = [];
+  const steps = [];
+  let y = 0;
+  const n = specs.length;
+  specs.forEach((spec, i) => {
+    const pc = makePiece(spec);
+    const yaw = ((i * 37) % 11 - 5) * 0.035;
+    const ox = (i === 0 ? 0 : (i % 2 ? 0.13 : -0.11)) * Math.min(1, pc.w * 1.4);
+    const oz = (i === 0 ? 0 : ((i * 7) % 5 - 2) * 0.045);
+    pc.orient.rotation.x = -Math.PI / 2;
+    pc.holder.rotation.y = yaw;
+    const top = y + pc.t;
+    pc.holder.position.set(ox, y + pc.t / 2, oz);
+    group.add(pc.holder);
+    parts.push(makePart(pc.holder, i * 0.14, pc.holder.position.y));
+    steps.push(new THREE.Vector3(ox, top, oz));
+    y = top;
+  });
+  const s = finalizeParts(group, parts, false);
+  s.play = {
+    kind: 'tower',
+    approach: new THREE.Vector3(-0.9, 0, 0.45),
+    steps,
+    jumpOff: new THREE.Vector3((steps[n - 1]?.x || 0) + 0.95, 0, 0.85),
   };
+  return s;
+}
+
+/* ---------------------------------------------------------------- lean: flat base stack + one object leaning on its edge */
+function buildLean(specs) {
+  const group = new THREE.Group();
+  const parts = [];
+  // ramp piece: the object with the largest long side
+  const sorted = specs.slice().sort((a, b) => {
+    const la = Math.max(a.analysis?.worldW ?? 0.6, a.analysis?.worldH ?? 0.6);
+    const lb = Math.max(b.analysis?.worldW ?? 0.6, b.analysis?.worldH ?? 0.6);
+    return lb - la;
+  });
+  const rampSpec = sorted[0];
+  const supportSpecs = sorted.slice(1);
+
+  // support stack (laid flat) at the high end
+  let ySup = 0;
+  const supX = 0.18; // temporary, shifted after ramp geometry is known
+  const supPositions = [];
+  for (let i = 0; i < supportSpecs.length; i++) {
+    const pc = makePiece(supportSpecs[i]);
+    pc.orient.rotation.x = -Math.PI / 2;
+    pc.holder.rotation.y = ((i * 29) % 9 - 4) * 0.04;
+    const top = ySup + pc.t;
+    supPositions.push({ pc, y: ySup + pc.t / 2, top, w: pc.w });
+    ySup = top;
+  }
+  const Hsup = ySup;
+
+  // ramp piece: stand on its long edge
+  const rampPc = makePiece(rampSpec);
+  const isWide = rampPc.w >= rampPc.h;
+  const L = isWide ? rampPc.w : rampPc.h;
+  const S = isWide ? rampPc.h : rampPc.w;
+  if (isWide) rampPc.orient.rotation.z = Math.PI / 2; // long axis vertical
+  const phi = Math.max(0.34, Math.acos(clamp(Hsup / Math.max(L, 0.2), 0.22, 0.94)));
+  const run = L * Math.sin(phi);
+  const Htop = L * Math.cos(phi);
+  const Xlow = -(run * 0.55 + S * 0.25);
+  rampPc.holder.rotation.z = -phi;
+  rampPc.holder.position.set(Xlow + (L / 2) * Math.sin(phi), (L / 2) * Math.cos(phi), 0);
+  group.add(rampPc.holder);
+  parts.push(makePart(rampPc.holder, 0, rampPc.holder.position.y));
+
+  // place support stack near the high end
+  const supW = supPositions[0]?.w || 0.4;
+  const Xsup = Xlow + run + supW * 0.28;
+  supPositions.forEach((sp, i) => {
+    sp.pc.holder.position.set(Xsup, sp.y, 0);
+    group.add(sp.pc.holder);
+    parts.push(makePart(sp.pc.holder, 0.14 + i * 0.14, sp.y));
+  });
+
+  const s = finalizeParts(group, parts, false);
+  s.play = {
+    kind: 'rail',
+    L: run,
+    H: Htop,
+    W: Math.max(0.24, S * 0.45),
+    approach: new THREE.Vector3(Xlow - 0.5, 0, 0.35),
+    climbStart: new THREE.Vector3(Xlow, 0, 0),
+    top: new THREE.Vector3(Xlow + run * 0.94, Htop * 0.94, 0),
+    slideEnd: new THREE.Vector3(Xlow - run * 0.25, 0, 0),
+  };
+  s._rampLocal = { Xlow, run, Htop, S };
+  return s;
+}
+
+/* ---------------------------------------------------------------- line: objects stood side by side like a fence / bridge */
+function buildLine(specs) {
+  const group = new THREE.Group();
+  const parts = [];
+  const pieces = specs.map((spec) => makePiece(spec));
+  const stepW = pieces.map((pc) => pc.w);
+  const gaps = pieces.map((pc, i) => (i === 0 ? 0 : (stepW[i - 1] + stepW[i]) * 0.5 * 0.86));
+  const total = gaps.reduce((a, b) => a + b, 0);
+  let x = -total / 2;
+  const steps = [];
+  pieces.forEach((pc, i) => {
+    x += gaps[i];
+    const yaw = (i % 2 ? 1 : -1) * 0.1 + ((i * 17) % 5 - 2) * 0.015;
+    const lean = (i % 2 ? 1 : -1) * 0.06;
+    pc.holder.rotation.set(0, yaw, lean);
+    pc.holder.position.set(x, pc.h / 2, 0);
+    group.add(pc.holder);
+    parts.push(makePart(pc.holder, i * 0.14, pc.h / 2));
+    steps.push(new THREE.Vector3(x, pc.h, 0));
+  });
+  const s = finalizeParts(group, parts, false);
+  s.play = {
+    kind: 'tower',
+    approach: new THREE.Vector3(-total / 2 - 0.65, 0, 0.35),
+    steps,
+    jumpOff: new THREE.Vector3(total / 2 + 0.85, 0, 0.85),
+  };
+  return s;
+}
+
+/* ---------------------------------------------------------------- public API */
+export function buildStructures(specs, palette, scene, bodies = [], opts = {}) {
+  if (!specs || specs.length < 3) return [];
+  const { type, scores } = opts.type ? { type: opts.type, scores: { [opts.type]: 1 } } : computeStructureType(specs);
+  if (!type) return [];
+  const slot = opts.slot || chooseSlot(SLOT_BASE[type], bodies);
+  const len = Math.hypot(slot.x, slot.z) || 1;
+  const dx = slot.x / len, dz = slot.z / len;
+  const rotY = opts.rotY ?? Math.atan2(-dz, dx);
+  const instant = !!opts.instant;
+
+  let s;
+  if (type === 'lean') s = buildLean(specs);
+  else if (type === 'line') s = buildLine(specs);
+  else s = buildStack(specs);
+  s.type = type;
+  s.score = scores[type] ?? 1;
+  s.parts.forEach((p) => { p.delay = p.delay + 0; });
+  if (instant) {
+    s.instant = true; s.done = true; s.t = 10;
+    s.parts.forEach((p) => { p.holder.visible = true; p.holder.position.y = p.baseY; p.landed = true; });
+  }
+  s.group.position.set(slot.x, 0, slot.z);
+  s.group.rotation.y = rotY;
+  if (type === 'lean' && s._rampLocal) {
+    const { Xlow, run, Htop, S } = s._rampLocal;
+    const up = new THREE.Vector3(0, 1, 0);
+    const lowW = new THREE.Vector3(Xlow, 0, 0).applyAxisAngle(up, rotY).add(s.group.position);
+    s.ramp = {
+      low: { x: lowW.x, z: lowW.z },
+      dir: { x: dx, z: dz },
+      length: run,
+      width: Math.max(0.24, S * 0.45),
+      height: Htop,
+    };
+  }
+  scene.add(s.group);
+  return [s];
 }
 
 export function disposeStructures(list, scene) {
@@ -317,9 +278,13 @@ export function disposeStructures(list, scene) {
     scene.remove(s.group);
     s.group.traverse((o) => {
       if (o.isMesh) {
-        o.geometry.dispose();
-        if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
-        else o.material.dispose();
+        if (o.geometry) o.geometry.dispose();
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        mats.forEach((m) => {
+          if (!m) return;
+          if (m.map && m.map.isCanvasTexture) m.map.dispose();
+          m.dispose();
+        });
       }
     });
   }

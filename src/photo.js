@@ -1,120 +1,209 @@
-import { clamp, rgbToHex, hexToHsv, lightenHex, darkenHex } from './utils.js';
+import { clamp, rgbToHex, lightenHex, hashString } from './utils.js';
 
-// 100% local photo analysis: background estimate -> foreground mask -> silhouette grid + dominant colors + simple traits.
-export async function analyzePhoto(file) {
-  const url = URL.createObjectURL(file);
-  try {
-    const img = await loadImage(url);
-    const MAX = 200;
-    const scale = Math.min(1, MAX / Math.max(img.width, img.height));
-    const w = Math.max(8, Math.round(img.width * scale));
-    const h = Math.max(8, Math.round(img.height * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = w; canvas.height = h;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    ctx.drawImage(img, 0, 0, w, h);
-    const data = ctx.getImageData(0, 0, w, h).data;
-    return analyzePixels(data, w, h);
-  } finally {
-    URL.revokeObjectURL(url);
+/* ------------------------------------------------------------------
+   Lasso photo analysis — 100% local Canvas.
+   Input : source canvas (pixels) + closed polygon drawn by the user (same pixel space)
+   Steps : rasterize the loop → estimate background colour from the loop border band →
+           flood-fill background from the border → keep the real object silhouette →
+           dominant colours / metrics / voxel grid / textured crop canvas.
+------------------------------------------------------------------- */
+
+export function analyzeLasso(srcCanvas, polygon) {
+  const SW = srcCanvas.width, SH = srcCanvas.height;
+  if (!polygon || polygon.length < 4) return null;
+
+  // 1) bounding box of the loop
+  let minX = SW, minY = SH, maxX = 0, maxY = 0;
+  for (const [px, py] of polygon) {
+    if (px < minX) minX = px; if (px > maxX) maxX = px;
+    if (py < minY) minY = py; if (py > maxY) maxY = py;
   }
-}
+  minX = clamp(Math.floor(minX), 0, SW - 1);
+  minY = clamp(Math.floor(minY), 0, SH - 1);
+  maxX = clamp(Math.ceil(maxX), 1, SW);
+  maxY = clamp(Math.ceil(maxY), 1, SH);
+  const bw0 = maxX - minX, bh0 = maxY - minY;
+  if (bw0 < 12 || bh0 < 12) return null;
 
-function loadImage(url) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('image decode failed'));
-    img.src = url;
+  // lasso screen-area ratio → world size of the object (small loop = petite, big loop = chunky)
+  let polyArea2 = 0;
+  for (let i = 0; i < polygon.length; i++) {
+    const [x0, y0] = polygon[i], [x1, y1] = polygon[(i + 1) % polygon.length];
+    polyArea2 += x0 * y1 - x1 * y0;
+  }
+  const loopArea = Math.abs(polyArea2) / 2;
+  const loopFrac = clamp(loopArea / Math.max(1, SW * SH), 0.002, 0.6);
+  const lassoSize = clamp(0.40 + 1.55 * Math.sqrt(loopFrac), 0.40, 0.96);
+
+  // analysis resolution (max 300 on the long side — high-res silhouette + texture)
+  const MAX = 300;
+  const scale = Math.min(1, MAX / Math.max(bw0, bh0));
+  const w = Math.max(12, Math.round(bw0 * scale));
+  const h = Math.max(12, Math.round(bh0 * scale));
+
+  // 2) colour pixels of the loop bbox
+  const cCan = document.createElement('canvas');
+  cCan.width = w; cCan.height = h;
+  const cctx = cCan.getContext('2d', { willReadFrequently: true });
+  cctx.imageSmoothingEnabled = true;
+  cctx.imageSmoothingQuality = 'high';
+  cctx.drawImage(srcCanvas, minX, minY, bw0, bh0, 0, 0, w, h);
+  const imgData = cctx.getImageData(0, 0, w, h);
+  const data = imgData.data;
+
+  // 3) loop mask
+  const mCan = document.createElement('canvas');
+  mCan.width = w; mCan.height = h;
+  const mctx = mCan.getContext('2d', { willReadFrequently: true });
+  mctx.fillStyle = '#000'; mctx.fillRect(0, 0, w, h);
+  mctx.fillStyle = '#fff';
+  mctx.beginPath();
+  polygon.forEach(([px, py], i) => {
+    const x = (px - minX) * scale, y = (py - minY) * scale;
+    if (i === 0) mctx.moveTo(x, y); else mctx.lineTo(x, y);
   });
-}
-
-function y_of(i, w) { return Math.floor(i / w); }
-
-function analyzePixels(data, w, h) {
+  mctx.closePath();
+  mctx.fill();
+  const mdata = mctx.getImageData(0, 0, w, h).data;
   const n = w * h;
-  const lum = new Float32Array(n);
-  let lumSum = 0;
-  // border pixels for background estimate
-  const border = [];
+  const mask = new Uint8Array(n);
+  let maskCount = 0;
+  for (let i = 0; i < n; i++) {
+    if (mdata[i * 4] > 127) { mask[i] = 1; maskCount++; }
+  }
+  if (maskCount < 48) return null;
+
+  // 4) border band of the loop (outer edge inside the loop) → background colour estimate
+  const band = Math.max(3, Math.round(Math.min(w, h) * 0.075));
+  const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [0.707, 0.707], [-0.707, 0.707], [0.707, -0.707], [-0.707, -0.707]];
+  const borderPix = [];
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
-      const i = (y * w + x) * 4;
-      const l = (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) / 255;
-      lum[y * w + x] = l;
-      lumSum += l;
-      if (x < 2 || y < 2 || x >= w - 2 || y >= h - 2) {
-        border.push([data[i], data[i + 1], data[i + 2]]);
+      const idx = y * w + x;
+      if (!mask[idx]) continue;
+      let isBorder = false;
+      if (x === 0 || y === 0 || x === w - 1 || y === h - 1) isBorder = true;
+      else {
+        for (const [ox, oy] of DIRS) {
+          const sx = Math.round(x + ox * band), sy = Math.round(y + oy * band);
+          if (sx < 0 || sy < 0 || sx >= w || sy >= h || !mask[sy * w + sx]) { isBorder = true; break; }
+        }
       }
+      if (isBorder) borderPix.push(idx);
     }
   }
-  const avgLum = lumSum / n;
-
-  // background = median-ish border colour
-  const bg = [0, 0, 0];
-  for (const p of border) { bg[0] += p[0]; bg[1] += p[1]; bg[2] += p[2]; }
-  bg[0] /= border.length; bg[1] /= border.length; bg[2] /= border.length;
+  let br = 0, bgG = 0, bb = 0;
+  for (const idx of borderPix) { const k = idx * 4; br += data[k]; bgG += data[k + 1]; bb += data[k + 2]; }
+  const bl = borderPix.length || 1;
+  const bg = [br / bl, bgG / bl, bb / bl];
   let bgVar = 0;
-  for (const p of border) bgVar += Math.abs(p[0] - bg[0]) + Math.abs(p[1] - bg[1]) + Math.abs(p[2] - bg[2]);
-  bgVar /= border.length;
+  for (const idx of borderPix) {
+    const k = idx * 4;
+    bgVar += Math.abs(data[k] - bg[0]) + Math.abs(data[k + 1] - bg[1]) + Math.abs(data[k + 2] - bg[2]);
+  }
+  bgVar /= bl;
 
-  // foreground mask: colour distance from the background, but ignore soft cast shadows
-  // (shadows keep the background's hue and are only moderately darker)
-  let mask = new Uint8Array(n);
-  const thresh = clamp(38 + bgVar * 1.1, 38, 90);
+  const thresh = clamp(34 + bgVar * 1.35, 34, 92);
   const bgSum = Math.max(1, bg[0] + bg[1] + bg[2]);
   const bgLum = (0.299 * bg[0] + 0.587 * bg[1] + 0.114 * bg[2]) / 255;
   const bgCr = bg[0] / bgSum, bgCg = bg[1] / bgSum, bgCb = bg[2] / bgSum;
-  let fgCount = 0;
+
+  // 5) background-like classification + flood fill from the loop border
+  const bgLike = new Uint8Array(n);
+  const lum = new Float32Array(n);
   for (let i = 0; i < n; i++) {
+    if (!mask[i]) continue;
     const k = i * 4;
     const r = data[k], g = data[k + 1], b = data[k + 2];
+    lum[i] = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
     const dist = Math.abs(r - bg[0]) + Math.abs(g - bg[1]) + Math.abs(b - bg[2]);
-    if (dist <= thresh) continue;
+    if (dist <= thresh) { bgLike[i] = 1; continue; }
+    // soft cast shadow: keeps the background's hue, only moderately darker/lighter
     const sum = Math.max(1, r + g + b);
     const chroma = Math.abs(r / sum - bgCr) + Math.abs(g / sum - bgCg) + Math.abs(b / sum - bgCb);
-    const l = lum[i];
-    const ratio = bgLum > 0.05 ? l / bgLum : 1;
-    const shadowLike = chroma < 0.035 && ratio > 0.5 && ratio < 1.5;
-    if (shadowLike) continue;
-    mask[i] = 1; fgCount++;
+    const ratio = bgLum > 0.04 ? lum[i] / bgLum : 1;
+    if (chroma < 0.04 && ratio > 0.45 && ratio < 1.4) bgLike[i] = 1;
   }
-  const fgRatio = fgCount / n;
+  const bgMask = new Uint8Array(n);
+  const stack = [];
+  for (const idx of borderPix) {
+    if (bgLike[idx] && !bgMask[idx]) { bgMask[idx] = 1; stack.push(idx); }
+  }
+  while (stack.length) {
+    const idx = stack.pop();
+    const x = idx % w, y = (idx - x) / w;
+    if (x > 0) { const j = idx - 1; if (mask[j] && bgLike[j] && !bgMask[j]) { bgMask[j] = 1; stack.push(j); } }
+    if (x < w - 1) { const j = idx + 1; if (mask[j] && bgLike[j] && !bgMask[j]) { bgMask[j] = 1; stack.push(j); } }
+    if (y > 0) { const j = idx - w; if (mask[j] && bgLike[j] && !bgMask[j]) { bgMask[j] = 1; stack.push(j); } }
+    if (y < h - 1) { const j = idx + w; if (mask[j] && bgLike[j] && !bgMask[j]) { bgMask[j] = 1; stack.push(j); } }
+  }
+
+  let fg = new Uint8Array(n);
+  let fgCount = 0;
+  for (let i = 0; i < n; i++) if (mask[i] && !bgMask[i]) { fg[i] = 1; fgCount++; }
+
   let usedFallback = false;
-  if (fgRatio < 0.045 || fgRatio > 0.95) {
-    // No clear background separation: treat the framed photo as a rounded relief tile.
+  if (fgCount / maskCount < 0.045) {
+    // the loop sits entirely on the object (or the bg estimate swallowed it): keep the loop interior
     usedFallback = true;
-    mask = new Uint8Array(n);
-    const cx = w / 2, cy = h / 2;
-    const rx = w * 0.46, ry = h * 0.46;
-    fgCount = 0;
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const dx = (x - cx) / rx, dy = (y - cy) / ry;
-      if (dx * dx + dy * dy <= 1) { mask[y * w + x] = 1; fgCount++; }
+    fg = mask.slice();
+    fgCount = maskCount;
+  } else {
+    // connected components — keep the main object (+ large attached parts)
+    const label = new Int32Array(n);
+    const comps = [];
+    let cur = 0;
+    for (let i = 0; i < n; i++) {
+      if (!fg[i] || label[i]) continue;
+      cur++;
+      let area = 0;
+      const q = [i];
+      label[i] = cur;
+      while (q.length) {
+        const idx = q.pop(); area++;
+        const x = idx % w, y = (idx - x) / w;
+        if (x > 0) { const j = idx - 1; if (fg[j] && !label[j]) { label[j] = cur; q.push(j); } }
+        if (x < w - 1) { const j = idx + 1; if (fg[j] && !label[j]) { label[j] = cur; q.push(j); } }
+        if (y > 0) { const j = idx - w; if (fg[j] && !label[j]) { label[j] = cur; q.push(j); } }
+        if (y < h - 1) { const j = idx + w; if (fg[j] && !label[j]) { label[j] = cur; q.push(j); } }
+      }
+      comps.push({ id: cur, area });
+    }
+    comps.sort((a, b) => b.area - a.area);
+    const largest = comps[0]?.area || 0;
+    const keep = new Set(comps.filter((c) => c.area >= Math.max(14, largest * 0.1)).map((c) => c.id));
+    const fg2 = new Uint8Array(n);
+    let cnt = 0;
+    for (let i = 0; i < n; i++) if (fg[i] && keep.has(label[i])) { fg2[i] = 1; cnt++; }
+    fg = fg2; fgCount = cnt;
+    if (fgCount / maskCount < 0.03) {
+      usedFallback = true;
+      fg = mask.slice();
+      fgCount = maskCount;
     }
   }
 
-  // bbox of mask
-  let minX = w, minY = h, maxX = 0, maxY = 0;
-  const fgPixels = [];
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    if (mask[y * w + x]) {
-      if (x < minX) minX = x; if (x > maxX) maxX = x;
-      if (y < minY) minY = y; if (y > maxY) maxY = y;
-      fgPixels.push([x, y]);
+  // 6) bbox & shape metrics
+  let bx0 = w, by0 = h, bx1 = 0, by1 = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (!fg[y * w + x]) continue;
+      if (x < bx0) bx0 = x; if (x > bx1) bx1 = x;
+      if (y < by0) by0 = y; if (y > by1) by1 = y;
     }
   }
-  const bw = maxX - minX + 1, bh = maxY - minY + 1;
+  const bw = bx1 - bx0 + 1, bh = by1 - by0 + 1;
   const area = fgCount;
 
-  // perimeter (pixel edge count) & circularity
   let perim = 0;
-  for (let y = minY; y <= maxY; y++) for (let x = minX; x <= maxX; x++) {
-    if (!mask[y * w + x]) continue;
-    if (x === 0 || !mask[y * w + x - 1]) perim++;
-    if (x === w - 1 || !mask[y * w + x + 1]) perim++;
-    if (y === 0 || !mask[(y - 1) * w + x]) perim++;
-    if (y === h - 1 || !mask[(y + 1) * w + x]) perim++;
+  for (let y = by0; y <= by1; y++) {
+    for (let x = bx0; x <= bx1; x++) {
+      if (!fg[y * w + x]) continue;
+      if (x === 0 || !fg[y * w + x - 1]) perim++;
+      if (x === w - 1 || !fg[y * w + x + 1]) perim++;
+      if (y === 0 || !fg[(y - 1) * w + x]) perim++;
+      if (y === h - 1 || !fg[(y + 1) * w + x]) perim++;
+    }
   }
   const circularity = clamp((4 * Math.PI * area) / (perim * perim + 1e-6), 0, 1);
   const elongation = Math.max(bw / bh, bh / bw);
@@ -122,27 +211,32 @@ function analyzePixels(data, w, h) {
   const edgeComplexity = clamp(perim / rectPerim, 1, 2.4);
   const spikiness = clamp((edgeComplexity - 1.05) * 0.85, 0, 1);
   const fillRatio = clamp(area / (bw * bh), 0, 1);
+  const aspect = bw / bh; // > 1 wide, < 1 tall
 
-  // colour stats (foreground)
-  let rSum = 0, gSum = 0, bSum = 0, satSum = 0, lSum = 0;
+  // 7) colour statistics over the real silhouette
+  let rSum = 0, gSum = 0, bSum = 0, satSum = 0, lSum = 0, warmCount = 0;
   const buckets = new Map();
-  for (const [x, y] of fgPixels) {
-    const k = (y * w + x) * 4;
-    const r = data[k], g = data[k + 1], b = data[k + 2];
-    rSum += r; gSum += g; bSum += b;
-    lSum += lum[y * w + x];
-    const hsv = { h: 0, s: 0, v: 0 };
-    rgbHsv(r, g, b, hsv);
-    satSum += hsv.s * hsv.v;
-    const key = ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5);
-    let bk = buckets.get(key);
-    if (!bk) { bk = { r: 0, g: 0, b: 0, c: 0 }; buckets.set(key, bk); }
-    bk.r += r; bk.g += g; bk.b += b; bk.c++;
+  const hsv = { h: 0, s: 0, v: 0 };
+  for (let y = by0; y <= by1; y++) {
+    for (let x = bx0; x <= bx1; x++) {
+      const idx = y * w + x;
+      if (!fg[idx]) continue;
+      const k = idx * 4;
+      const r = data[k], g = data[k + 1], b = data[k + 2];
+      rSum += r; gSum += g; bSum += b;
+      lSum += lum[idx];
+      rgbHsv(r, g, b, hsv);
+      satSum += hsv.s * hsv.v;
+      if (hsv.s > 0.22 && hsv.v > 0.16 && (hsv.h < 0.145 || hsv.h > 0.93)) warmCount++;
+      const key = ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5);
+      let bk = buckets.get(key);
+      if (!bk) { bk = { r: 0, g: 0, b: 0, c: 0 }; buckets.set(key, bk); }
+      bk.r += r; bk.g += g; bk.b += b; bk.c++;
+    }
   }
-  const avgSat = satSum / fgPixels.length;
-  const avgBright = lSum / fgPixels.length;
-
-  // dominant colours: sort buckets by count, pick perceptually distinct ones
+  const avgSat = satSum / Math.max(1, area);
+  const avgBright = lSum / Math.max(1, area);
+  const warmFrac = warmCount / Math.max(1, area);
   const sorted = [...buckets.values()].sort((a, b) => b.c - a.c).map((b) => ({
     r: b.r / b.c, g: b.g / b.c, b: b.b / b.c, c: b.c,
   }));
@@ -156,75 +250,109 @@ function analyzePixels(data, w, h) {
   while (picked.length < 3 && sorted.length) picked.push(sorted[0]);
   if (!picked.length) picked.push({ r: rSum / area, g: gSum / area, b: bSum / area });
   const colors = picked.map((c) => rgbToHex(c.r, c.g, c.b));
-  // brighten colours that are almost black so the toy reads on the warm floor
   for (let i = 0; i < colors.length; i++) {
-    const hsv = hexToHsv(colors[i]);
-    if (hsv.v < 0.22) colors[i] = lightenHex(colors[i], 0.25);
+    const v = parseInt(colors[i].slice(1), 16);
+    const mx = Math.max((v >> 16) & 255, (v >> 8) & 255, v & 255) / 255;
+    if (mx < 0.2) colors[i] = lightenHex(colors[i], 0.25);
   }
 
-  // silhouette grid (max 9 cells on the long side)
-  const G = 9;
+  // 8) voxel grid (max 14 cells on the long side) with the real average colour of each cell
+  const G = 14;
   const gridW = clamp(Math.round((G * bw) / Math.max(bw, bh)), 2, G);
   const gridH = clamp(Math.round((G * bh) / Math.max(bw, bh)), 2, G);
   const cells = [];
   for (let gy = 0; gy < gridH; gy++) {
     for (let gx = 0; gx < gridW; gx++) {
-      const x0 = minX + Math.floor((gx * bw) / gridW);
-      const x1 = minX + Math.max(x0 + 1, Math.floor(((gx + 1) * bw) / gridW));
-      const y0 = minY + Math.floor((gy * bh) / gridH);
-      const y1 = minY + Math.max(y0 + 1, Math.floor(((gy + 1) * bh) / gridH));
+      const x0 = bx0 + Math.floor((gx * bw) / gridW);
+      const x1 = bx0 + Math.max(x0 + 1, Math.floor(((gx + 1) * bw) / gridW));
+      const y0 = by0 + Math.floor((gy * bh) / gridH);
+      const y1 = by0 + Math.max(y0 + 1, Math.floor(((gy + 1) * bh) / gridH));
       let cnt = 0, tot = 0, cr = 0, cg = 0, cb = 0;
-      for (let y = y0; y < Math.min(y1, h); y++) for (let x = x0; x < Math.min(x1, w); x++) {
-        tot++;
-        if (mask[y * w + x]) {
-          cnt++;
-          const k = (y * w + x) * 4;
-          cr += data[k]; cg += data[k + 1]; cb += data[k + 2];
+      for (let y = y0; y < Math.min(y1, by1 + 1); y++) {
+        for (let x = x0; x < Math.min(x1, bx1 + 1); x++) {
+          tot++;
+          const idx = y * w + x;
+          if (fg[idx]) {
+            cnt++;
+            const k = idx * 4;
+            cr += data[k]; cg += data[k + 1]; cb += data[k + 2];
+          }
         }
       }
       if (tot > 0 && cnt / tot >= 0.4) {
-        let col;
-        if (cnt > 0) col = rgbToHex(cr / cnt, cg / cnt, cb / cnt);
-        else col = colors[0];
-        // quantize cell colour to the picked palette when close, so the model stays clean
-        let best = col, bestD = 1e9;
-        for (const pc of colors) {
-          const a = hexRgb(col), b = hexRgb(pc);
-          const d = Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
-          if (d < bestD) { bestD = d; best = pc; }
-        }
-        col = bestD < 110 ? best : lightenHex(col, 0.06);
-        cells.push({ gx, gy, color: col });
+        // slightly lifted very dark cells so the toy reads on the warm floor
+        let rr = cr / cnt, gg = cg / cnt, bl2 = cb / cnt;
+        const mx = Math.max(rr, gg, bl2) / 255;
+        let hex = rgbToHex(rr, gg, bl2);
+        if (mx < 0.16) hex = lightenHex(hex, 0.22);
+        cells.push({ gx, gy, color: hex, occupancy: +(cnt / tot).toFixed(2) });
       }
     }
   }
   if (cells.length < 2) {
-    // guarantee something visible
-    cells.push({ gx: 0, gy: 0, color: colors[0] });
-    if (gridW > 1) cells.push({ gx: 1, gy: 0, color: colors[1 % colors.length] });
+    cells.push({ gx: 0, gy: 0, color: colors[0], occupancy: 1 });
+    if (gridW > 1) cells.push({ gx: 1, gy: 0, color: colors[1 % colors.length], occupancy: 1 });
   }
 
   const longSide = Math.max(bw, bh);
-  const size = clamp(0.6 + 0.26 * (longSide / Math.max(w, h)), 0.56, 0.86); // world max extent
+  // world size follows the drawn loop's share of the screen (clamped so physics/screen stay safe)
+  const size = lassoSize;
   const cellSize = size / Math.max(gridW, gridH, 1);
-  const thickness = clamp(cellSize * 1.2, 0.14, 0.3);
-  const worldW = gridW * cellSize;
-  const worldH = gridH * cellSize;
-  const colliderR = clamp(Math.max(worldW, worldH) * 0.44 + thickness * 0.18, 0.26, 0.5);
+  const thickness = clamp(size * 0.2, 0.1, 0.2);
+  const worldW = size * (bw / longSide);
+  const worldH = size * (bh / longSide);
+  const colliderR = clamp(Math.max(worldW, worldH) * 0.42 + thickness * 0.12, 0.22, 0.5);
 
-  // trait guesses
+  // 9) texture crop canvas (real pixels, transparent outside the silhouette)
+  const cropCanvas = document.createElement('canvas');
+  cropCanvas.width = bw; cropCanvas.height = bh;
+  const c2 = cropCanvas.getContext('2d');
+  const outImg = c2.createImageData(bw, bh);
+  for (let y = 0; y < bh; y++) {
+    for (let x = 0; x < bw; x++) {
+      const idx = (by0 + y) * w + (bx0 + x);
+      const k = (y * bw + x) * 4;
+      if (fg[idx]) {
+        const s = idx * 4;
+        outImg.data[k] = data[s];
+        outImg.data[k + 1] = data[s + 1];
+        outImg.data[k + 2] = data[s + 2];
+        outImg.data[k + 3] = 255;
+      } else {
+        outImg.data[k + 3] = 0;
+      }
+    }
+  }
+  c2.putImageData(outImg, 0, 0);
+
+  // 10) traits
   let shape = 'flat';
-  if (elongation > 1.6) shape = 'long';
-  else if (circularity > 0.6 && fillRatio > 0.5) shape = 'round';
-  else if (spikiness > 0.32) shape = 'angular';
+  if (elongation > 1.55) shape = 'long';
+  else if (circularity > 0.6 && fillRatio > 0.55) shape = 'round';
+  else if (spikiness > 0.3) shape = 'angular';
   else if (avgBright > 0.62 && avgSat < 0.42) shape = 'soft';
   const elasticity = clamp(shape === 'round' ? 0.62 + (1 - spikiness) * 0.15 : 0.14 + (1 - spikiness) * 0.12, 0.1, 0.85);
   const softness = clamp(0.35 + (avgBright - 0.45) * 0.5 + (1 - spikiness) * 0.35 - avgSat * 0.35, 0, 1);
   const mass = clamp(0.4 + fillRatio * 0.8 + (1 - avgBright) * 0.55 + (area / n) * 0.5, 0.35, 2.2);
   const length = clamp((elongation - 1) * 0.9, 0, 1);
+  const foodLike = warmFrac > 0.42 && avgSat > 0.28 && avgBright > 0.18;
+  const salience = clamp(avgSat * 0.75 + Math.abs(avgBright - bgLum) * 0.35 + warmFrac * 0.1, 0, 1);
+
+  // reproducibility fingerprint (quantized so minor noise doesn't change the genome)
+  const q = (v) => Math.round(v / 24) * 24;
+  const fpCells = cells.map((c) => {
+    const v = parseInt(c.color.slice(1), 16);
+    return `${c.gx},${c.gy},${q((v >> 16) & 255)},${q((v >> 8) & 255)},${q(v & 255)}`;
+  }).join(';');
+  const fpSrc = [gridW, gridH, fpCells, Math.round(aspect * 12), Math.round(fillRatio * 12), Math.round(circularity * 12)].join('|');
+  const fingerprint = 'o' + hashString(fpSrc).toString(36);
 
   return {
     fallback: usedFallback,
+    loopFrac: +loopFrac.toFixed(4),
+    worldW: +worldW.toFixed(3),
+    worldH: +worldH.toFixed(3),
+    thickness: +thickness.toFixed(3),
     colors,
     shape,
     mass: +mass.toFixed(2),
@@ -238,14 +366,20 @@ function analyzePixels(data, w, h) {
     brightness: +avgBright.toFixed(2),
     saturation: +avgSat.toFixed(2),
     circularity: +circularity.toFixed(2),
+    aspect: +aspect.toFixed(3),
+    foodLike,
+    warmFrac: +warmFrac.toFixed(2),
+    salience: +salience.toFixed(2),
+    silhouettePx: { w: bw, h: bh, longSide },
     grid: { w: gridW, h: gridH, cells, cellSize, thickness, worldW, worldH },
     colliderR,
     size,
-    aspect: w / h,
+    cropCanvas,
+    fingerprint,
   };
 }
 
-function rgbHsv(r, g, b, out) {
+export function rgbHsv(r, g, b, out) {
   r /= 255; g /= 255; b /= 255;
   const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
   const d = mx - mn;
@@ -260,9 +394,4 @@ function rgbHsv(r, g, b, out) {
   out.h = h;
   out.s = mx === 0 ? 0 : d / mx;
   out.v = mx;
-}
-
-function hexRgb(hex) {
-  const v = parseInt(hex.slice(1), 16);
-  return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
 }

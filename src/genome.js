@@ -1,256 +1,268 @@
 import * as THREE from 'three';
 import {
-  clamp, lerp, mulberry32, hashString, lumpNoise,
-  hexToHsv, hexSaturation, lightenHex, darkenHex, TAU,
+  clamp, lerp, mulberry32, hashString, smoothstep, lightenHex, darkenHex, TAU, rgbToHex,
 } from './utils.js';
+import { buildObjectGroup } from './objects.js';
 
 export const R0 = 0.46;
 
-/* ---------------------------------------------------------------
-   Palette: pick distinct, readable colours out of the collected objects
---------------------------------------------------------------- */
-function paletteFromObjects(objects, rng) {
-  if (!objects.length) {
-    return {
-      main: '#d8bd98', secondary: '#9db692', accent: '#e08c62',
-      belly: '#f3e6d2', dark: '#7c6650',
-    };
+/* ------------------------------------------------------------------ raw colour helpers (sRGB HSV/HSL) */
+function hexRgb(hex) {
+  const v = parseInt(hex.replace('#', ''), 16);
+  return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+}
+function rgbToHsl(r, g, b) {
+  r /= 255; g /= 255; b /= 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+  const l = (mx + mn) / 2;
+  const d = mx - mn;
+  let h = 0, s = 0;
+  if (d > 1e-6) {
+    s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
+    if (mx === r) h = ((g - b) / d) % 6;
+    else if (mx === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h /= 6;
+    if (h < 0) h += 1;
   }
-  const candidates = [];
-  objects.forEach((o, idx) => {
-    o.colors.forEach((c, ci) => {
-      const sat = hexSaturation(c);
-      const hsv = hexToHsv(c);
-      const vibrance = sat + hsv.v * 0.25;
-      candidates.push({ c, score: vibrance + (ci === 0 ? 0.35 : 0) + (rng() * 0.05), idx, ci });
-    });
-  });
-  candidates.sort((a, b) => b.score - a.score);
-  const rgbDist = (a, b) => {
-    const A = new THREE.Color(a), B = new THREE.Color(b);
-    return Math.abs(A.r - B.r) + Math.abs(A.g - B.g) + Math.abs(A.b - B.b);
+  return { h, s, l };
+}
+function hslToRgb(h, s, l) {
+  h = ((h % 1) + 1) % 1;
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const hp = h * 6;
+  const x = c * (1 - Math.abs((hp % 2) - 1));
+  let r = 0, g = 0, b = 0;
+  if (hp < 1) { r = c; g = x; } else if (hp < 2) { r = x; g = c; } else if (hp < 3) { g = c; b = x; }
+  else if (hp < 4) { g = x; b = c; } else if (hp < 5) { r = x; b = c; } else { r = c; b = x; }
+  const m = l - c / 2;
+  return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+}
+function hslHex(h, s, l) { const [r, g, b] = hslToRgb(h, s, l); return rgbToHex(r, g, b); }
+function rgbDistHex(a, b) {
+  const A = hexRgb(a), B = hexRgb(b);
+  return (Math.abs(A[0] - B[0]) + Math.abs(A[1] - B[1]) + Math.abs(A[2] - B[2])) / 765;
+}
+
+/* ------------------------------------------------------------------ clean base pet (stage 0)
+   Pure soft ivory clay egg + two clean eyes + tiny feet. No noise, no horns/ears/antennae/patches. */
+export const CLEAN_PALETTE = {
+  main: '#f4efe4', secondary: '#eee6d6', accent: '#e3d6c0',
+  belly: '#fbf8f1', dark: '#c9bca7',
+};
+
+export function baseGenome(seed = 1) {
+  return {
+    seed: seed >>> 0,
+    stage: 0,
+    palette: { ...CLEAN_PALETTE },
+    body: {
+      sx: 0.94, sy: 1.04, sz: 0.94,
+      faceted: false, roughness: 0.98,
+      gradient: 0, patterns: 0,
+    },
+    patterns: 0,
+    arms: false,
+    patches: [],
+    attachments: [],
+    eye: { r: 0.092, gap: 0.168, asym: 0 },
+    stats: { mass: 0.85, bounce: 0.35, speed: 1.1, reach: 0.06, wobble: 0.12, power: 0.9 },
+    sources: [],
+    summary: 'clean',
+    fingerprint: 'clean',
   };
-  const pickDistinct = (from, existing, minD) => {
-    for (let i = from; i < candidates.length; i++) {
-      const c = candidates[i].c;
-      if (existing.every((e) => rgbDist(e, c) > minD)) return { c, i };
+}
+
+/* ------------------------------------------------------------------ palette purely from the brought objects */
+function paletteFromObjects(objs) {
+  const ivory = [244, 239, 228];
+  let r = 0, g = 0, b = 0;
+  for (const o of objs) { const c = hexRgb(o.colors[0]); r += c[0]; g += c[1]; b += c[2]; }
+  r /= objs.length; g /= objs.length; b /= objs.length;
+  // blend with ivory so the clay body keeps its toy-like matte look
+  let R = lerp(r, ivory[0], 0.32), G = lerp(g, ivory[1], 0.32), B = lerp(b, ivory[2], 0.32);
+  let hsl = rgbToHsl(R, G, B);
+  if (hsl.l < 0.42) hsl.l = 0.42 + (hsl.l - 0.2) * 0.2;
+  if (hsl.l > 0.82) hsl.l = 0.82;
+  if (hsl.s < 0.1) hsl.s = Math.min(0.22, hsl.s + 0.09);
+  const main = hslHex(hsl.h, hsl.s, hsl.l);
+
+  // secondary: most distinct second colour among the objects (else a shifted tone of main)
+  let secondary = null;
+  for (const o of objs) {
+    for (const c of o.colors) {
+      if (rgbDistHex(main, c) > 0.14) { secondary = c; break; }
     }
-    return null;
-  };
-  let main = pickDistinct(0, [], 0).c;
-  let firstIdx = 0;
-  for (let i = 0; i < candidates.length; i++) {
-    if (candidates[i].c === main) { firstIdx = i; break; }
+    if (secondary) break;
   }
-  const mainHsv = hexToHsv(main);
-  // keep the body colour readable & toy-like
-  if (mainHsv.v < 0.34) main = lightenHex(main, 0.16);
-  if (mainHsv.s < 0.12) main = lightenHex(main, 0.04);
-  // blend in a touch of the next object colour so multi-object mixes show
-  if (objects.length > 1) {
-    const other = pickDistinct(firstIdx + 1, [main], 0.25);
-    if (other) {
-      const mc = new THREE.Color(main).lerp(new THREE.Color(other.c), 0.18);
-      main = '#' + mc.getHexString();
+  if (!secondary) {
+    secondary = hslHex((hsl.h + 0.07) % 1, clamp(hsl.s * 1.05, 0.15, 0.8), clamp(hsl.l - 0.13, 0.2, 0.8));
+  } else {
+    const s2 = rgbToHsl(...hexRgb(secondary));
+    secondary = hslHex(s2.h, clamp(s2.s, 0.15, 0.85), clamp(s2.l, 0.28, 0.72));
+  }
+  if (rgbDistHex(main, secondary) < 0.12) {
+    const s2 = rgbToHsl(...hexRgb(secondary));
+    secondary = hslHex(s2.h, clamp(s2.s * 1.15, 0.25, 0.85), clamp(s2.l > 0.5 ? s2.l - 0.18 : s2.l + 0.18, 0.25, 0.8));
+  }
+  // accent: a third distinct colour or complement of the main hue
+  let accent = null;
+  for (const o of objs) {
+    for (const c of o.colors) {
+      if (rgbDistHex(main, c) > 0.16 && rgbDistHex(secondary, c) > 0.16) { accent = c; break; }
     }
+    if (accent) break;
   }
-  const sec = pickDistinct(firstIdx + 1, [main], 0.22);
-  const secondary = sec ? sec.c : lightenHex(main, 0.22);
-  const acc = pickDistinct(sec ? sec.i + 1 : 0, [main, secondary], 0.2);
-  let accent = acc ? acc.c : (rgbDist(main, secondary) > 0.05 ? lightenHex(secondary, 0.18) : darkenHex(main, 0.2));
-  if (rgbDist(main, secondary) < 0.16) {
-    // make secondary visibly different from main
-    const c = new THREE.Color(secondary);
-    const hsl = { h: 0, s: 0, l: 0 };
-    c.getHSL(hsl);
-    c.setHSL((hsl.h + 0.5) % 1, clamp(hsl.s * 1.1, 0.25, 0.9), clamp(hsl.l, 0.3, 0.75));
-    // fall back to a soft neutral if complementary is too wild
-    const comp = '#' + c.getHexString();
-    accent = comp;
-  }
+  if (!accent) accent = hslHex((hsl.h + 0.5) % 1, clamp(hsl.s * 1.1, 0.3, 0.8), clamp(hsl.l, 0.38, 0.62));
+  const accentH = rgbToHsl(...hexRgb(accent));
+  accent = hslHex(accentH.h, clamp(accentH.s, 0.25, 0.85), clamp(accentH.l, 0.32, 0.7));
+
   return {
     main,
     secondary,
     accent,
-    belly: lightenHex(main, 0.24),
-    dark: darkenHex(main, 0.26),
+    belly: hslHex(hsl.h, clamp(hsl.s * 0.7, 0, 0.6), clamp(hsl.l + 0.2, 0, 0.94)),
+    dark: hslHex(hsl.h, clamp(hsl.s * 1.05, 0, 0.7), clamp(hsl.l - 0.2, 0.18, 0.7)),
   };
 }
 
-/* ---------------------------------------------------------------
-   Genome derivation
---------------------------------------------------------------- */
-export function baseGenome(seed = 1, inherit = null) {
-  const rng = mulberry32(seed);
-  const pal = {
-    main: '#d8bd98', secondary: '#9db692', accent: '#e08c62',
-    belly: '#f3e6d2', dark: '#7c6650',
-  };
-  if (inherit) {
-    pal.main = '#' + new THREE.Color(inherit.palette.main).lerp(new THREE.Color('#d8bd98'), 0.55).getHexString();
-    pal.secondary = inherit.palette.secondary;
-    pal.accent = inherit.palette.accent;
-    pal.belly = lightenHex(pal.main, 0.24);
-    pal.dark = darkenHex(pal.main, 0.26);
+/* ------------------------------------------------------------------ patches: deterministic directions from the seed */
+function makePatches(objs, seed) {
+  const n = objs.length;
+  const patches = [];
+  for (let i = 0; i < n; i++) {
+    const y = 1 - (2 * (i + 0.5)) / Math.max(1, n + 0.6);
+    const r = Math.sqrt(Math.max(0, 1 - y * y));
+    const theta = i * 2.399963 + (seed % 997) * 0.01;
+    let dx = Math.cos(theta) * r, dy = y * 0.85 + 0.05, dz = Math.sin(theta) * r;
+    // keep the face clear
+    if (dz > 0.28 && Math.abs(dy) < 0.62) dz = -Math.abs(dz) - 0.25;
+    const len = Math.hypot(dx, dy, dz) || 1;
+    dx /= len; dy /= len; dz /= len;
+    patches.push({ dir: [dx, dy, dz], color: objs[i].colors[0], strength: 0.74 });
   }
-  return {
-    seed,
-    stage: 0,
-    palette: pal,
-    body: {
-      sx: 0.93 + rng() * 0.12, sy: 0.97 + rng() * 0.08, sz: 0.9 + rng() * 0.1,
-      lumpiness: 0.085 + rng() * 0.03, faceted: false, roughness: 0.96,
-    },
-    traits: {
-      ears: 'floppy', earCount: 1, horns: 0, spikes: 0, tail: 2, tailType: 'puff',
-      antennae: 1, shell: false, loops: 0, wings: false, legs: false, crest: true,
-      patterns: 0.4, cheeks: true, patches: 3,
-    },
-    eye: { r: 0.1, gap: 0.175, asym: 0.07 + rng() * 0.05 },
-    stats: { mass: 0.85, bounce: 0.35, speed: 1.1, reach: 0.06, wobble: 0.12, power: 0.9 },
-    sources: [],
-    summary: inherit ? 'base baby (1 inherited colour)' : 'base baby',
-  };
+  return patches;
 }
 
+/* ------------------------------------------------------------------ object-driven genome derivation
+   No random appendages. Everything comes from the real brought objects' analysis:
+   aspect ratio / roundness / angularity / size / brightness / saturation / dominant colours.
+   Deterministic: the same set of objects (sorted by fingerprint) → the same pet. */
 export function deriveGenome(objects, opts = {}) {
+  const list = (objects || [])
+    .filter((o) => o && o.colors && o.colors.length)
+    .slice()
+    .sort((a, b) => String(a.fingerprint || a.id).localeCompare(String(b.fingerprint || b.id)));
+  if (!list.length) return baseGenome(opts.seed ?? 7);
   const stage = opts.stage ?? 1;
-  if (!objects || !objects.length) return baseGenome(opts.seed ?? 7, opts.inherit ?? null);
-  const seed = opts.seed ?? (hashString(objects.map((o) => o.id + (o.uid ?? '')).join('|')) ^ (stage * 2654435761)) >>> 0;
-  const rng = mulberry32(seed);
-  const n = objects.length;
+  const key = list.map((o) => o.fingerprint || o.id).join('|');
+  const seed = hashString(key) >>> 0;
+  const n = list.length;
 
-  const counts = { round: 0, long: 0, angular: 0, soft: 0, loop: 0, flat: 0, photo: 0 };
-  let massSum = 0, elasticSum = 0, softSum = 0, spikeSum = 0, lengthSum = 0, roundSum = 0;
-  let maxSpike = 0, heavyCount = 0, longCount = 0, roundCount = 0, softCount = 0, loopCount = 0, angularCount = 0;
-  objects.forEach((o) => {
-    const shape = o.shape in counts ? o.shape : 'flat';
-    counts[shape]++;
-    if (o.source === 'photo') counts.photo++;
-    massSum += clamp(o.mass / 2.0, 0, 1.2);
-    elasticSum += clamp(o.elasticity, 0, 1);
-    softSum += clamp(o.softness, 0, 1);
-    spikeSum += clamp(o.spikiness, 0, 1);
-    lengthSum += clamp(o.length, 0, 1);
-    roundSum += clamp(o.roundness, 0, 1);
-    maxSpike = Math.max(maxSpike, o.spikiness || 0);
-    if (o.mass >= 1.0) heavyCount++;
-    if (shape === 'long') longCount++;
-    if (shape === 'round') roundCount++;
-    if (shape === 'soft') softCount++;
-    if (shape === 'loop') loopCount++;
-    if (shape === 'angular') angularCount++;
-  });
-  const avgMass = massSum / n;
-  const avgElastic = elasticSum / n;
-  const avgSoft = softSum / n;
+  let aspectSum = 0, elongSum = 0, circSum = 0, spikeSum = 0, fillSum = 0, brightSum = 0, satSum = 0;
+  let sizeSum = 0, massSum = 0, elSum = 0, softSum = 0, lenSum = 0, salSum = 0;
+  let angularCount = 0;
+  for (const o of list) {
+    const aspect = clamp(o.aspect ?? o.analysis?.aspect ?? 1, 0.4, 2.6);
+    aspectSum += aspect;
+    elongSum += clamp(o.elongation ?? Math.max(aspect, 1 / aspect), 1, 3);
+    circSum += clamp(o.roundness ?? o.circularity ?? 0.5, 0, 1);
+    spikeSum += clamp(o.spikiness ?? 0, 0, 1);
+    fillSum += clamp(o.fillRatio ?? o.analysis?.fillRatio ?? 0.6, 0, 1);
+    brightSum += clamp(o.brightness ?? o.analysis?.brightness ?? 0.5, 0, 1);
+    satSum += clamp(o.saturation ?? o.analysis?.saturation ?? 0.45, 0, 1);
+    sizeSum += clamp(o.size ?? 0.72, 0.3, 1.2);
+    massSum += clamp(o.mass ?? 0.8, 0.2, 2.2);
+    elSum += clamp(o.elasticity ?? 0.2, 0, 1);
+    softSum += clamp(o.softness ?? 0.4, 0, 1);
+    lenSum += clamp(o.length ?? 0, 0, 1);
+    salSum += clamp(o.salience ?? 0.5, 0, 1);
+    if (o.shape === 'angular') angularCount++;
+  }
+  const avgAspect = aspectSum / n;
+  const avgElong = elongSum / n;
+  const avgCirc = circSum / n;
   const avgSpike = spikeSum / n;
-  const avgLength = lengthSum / n;
-  const avgRound = roundSum / n;
-  // long thin things: ratio of length trait vs mass
-  const lengthScore = clamp(avgLength * 0.75 + longCount / n * 0.35, 0, 1);
-  const heavyScore = clamp(heavyCount / n * 0.6 + avgMass * 0.55, 0, 1);
+  const avgFill = fillSum / n;
+  const avgBright = brightSum / n;
+  const avgSat = satSum / n;
+  const avgSize = sizeSum / n;
+  const avgMass = massSum / n;
+  const avgEl = elSum / n;
+  const avgSoft = softSum / n;
+  const avgLen = lenSum / n;
+  const avgSal = salSum / n;
 
-  const palette = paletteFromObjects(objects, rng);
+  // --- body proportions from real silhouette aspect ratios (tall → slender tall, wide → flat chubby)
+  const widthFactor = clamp((avgAspect - 1) * 0.62, -0.30, 0.34);
+  const scaleUp = clamp(1 + Math.min(0.08, (n - 1) * 0.025) + (avgSize - 0.74) * 0.25, 0.92, 1.16);
+  const sx = clamp((0.94 + widthFactor) * scaleUp, 0.68, 1.32);
+  const sz = clamp((0.94 + widthFactor * 0.78) * scaleUp, 0.68, 1.26);
+  const sy = clamp((1.04 - widthFactor * 0.72 + (avgElong > 1.5 ? 0.06 : 0)) * scaleUp, 0.74, 1.42);
+  const faceted = avgSpike > 0.26 || angularCount / n >= 0.5;
+  const roughness = clamp(0.97 - avgEl * 0.18, 0.68, 0.99);
 
-  const sx = clamp(0.93 + 0.3 * heavyScore + 0.14 * avgSoft - 0.16 * lengthScore + (rng() - 0.5) * 0.1, 0.74, 1.36);
-  const sy = clamp(0.97 + 0.22 * lengthScore + 0.14 * avgElastic - 0.2 * heavyScore + (rng() - 0.5) * 0.1, 0.74, 1.34);
-  const sz = clamp(0.9 + 0.24 * heavyScore + 0.12 * avgSoft - 0.08 * lengthScore + (rng() - 0.5) * 0.08, 0.72, 1.3);
-  const faceted = maxSpike > 0.34 || angularCount > 0;
+  const palette = paletteFromObjects(list);
+  const patterns = clamp(0.42 + 0.14 * n, 0.42, 0.95);
+  const patches = makePatches(list, seed);
 
-  const traits = {
-    ears: null, earCount: 0,
-    horns: 0, spikes: 0, tail: 1, tailType: 'thin',
-    antennae: 0, shell: false, loops: 0, wings: false, legs: false, crest: false,
-    patterns: clamp(0.45 + (n - 3) * 0.08, 0.4, 0.95), cheeks: true,
-    patches: clamp(Math.round(2 + n * 0.7), 1, 7),
-  };
-
-  // soft objects → floppy ears, round → round bear ears, otherwise sometimes
-  if (softCount > 0) { traits.ears = 'floppy'; traits.earCount = 2; }
-  else if (roundCount > 0) { traits.ears = 'round'; traits.earCount = 2; }
-  else if (lengthCountGate(longCount, n) && rng() < 0.6) { traits.ears = 'long'; traits.earCount = 2; }
-  else if (rng() < 0.35) { traits.ears = 'floppy'; traits.earCount = 1; }
-
-  // spiky / angular → horns & back spikes
-  if (maxSpike > 0.28) {
-    traits.horns = clamp(Math.round(maxSpike * 4 + angularCount * 0.8), 1, 4);
-  } else if (rng() < 0.2) {
-    traits.horns = 1;
-  }
-  if (maxSpike > 0.22 || angularCount > 0) {
-    traits.spikes = clamp(Math.round(avgSpike * 7 + angularCount * 1.5 + roundCount * 0.5), 1, 9);
-  }
-
-  // tail from long / round / general count
-  traits.tail = clamp(Math.round(1 + lengthScore * 2.6 + (roundCount ? 0.8 : 0)), 1, 4);
-  traits.tailType = longCount > 0 ? 'long' : (roundCount > 0 ? 'puff' : 'thin');
-
-  // elastic → antennae; light + elastic → little wings
-  if (avgElastic > 0.4) traits.antennae = clamp(Math.round(avgElastic * 2.2), 1, 2);
-  if (avgElastic > 0.58 && avgMass < 0.42) traits.wings = true;
-
-  // heavy + round → domed shell; heavy → four stubby legs
-  if (heavyCount > 0 && (roundCount > 0 || rng() < 0.5) && rng() < 0.75) traits.shell = true;
-  if (heavyScore > 0.52) traits.legs = true;
-
-  // loop-shaped objects (mug handle etc.) → rings
-  traits.loops = clamp(loopCount, 0, 2);
-
-  // crest when there is no other head decoration
-  traits.crest = (!traits.ears && traits.horns === 0) ? true : rng() < 0.25;
-
-  const eyeR = clamp(0.095 + avgSoft * 0.022 + (n >= 4 ? 0.008 : 0), 0.088, 0.125);
-  const gap = clamp(0.168 + heavyScore * 0.035 - avgSoft * 0.025, 0.135, 0.215);
+  // --- attachments: the actual brought objects, in miniature, placed on deterministic slots
+  const SLOT_ORDER = ['top', 'right', 'back', 'hand', 'left', 'badge'];
+  const attachments = list.map((o, i) => {
+    const slot = SLOT_ORDER[i % SLOT_ORDER.length];
+    const target = slot === 'top' ? 0.36 : slot === 'badge' ? 0.24 : slot === 'hand' ? 0.30 : 0.31;
+    const size = Math.max(0.3, o.size || 0.72);
+    const scale = clamp(target / size, 0.24, 0.9) * (slot === 'badge' ? 0.82 : 1);
+    return {
+      slot,
+      scale: +scale.toFixed(3),
+      fingerprint: o.fingerprint || o.id,
+      colors: o.colors.slice(),
+      analysis: o.analysis || null,
+    };
+  });
 
   const stats = {
-    mass: clamp(0.55 + 0.7 * clamp(avgMass, 0, 1.3), 0.5, 2.0),
-    bounce: clamp(0.22 + 0.6 * avgElastic, 0.15, 0.95),
-    speed: clamp(1.35 - 0.5 * clamp(avgMass, 0, 1.3) + 0.4 * avgElastic, 0.6, 1.85),
-    reach: clamp(0.32 * lengthScore + 0.32 * maxSpike, 0, 0.6),
-    wobble: clamp(0.08 + 0.32 * lengthScore + 0.25 * maxSpike, 0.05, 0.7),
-    power: clamp(0.8 + 0.45 * clamp(avgMass, 0, 1.3), 0.6, 1.5),
+    mass: clamp(0.55 + avgMass * 0.55 + n * 0.08, 0.5, 2.1),
+    bounce: clamp(0.22 + avgEl * 0.55, 0.15, 0.95),
+    speed: clamp(1.35 - avgMass * 0.32 + avgEl * 0.35, 0.6, 1.85),
+    reach: clamp(0.06 + avgLen * 0.22 + avgSpike * 0.2, 0.04, 0.5),
+    wobble: clamp(0.1 + avgLen * 0.2 + avgSpike * 0.25, 0.05, 0.65),
+    power: clamp(0.8 + avgMass * 0.35 + n * 0.05, 0.6, 1.6),
   };
 
-  const label = [];
-  if (traits.ears) label.push(`${traits.ears} ears x${traits.earCount}`);
-  if (traits.horns) label.push(`horns x${traits.horns}`);
-  if (traits.spikes) label.push(`spikes x${traits.spikes}`);
-  if (traits.tail) label.push(`${traits.tailType} tail x${traits.tail}`);
-  if (traits.antennae) label.push(`antennae x${traits.antennae}`);
-  if (traits.shell) label.push('shell');
-  if (traits.loops) label.push(`loops x${traits.loops}`);
-  if (traits.wings) label.push('wings');
-  if (traits.legs) label.push('legs');
+  const eyeR = clamp(0.092 + (avgCirc - 0.5) * 0.02, 0.088, 0.112);
+  const gap = clamp(0.168 + widthFactor * 0.045, 0.135, 0.215);
+
+  const summary = `${n} object${n > 1 ? 's' : ''} · ${avgAspect < 0.85 ? 'tall' : avgAspect > 1.2 ? 'wide' : 'round'} body ${sx.toFixed(2)}×${sy.toFixed(2)} · ${palette.main} · ${attachments.length} attached`;
 
   return {
     seed,
     stage,
     palette,
     body: {
-      sx, sy, sz,
-      lumpiness: clamp(0.05 + 0.1 * avgSoft + 0.03 * (1 - maxSpike), 0.05, 0.16),
-      faceted,
-      roughness: clamp(0.97 - avgElastic * 0.22, 0.62, 0.98),
+      sx: +sx.toFixed(3), sy: +sy.toFixed(3), sz: +sz.toFixed(3),
+      faceted, roughness: +roughness.toFixed(3),
+      gradient: +(0.82 * patterns).toFixed(3), patterns: +patterns.toFixed(3),
     },
-    traits,
-    eye: { r: eyeR, gap, asym: 0.06 + rng() * 0.08 },
+    patterns: +patterns.toFixed(3),
+    arms: n >= 2,
+    patches,
+    attachments,
+    eye: { r: +eyeR.toFixed(3), gap: +gap.toFixed(3), asym: 0.015 },
     stats,
-    sources: objects.map((o) => ({ id: o.id, shape: o.shape, colors: o.colors })),
-    summary: label.join(', ') || 'plain blob',
+    sources: list.map((o) => ({
+      id: o.id, fingerprint: o.fingerprint || o.id, shape: o.shape,
+      colors: o.colors.slice(), aspect: o.aspect, size: o.size,
+    })),
+    summary,
+    fingerprint: key,
   };
 }
 
-function lengthCountGate(longCount, n) {
-  return longCount / n >= 0.34;
-}
-
-/* ---------------------------------------------------------------
-   Creature mesh builder
---------------------------------------------------------------- */
+/* ------------------------------------------------------------------ Creature mesh builder */
 export function buildCreature(genome) {
-  const { palette: pal, body: b, traits: tr, eye } = genome;
-  const rng = mulberry32((genome.seed ^ 0x9e3779b9) >>> 0);
+  const { palette: pal, body: b, eye } = genome;
   const group = new THREE.Group();
   const sx = b.sx, sy = b.sy, sz = b.sz;
   const a = R0 * sx, bb = R0 * sy, c = R0 * sz;
@@ -261,34 +273,40 @@ export function buildCreature(genome) {
     return d.multiplyScalar(t * inset);
   };
 
-  /* ---- body with lumpy displacement + vertex colour patches ---- */
-  const bodyGeo = new THREE.SphereGeometry(R0, 26, 18);
+  /* ---- smooth body (clean egg at stage 0; gradients & object-colour patches once evolved) ---- */
+  const segW = b.faceted ? 18 : 46;
+  const segH = b.faceted ? 14 : 32;
+  const bodyGeo = new THREE.SphereGeometry(R0, segW, segH);
   const pos = bodyGeo.attributes.position;
   const colors = new Float32Array(pos.count * 3);
   const cMain = new THREE.Color(pal.main);
   const cSec = new THREE.Color(pal.secondary);
-  const cAcc = new THREE.Color(pal.accent);
   const cBelly = new THREE.Color(pal.belly);
+  const patchCols = (genome.patches || []).map((p) => new THREE.Color(p.color));
   const tmp = new THREE.Color();
   for (let i = 0; i < pos.count; i++) {
     const nx = pos.getX(i) / R0, ny = pos.getY(i) / R0, nz = pos.getZ(i) / R0;
-    const lump = lumpNoise(nx * 1.9, ny * 1.9, nz * 1.9, genome.seed % 97) * b.lumpiness
-      + lumpNoise(nx * 4.2 + 3, ny * 4.2, nz * 4.2, (genome.seed % 53) + 5) * b.lumpiness * 0.35;
-    const r = R0 * (1 + lump);
-    let px = nx * r * sx, py = ny * r * sy, pz = nz * r * sz;
-    // gentle pear shape: slightly wider at the bottom
-    const pear = 1 + 0.08 * clamp(-ny, 0, 1);
-    px *= pear; pz *= pear;
-    pos.setXYZ(i, px, py, pz);
+    // soft pear shape (slightly wider bottom) — no noise, no lumps
+    const pear = 1 + 0.05 * clamp(-ny, 0, 1);
+    pos.setXYZ(i, nx * R0 * sx * pear, ny * R0 * sy, nz * R0 * sz * pear);
 
-    // colour: main + patches of secondary/accent + lighter tummy
     tmp.copy(cMain);
-    const n1 = lumpNoise(px * 3.4 + 11, py * 3.4, pz * 3.4, (genome.seed % 41) + 13) * 0.5 + 0.5;
-    const n2 = lumpNoise(px * 5.1, py * 5.1 + 7, pz * 5.1, (genome.seed % 29) + 31) * 0.5 + 0.5;
-    if (n1 > 0.66) tmp.lerp(cSec, clamp((n1 - 0.66) / 0.3, 0, 1) * tr.patterns * 0.85);
-    if (n2 > 0.8) tmp.lerp(cAcc, clamp((n2 - 0.8) / 0.15, 0, 1) * tr.patterns * 0.6);
-    const tummy = clamp((0.12 - py / (bb * 1.2)) * 1.4, 0, 1) * clamp(nz * 0.7 + 0.4, 0, 1);
-    if (tummy > 0.05) tmp.lerp(cBelly, tummy * 0.55);
+    if (b.gradient > 0) {
+      const low = clamp((0.15 - ny) / 1.15, 0, 1);
+      tmp.lerp(cBelly, Math.pow(low, 1.5) * b.gradient * 0.72);
+      const back = clamp(-nz, 0, 1);
+      tmp.lerp(cSec, Math.pow(back, 1.6) * b.gradient * 0.4);
+    }
+    if (genome.patches && genome.patches.length) {
+      for (let p = 0; p < genome.patches.length; p++) {
+        const pt = genome.patches[p];
+        const d = nx * pt.dir[0] + ny * pt.dir[1] + nz * pt.dir[2];
+        if (d > 0.24) {
+          const k = smoothstep(0.24, 0.86, d) * pt.strength;
+          tmp.lerp(patchCols[p], k);
+        }
+      }
+    }
     colors[i * 3] = tmp.r; colors[i * 3 + 1] = tmp.g; colors[i * 3 + 2] = tmp.b;
   }
   bodyGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
@@ -301,56 +319,28 @@ export function buildCreature(genome) {
   bodyMesh.castShadow = true; bodyMesh.receiveShadow = true;
   group.add(bodyMesh);
 
-  /* ---- belly blobs ---- */
-  const bellyMat = new THREE.MeshStandardMaterial({ color: pal.belly, roughness: 0.95, metalness: 0 });
-  const belly = new THREE.Mesh(new THREE.SphereGeometry(R0 * 0.6, 14, 10), bellyMat);
-  belly.scale.set(0.95 * sx, 0.8 * sy, 0.55 * sz);
-  belly.position.set(0, -0.18 * bb, 0.52 * c);
-  belly.castShadow = false;
-  group.add(belly);
-
-  /* ---- felt-coloured patches stuck on the body ---- */
-  const patchMats = [
-    new THREE.MeshStandardMaterial({ color: pal.secondary, roughness: 0.95 }),
-    new THREE.MeshStandardMaterial({ color: pal.accent, roughness: 0.95 }),
-    new THREE.MeshStandardMaterial({ color: pal.belly, roughness: 0.95 }),
-  ];
-  for (let i = 0; i < tr.patches; i++) {
-    const dir = new THREE.Vector3(rng() * 2 - 1, rng() * 2 - 1, rng() * 2 - 1).normalize();
-    if (dir.z > 0.55 && dir.y > -0.1 && dir.y < 0.55) dir.z *= 0.1; // keep the face clear
-    dir.normalize();
-    const p = surfacePoint(dir.x, dir.y, dir.z, 0.965);
-    const size = 0.07 + rng() * 0.06;
-    const patch = new THREE.Mesh(new THREE.SphereGeometry(size, 9, 7), patchMats[i % patchMats.length]);
-    patch.position.copy(p);
-    patch.lookAt(p.clone().multiplyScalar(2));
-    patch.scale.set(1, 1, 0.28);
-    patch.castShadow = false;
-    group.add(patch);
-  }
-
-  /* ---- eyes (rolling pupils) ---- */
+  /* ---- eyes (rolling pupils — clean symmetric at stage 0) ---- */
   const eyeSep = eye.gap * sx;
-  const eyeY = 0.22 * bb;
-  const eyeRBase = eye.r * (0.96 + 0.14 * Math.min(1, sy));
+  const eyeY = 0.21 * bb;
+  const eyeRBase = eye.r * (0.96 + 0.1 * Math.min(1, sy));
   const makeEye = (side) => {
     const r = eyeRBase * (side < 0 ? 1 + eye.asym : 1 - eye.asym);
     const dir = new THREE.Vector3(side * eyeSep, eyeY, 1).normalize();
     const sp = surfacePoint(dir.x, dir.y, dir.z, 1.0);
     const holder = new THREE.Group();
-    holder.position.copy(sp).multiplyScalar(0.93);
+    holder.position.copy(sp).multiplyScalar(0.935);
     const white = new THREE.Mesh(
-      new THREE.SphereGeometry(r, 16, 12),
-      new THREE.MeshStandardMaterial({ color: '#fbf6ea', roughness: 0.3, metalness: 0 })
+      new THREE.SphereGeometry(r, 18, 14),
+      new THREE.MeshStandardMaterial({ color: '#fbf8f0', roughness: 0.28, metalness: 0 })
     );
     white.castShadow = true;
     const pupilPivot = new THREE.Group();
     const pupil = new THREE.Mesh(
-      new THREE.SphereGeometry(r * 0.56, 14, 10),
+      new THREE.SphereGeometry(r * 0.55, 14, 10),
       new THREE.MeshStandardMaterial({ color: '#221d1a', roughness: 0.22, metalness: 0 })
     );
     const glint = new THREE.Mesh(
-      new THREE.SphereGeometry(r * 0.2, 8, 6),
+      new THREE.SphereGeometry(r * 0.19, 8, 6),
       new THREE.MeshBasicMaterial({ color: '#ffffff' })
     );
     glint.position.set(r * 0.2, r * 0.22, r * 0.44);
@@ -364,266 +354,107 @@ export function buildCreature(genome) {
   const eyeL = makeEye(-1);
   const eyeR = makeEye(1);
 
-  /* ---- mouth ---- */
-  const mouthGeo = new THREE.TorusGeometry(0.045, 0.011, 5, 10, Math.PI);
+  /* ---- tiny minimal mouth ---- */
+  const mouthGeo = new THREE.TorusGeometry(0.034, 0.0085, 5, 10, Math.PI);
   const mouthMat = new THREE.MeshStandardMaterial({ color: '#3a2b23', roughness: 0.8 });
   const mouth = new THREE.Mesh(mouthGeo, mouthMat);
-  const mouthPos = surfacePoint(0, -0.1 * sy, 1, 1.0);
+  const mouthPos = surfacePoint(0, -0.14 * sy, 1, 1.0);
   mouth.position.copy(mouthPos).multiplyScalar(0.995);
-  mouth.rotation.z = Math.PI; // smile arc
+  mouth.rotation.z = Math.PI;
   group.add(mouth);
 
-  /* ---- blush cheeks ---- */
+  /* ---- faint blush (expression only) ---- */
   const blushMat = new THREE.MeshStandardMaterial({
-    color: pal.accent, roughness: 1, transparent: true, opacity: 0.5,
+    color: pal.accent, roughness: 1, transparent: true, opacity: 0,
   });
   for (const side of [-1, 1]) {
-    const dir = new THREE.Vector3(side * (eyeSep + 0.11 * sx), eyeY - 0.17 * sy, 1).normalize();
+    const dir = new THREE.Vector3(side * (eyeSep + 0.105 * sx), eyeY - 0.16 * sy, 1).normalize();
     const p = surfacePoint(dir.x, dir.y, dir.z, 0.97);
-    const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.085, 9, 7), blushMat);
+    const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.075, 9, 7), blushMat);
     cheek.position.copy(p);
     cheek.lookAt(p.clone().multiplyScalar(2));
     cheek.scale.set(1.15, 0.8, 0.16);
     group.add(cheek);
   }
 
-  /* ---- appendages ---- */
-  const mainMat = new THREE.MeshStandardMaterial({ color: pal.main, roughness: b.roughness });
-  const secMat = new THREE.MeshStandardMaterial({ color: pal.secondary, roughness: 0.9, flatShading: true });
-  const accMat = new THREE.MeshStandardMaterial({ color: pal.accent, roughness: 0.85, flatShading: true });
-  const darkMat = new THREE.MeshStandardMaterial({ color: pal.dark, roughness: 0.9, flatShading: true });
-  const add = (mesh) => { mesh.castShadow = true; group.add(mesh); return mesh; };
-
-  // ears
-  if (tr.ears && tr.earCount > 0) {
-    const sides = tr.earCount >= 2 ? [-1, 1] : [-1];
-    for (const side of sides) {
-      if (tr.ears === 'round') {
-        const base = surfacePoint(side * 0.52, 0.82, 0.05, 0.9);
-        const ear = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), secMat);
-        ear.scale.set(0.95, 1.05 * Math.min(1.2, sy), 0.42);
-        ear.position.copy(base).add(new THREE.Vector3(side * 0.03, 0.1, 0));
-        ear.rotation.z = -side * 0.25;
-        add(ear);
-        const inner = new THREE.Mesh(new THREE.SphereGeometry(0.085, 8, 6), new THREE.MeshStandardMaterial({ color: pal.belly, roughness: 0.95 }));
-        inner.scale.set(0.95, 1, 0.3);
-        inner.position.copy(ear.position).add(new THREE.Vector3(0, 0, 0.055));
-        group.add(inner);
-      } else if (tr.ears === 'long') {
-        const base = surfacePoint(side * 0.36, 0.95, 0.0, 0.9);
-        const ear = new THREE.Group();
-        const stalk = new THREE.Mesh(new THREE.CapsuleGeometry(0.065, 0.34, 4, 7), secMat);
-        stalk.position.y = 0.2;
-        const tip = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 6), accMat);
-        tip.position.y = 0.42;
-        ear.add(stalk, tip);
-        ear.position.copy(base);
-        ear.rotation.z = -side * 0.3;
-        ear.rotation.x = -0.1;
-        ear.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-        group.add(ear);
-      } else {
-        // floppy ear: droopy flattened blob hanging down the side
-        const base = surfacePoint(side * 0.78, 0.62, 0.02, 0.9);
-        const ear = new THREE.Group();
-        const droop = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 8), secMat);
-        droop.scale.set(0.62, 1.65, 0.42);
-        droop.position.y = -0.19;
-        ear.add(droop);
-        ear.position.copy(base);
-        ear.rotation.z = side * 0.35;
-        ear.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-        group.add(ear);
-      }
-    }
-  }
-
-  // horns
-  if (tr.horns > 0) {
-    const positions = [];
-    if (tr.horns === 1) positions.push([0.18, 0.95, 0.08]);
-    else if (tr.horns === 2) positions.push([-0.42, 0.85, 0.05], [0.42, 0.85, 0.05]);
-    else if (tr.horns === 3) positions.push([-0.5, 0.8, 0.02], [0, 0.98, 0.12], [0.5, 0.8, 0.02]);
-    else positions.push([-0.52, 0.8, 0.15], [-0.4, 0.85, -0.2], [0.4, 0.85, -0.2], [0.52, 0.8, 0.15]);
-    for (const p of positions) {
-      const base = surfacePoint(p[0], p[1], p[2], 0.96);
-      const h = 0.2 + rng() * 0.1;
-      const horn = new THREE.Mesh(new THREE.ConeGeometry(0.07, h, 6), accMat);
-      horn.position.copy(base).add(new THREE.Vector3(Math.sign(p[0]) * 0.03, h * 0.32, p[2] * 0.05));
-      horn.rotation.z = -Math.sign(p[0]) * 0.3 * (p[0] === 0 ? 0.4 : 1);
-      horn.rotation.x = -0.15;
-      add(horn);
-    }
-  }
-
-  // back spikes
-  if (tr.spikes > 0) {
-    for (let i = 0; i < tr.spikes; i++) {
-      const t = 0.06 + (i / Math.max(1, tr.spikes - 1)) * 0.88; // top → back
-      const ang = t * Math.PI * 0.62;
-      const dy = Math.cos(ang), dz = -Math.sin(ang);
-      const base = surfacePoint(0, dy, dz, 0.97);
-      const size = 0.07 + 0.055 * Math.sin(Math.PI * t);
-      const spike = new THREE.Mesh(new THREE.ConeGeometry(size * 0.62, size * 2.2, 5), secMat);
-      spike.position.copy(base);
-      spike.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, dy, dz).normalize());
-      add(spike);
-    }
-  }
-
-  // tail pivot group (wagged by controller)
-  const tail = new THREE.Group();
-  const tailBase = surfacePoint(0, -0.28, -1, 0.95);
-  tail.position.copy(tailBase);
-  const tailSegs = [];
-  {
-    let prev = new THREE.Vector3(0, 0, 0);
-    const segCount = clamp(tr.tail, 1, 4);
-    for (let i = 0; i < segCount; i++) {
-      const k = i / Math.max(1, segCount - 1 || 1);
-      const radius = tr.tailType === 'puff'
-        ? lerp(0.13, 0.075, k) * (tr.tail === 1 ? 1.25 : 1)
-        : lerp(0.085, 0.04, k);
-      const seg = new THREE.Mesh(new THREE.SphereGeometry(radius, 9, 7), i === segCount - 1 ? accMat : secMat);
-      const z = -(0.1 + i * (tr.tailType === 'long' ? 0.2 : 0.15));
-      const y = 0.02 + Math.sin(k * Math.PI * 0.7) * (tr.tailType === 'long' ? 0.3 : 0.14);
-      seg.position.set(0, y, z);
-      seg.castShadow = true;
-      tail.add(seg);
-      tailSegs.push(seg);
-      prev.set(0, y, z);
-    }
-    if (tr.tailType === 'long') {
-      const tuft = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.18, 5), accMat);
-      const last = tailSegs[tailSegs.length - 1];
-      tuft.position.copy(last.position).add(new THREE.Vector3(0, 0.1, -0.08));
-      tuft.rotation.x = -1.0;
-      tuft.castShadow = true;
-      tail.add(tuft);
-    }
-  }
-  group.add(tail);
-
-  // antennae (spring sway)
-  const antennae = [];
-  if (tr.antennae > 0) {
-    const sides = tr.antennae >= 2 ? [-1, 1] : [1];
-    for (const side of sides) {
-      const pivot = new THREE.Group();
-      pivot.position.copy(surfacePoint(side * 0.28, 0.94, 0.05, 0.94));
-      const len = 0.34 + rng() * 0.08;
-      const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.02, len, 5), mainMat);
-      stalk.position.y = len / 2;
-      const tip = new THREE.Mesh(new THREE.SphereGeometry(0.05 + rng() * 0.015, 8, 6), accMat);
-      tip.position.y = len + 0.02;
-      pivot.add(stalk, tip);
-      pivot.rotation.z = -side * 0.32;
-      pivot.rotation.x = -0.12;
-      pivot.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-      pivot.userData.baseZ = pivot.rotation.z;
-      pivot.userData.baseX = pivot.rotation.x;
-      group.add(pivot);
-      antennae.push(pivot);
-    }
-  }
-
-  // shell
-  if (tr.shell) {
-    const shellGeo = new THREE.SphereGeometry(R0 * 0.98, 16, 10, 0, TAU, 0, Math.PI * 0.58);
-    const shellMat = new THREE.MeshStandardMaterial({ color: pal.secondary, roughness: 0.78, flatShading: true });
-    const shell = new THREE.Mesh(shellGeo, shellMat);
-    shell.scale.set(sx * 1.02, sy * 0.95, sz * 1.02);
-    shell.position.set(0, 0.04 * bb, -0.06 * c);
-    shell.rotation.x = -Math.PI * 0.36;
-    shell.castShadow = true;
-    group.add(shell);
-    // ridges
-    for (let i = 0; i < 2; i++) {
-      const ridge = new THREE.Mesh(new THREE.TorusGeometry(R0 * (0.62 + i * 0.2), 0.022, 5, 14, Math.PI), accMat);
-      ridge.scale.set(sx, sy, sz);
-      ridge.position.set(0, (0.2 - i * 0.24) * bb, -0.28 * c - i * 0.1);
-      ridge.rotation.x = 1.15;
-      group.add(ridge);
-    }
-  }
-
-  // side loops (handle-like rings)
-  if (tr.loops > 0) {
-    const sides = tr.loops >= 2 ? [-1, 1] : [-1];
-    for (const side of sides) {
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.028, 6, 12), accMat);
-      ring.position.set(side * (a * 0.94), 0.08 * bb, -0.02 * c);
-      ring.rotation.y = Math.PI / 2;
-      ring.rotation.x = side * 0.2;
-      ring.castShadow = true;
-      group.add(ring);
-    }
-  }
-
-  // wings
-  const wings = [];
-  if (tr.wings) {
-    for (const side of [-1, 1]) {
-      const pivot = new THREE.Group();
-      pivot.position.copy(surfacePoint(side * 0.45, 0.3, -0.8, 0.88));
-      const wing = new THREE.Mesh(
-        new THREE.SphereGeometry(0.19, 10, 8),
-        new THREE.MeshStandardMaterial({
-          color: pal.accent, roughness: 0.6, transparent: true, opacity: 0.82,
-        })
-      );
-      wing.scale.set(0.9, 0.28, 1.25);
-      wing.position.set(side * 0.14, 0.04, -0.1);
-      wing.castShadow = true;
-      pivot.add(wing);
-      pivot.userData.side = side;
-      group.add(pivot);
-      wings.push(pivot);
-    }
-  }
-
-  // legs / feet
-  if (tr.legs) {
-    for (const sxSide of [-1, 1]) for (const szSide of [-1, 1]) {
-      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.09, 0.22, 7), darkMat);
-      leg.position.set(sxSide * 0.26 * sx, -bb * 0.9, szSide * 0.2 * sz);
-      add(leg);
-    }
-  } else {
-    for (const side of [-1, 1]) {
-      const foot = new THREE.Mesh(new THREE.SphereGeometry(0.12, 9, 7), darkMat);
-      foot.scale.set(1.05, 0.62, 1.45);
-      foot.position.set(side * 0.2 * sx, -bb * 0.95, 0.1 * sz);
-      add(foot);
-    }
-  }
-
-  // arms (stubby, wave on happy / proud)
-  const arms = [];
+  /* ---- tiny clean feet ---- */
+  const feetMat = new THREE.MeshStandardMaterial({
+    color: genome.stage === 0 ? '#e7dcc9' : darkenHex(pal.main, 0.07), roughness: 0.95,
+  });
   for (const side of [-1, 1]) {
-    const pivot = new THREE.Group();
-    pivot.position.copy(surfacePoint(side * 0.92, -0.12, 0.32, 0.92));
-    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.16, 4, 6), mainMat);
-    arm.position.set(side * 0.05, -0.09, 0);
-    arm.rotation.z = side * 0.55;
-    arm.castShadow = true;
-    pivot.add(arm);
-    pivot.userData.side = side;
-    pivot.userData.baseZ = 0;
-    group.add(pivot);
-    arms.push(pivot);
+    const foot = new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 9), feetMat);
+    foot.scale.set(1.05, 0.58, 1.3);
+    foot.position.set(side * 0.185 * sx, -bb * 0.97, 0.11 * sz);
+    foot.castShadow = true;
+    group.add(foot);
   }
 
-  // crest (little tuft)
-  if (tr.crest) {
-    for (let i = 0; i < 3; i++) {
-      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.2 + rng() * 0.08, 5), i === 1 ? accMat : secMat);
-      const base = surfacePoint((i - 1) * 0.25, 0.97, 0.05, 0.96);
-      cone.position.copy(base).add(new THREE.Vector3(0, 0.08, 0));
-      cone.rotation.z = (i - 1) * -0.35;
-      cone.rotation.x = -0.1;
-      add(cone);
+  /* ---- stubby arms only once the pet has collected 2+ objects (used for waving / holding) ---- */
+  const arms = [];
+  if (genome.arms) {
+    const armMat = new THREE.MeshStandardMaterial({ color: pal.main, roughness: b.roughness, metalness: 0 });
+    for (const side of [-1, 1]) {
+      const pivot = new THREE.Group();
+      pivot.position.copy(surfacePoint(side * 0.9, -0.14, 0.3, 0.93));
+      const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.14, 4, 6), armMat);
+      arm.position.set(side * 0.045, -0.08, 0);
+      arm.rotation.z = side * 0.55;
+      arm.castShadow = true;
+      pivot.add(arm);
+      pivot.userData.side = side;
+      pivot.userData.baseZ = 0;
+      group.add(pivot);
+      arms.push(pivot);
     }
+  }
+
+  /* ---- attachments: the actual brought objects, miniaturised and merged onto the body ---- */
+  const attachmentNodes = [];
+  const atts = genome.attachments || [];
+  for (let i = 0; i < atts.length; i++) {
+    const att = atts[i];
+    if (!att.analysis) continue;
+    let mini;
+    try { mini = buildObjectGroup(att.analysis, { scale: att.scale }); } catch (e) { continue; }
+    const holder = new THREE.Group();
+    holder.add(mini);
+    let p;
+    switch (att.slot) {
+      case 'top':
+        p = surfacePoint(0, 1, 0.06, 0.96);
+        holder.position.copy(p).add(new THREE.Vector3(0, 0.01, 0));
+        holder.rotation.set(-0.24, 0.05, 0.02);
+        break;
+      case 'right':
+        p = surfacePoint(0.93, 0.18, 0.2, 0.96);
+        holder.position.copy(p).add(new THREE.Vector3(0.02, 0, 0));
+        holder.rotation.set(0.05, Math.PI * 0.46, 0.06);
+        break;
+      case 'back':
+        p = surfacePoint(0, 0.3, -1, 0.96);
+        holder.position.copy(p).add(new THREE.Vector3(0, 0, -0.02));
+        holder.rotation.set(0, Math.PI, 0.03);
+        break;
+      case 'hand':
+        p = surfacePoint(0.78, -0.3, 0.55, 1.0);
+        holder.position.copy(p).add(new THREE.Vector3(0.03, -0.07, 0.04));
+        holder.rotation.set(0.08, 0.52, 0.12);
+        break;
+      case 'left':
+        p = surfacePoint(-0.93, 0.08, 0.2, 0.96);
+        holder.position.copy(p).add(new THREE.Vector3(-0.02, 0, 0));
+        holder.rotation.set(0.04, -Math.PI * 0.46, -0.06);
+        break;
+      case 'badge':
+      default:
+        p = surfacePoint(0, 0.52, 0.84, 1.0);
+        holder.position.copy(p).add(new THREE.Vector3(0, 0.01, 0.01));
+        holder.rotation.set(0.05, 0.0, 0);
+        break;
+    }
+    holder.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    group.add(holder);
+    attachmentNodes.push({ holder, slot: att.slot, index: i });
   }
 
   return {
@@ -633,11 +464,11 @@ export function buildCreature(genome) {
     eyes: { left: eyeL, right: eyeR },
     mouth,
     blushMat,
-    antennae,
-    wings,
-    tail,
-    tailSegs,
+    antennae: [],
+    wings: [],
+    tail: null,
     arms,
+    attachments: attachmentNodes,
     height: bb * 2,
     bodyCenterY: bb,
     colliderR: R0 * Math.cbrt(sx * sy * sz) * 0.95,
