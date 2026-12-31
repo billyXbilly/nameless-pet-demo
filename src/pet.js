@@ -582,6 +582,12 @@ export class Pet {
       try { this.lookTarget.copy(this.onboardGetPoint()); } catch (e) { /* ignore */ }
     }
 
+    // v4.1 greeting / onboarding hello: turn the whole body toward whoever it is greeting (camera or the camera button)
+    if (this.greet) {
+      const dx = this.lookTarget.x - this.pos.x, dz = this.lookTarget.z - this.pos.z;
+      if (Math.hypot(dx, dz) > 0.25) this._faceDir(dx, dz, dt, 5.2);
+    }
+
     // face the player while showing off (proud / ready to evolve / freshly evolved)
     if (this.camPos && ['proud', 'evolveReady', 'evolved', 'confused'].includes(this.state) && this.stateT > 0.15) {
       this._faceDir(this.camPos.x - this.pos.x, this.camPos.z - this.pos.z, dt, 4.5);
@@ -1386,6 +1392,17 @@ export class Pet {
       eyeOpen = 0.45; smile = 1.3; blush = 0.7;
     }
 
+    // v4.1 greeting / onboarding hello without arms: subtle whole-body wobble + tiny hop + lean toward the user
+    if (this.greet) {
+      const g = this.greet, gt = g.t;
+      const up = smoothstep(0, 0.24, gt) * (1 - smoothstep(g.dur - 0.38, g.dur - 0.06, gt));
+      bodyRoll += Math.sin(gt * 12.5) * 0.15 * up;
+      tiltZ += Math.sin(gt * 12.5 + 0.9) * 0.085 * up;
+      tiltX += 0.10 * up;
+      voiceHop += Math.abs(Math.sin(gt * Math.PI * 3.4)) * 0.07 * up;
+      scaleY += 0.028 * Math.sin(gt * 25) * up;
+    }
+
     // blinking
     this.blinkTimer -= dt;
     if (this.blinkTimer <= 0) {
@@ -1435,21 +1452,10 @@ export class Pet {
       const lookX = clamp(localTarget.x * 2.0, -1, 1);
       const lookY = clamp(localTarget.y * 2.0, -1, 1);
 
-      let expr = 'neutral';
-      if (vL) {
-        if (vL.kind === 'anger' || vL.kind === 'fight') expr = 'angry';
-        else if (vL.kind === 'sulk' || vL.kind === 'no') expr = 'sulk';
-        else if (['yes', 'praise', 'greet', 'play', 'touch', 'stretch'].includes(vL.kind)) expr = 'happy';
-        else if (vL.kind === 'listen' || vL.kind === 'unsure') expr = 'curious';
-        else expr = 'neutral';
-      } else if (st === 'delight' || st === 'proud' || st === 'evolved' || st === 'play') expr = 'happy';
-      else if (st === 'evolveReady' || st === 'evolveCharge') expr = 'excited';
-      else if (st === 'grumpy' || st === 'lonely') expr = 'sulk';
-      else if (st === 'inspect') expr = (this.phase && this.phase.type === 'nuzzle') ? 'shy' : 'curious';
-      else if (['notice', 'scared', 'approach', 'idea', 'confused', 'buildWatch', 'wake'].includes(st)) expr = 'curious';
-      else if (this.greet && !vL) expr = 'happy';
-      if (!vL && this.listening) expr = 'curious';
-
+      /* ---- v4.1 deadpan face: two matte-black dots in every calm state; ONLY anger / fight flips to the
+         detailed high-intensity face. (Battle & KO are driven by battle.js.) ---- */
+      let expr = 'deadpan';
+      if (vL && (vL.kind === 'anger' || vL.kind === 'fight')) expr = 'angry';
       if (c.face) {
         c.face.render({
           expr,
@@ -1460,7 +1466,7 @@ export class Pet {
           mouthOpen: mouthOpen,
           blush: this.blushV * (this.genome.stage > 0 ? 1 : 0.85),
           tremble: expr === 'angry' ? 1 : clamp(tremble, 0, 2),
-          intensity: expr === 'angry' ? 1 : (st === 'evolveReady' ? 0.55 + 0.45 * Math.sin(this.t * 3.0) : 0.5),
+          intensity: expr === 'angry' ? 1 : 0.5,
           t: this.t,
         });
       }
@@ -1486,25 +1492,7 @@ export class Pet {
         c.tail.rotation.y = Math.sin(this.t * (st === 'delight' ? 14 : 3.4)) * 0.32;
         c.tail.rotation.x = Math.sin(this.t * 2.1) * 0.06;
       }
-      // arms (v3: always present; greeting = raise the right arm and wave)
-      if (c.arms) {
-        const g = this.greet;
-        c.arms.forEach((arm) => {
-          const side = arm.userData.side;
-          if (g && side > 0) {
-            const gt = g.t;
-            const up = smoothstep(0, 0.22, gt) * (1 - smoothstep(g.dur - 0.34, g.dur - 0.06, gt));
-            const waveWin = smoothstep(0.18, 0.3, gt) * (1 - smoothstep(g.dur - 0.42, g.dur - 0.28, gt));
-            const osc = Math.sin(gt * 17) * waveWin;
-            arm.rotation.z = side * (0.15 + 1.98 * up) + osc * 0.52;
-            arm.rotation.x = -0.22 * up;
-          } else {
-            const raise = this.armRaise;
-            arm.rotation.z = side * (0.15 + raise * 1.9) + Math.sin(this.t * 2.2 + side) * 0.04;
-            arm.rotation.x = raise * -0.3 + Math.sin(this.t * 2.2 + side) * 0.02;
-          }
-        });
-      }
+      // arms are gone in v4.1 — the greeting / onboarding hello is a whole-body wobble (see _updateVisuals)
       // glowing/seeping visuals
       if (st === 'evolveReady' || st === 'evolveCharge') {
         const nextAcc = (this.pendingGenome || this.genome).palette.accent;

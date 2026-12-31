@@ -71,7 +71,7 @@ function star4Path(ctx, cx, cy, r, inner = 0.3) {
 }
 
 export class FaceTexture {
-  constructor({ eye = { gap: 0.168, r: 0.092 } } = {}) {
+  constructor({ eye = { gap: 0.232, r: 0.092 }, body = null } = {}) {
     this.canvas = document.createElement('canvas');
     this.canvas.width = CW;
     this.canvas.height = CH;
@@ -81,16 +81,45 @@ export class FaceTexture {
     this.texture.anisotropy = 8;
     this.texture.generateMipmaps = true;
 
-    this.eyePhi = clamp((eye.gap ?? 0.168) * 1.12, 0.15, 0.245);
-    this.eyeTheta = 0.10;
+    // v4.1: two small, wide deadpan dots like the concept sheet (gap ≈ 0.24 of body width)
+    this.eyePhi = clamp((eye.gap ?? 0.232) * 1.12, 0.15, 0.30);
+    this.eyeTheta = 0.08;
     this.eyeR = clamp((eye.r ?? 0.092) * 1.78, 0.145, 0.195);
     this.mouthTheta = -0.155;
+
+    // deadpan dot radius in world units (≈ 8.5% of the body width, matching the sheet's ~19px dot)
+    this.dotWorldR = 0.0325 * clamp((eye.r ?? 0.092) / 0.092, 0.85, 1.15);
+    this.body = body || null;
+    this._metrics();
 
     this.p = null;
     this.lastSig = '';
     this.lastDrawAt = -1e9;
     this.drawCount = 0;
-    this.render({ expr: 'neutral', smile: 0.6, blush: 0.4, eyeOpen: 1 }, true);
+    this.render({ expr: 'deadpan', eyeOpen: 1 }, true);
+  }
+
+  /* pixel radii that map a canvas ellipse to a visually round dot on the curved body surface:
+     the decal is uniform in (phi, theta) radians, but the surface stretch differs per axis. */
+  _metrics() {
+    let dPhi = 0.36, dTh = 0.55;
+    const bd = this.body;
+    if (bd && bd.a && bd.b && bd.c) {
+      try {
+        const e = 0.01;
+        const pt = (phi, th) => seedPoint(
+          new THREE.Vector3(Math.cos(th) * Math.sin(phi), Math.sin(th), Math.cos(th) * Math.cos(phi)).normalize(),
+          bd.a, bd.b, bd.c, bd.morph || null, new THREE.Vector3(),
+        );
+        const p0 = pt(this.eyePhi, this.eyeTheta);
+        const d1 = p0.distanceTo(pt(this.eyePhi + e, this.eyeTheta)) / e;
+        const d2 = p0.distanceTo(pt(this.eyePhi, this.eyeTheta + e)) / e;
+        if (Number.isFinite(d1) && d1 > 0.05) dPhi = d1;
+        if (Number.isFinite(d2) && d2 > 0.05) dTh = d2;
+      } catch (err) { /* keep fallback metric */ }
+    }
+    this.dotRx = this.dotWorldR * SC / dPhi;
+    this.dotRy = this.dotWorldR * SC / dTh;
   }
 
   /* ------------------------------------------------------------------ public */
@@ -139,17 +168,48 @@ export class FaceTexture {
     const jx = (Math.sin(p.t * 41.3) * 0.6 + Math.sin(p.t * 67.7 + 1.3) * 0.4) * SC * 0.013 * jAmt;
     const jy = (Math.sin(p.t * 53.1 + 0.7) * 0.6 + Math.sin(p.t * 79.3) * 0.4) * SC * 0.010 * jAmt;
 
+    // v4.1: every calm/normal expression is the deadpan two-dot face from the concept sheet.
+    // ONLY anger / battle (detailed high-intensity face) and KO (X eyes) leave it.
     switch (p.expr) {
-      case 'happy': this._paintHappy(ctx, p, jx * 0.5, jy * 0.5, false); break;
-      case 'excited': this._paintHappy(ctx, p, jx * 0.7, jy * 0.7, true); break;
-      case 'curious': this._paintCurious(ctx, p, jx * 0.4, jy * 0.4); break;
-      case 'sulk': this._paintSulk(ctx, p); break;
-      case 'shy': this._paintShy(ctx, p, jx * 0.4, jy * 0.4); break;
       case 'angry': this._paintAngry(ctx, p, jx, jy); break;
       case 'ko': this._paintKo(ctx, p); break;
-      default: this._paintNeutral(ctx, p, jx * 0.5, jy * 0.5); break;
+      default: this._paintDeadpan(ctx, p); break;
     }
     ctx.globalAlpha = 1;
+  }
+
+  /* ------------------------------------------------------------------ v4.1 deadpan face: two small matte-black dots only
+     (no brows, no mouth, no blush). A tiny pointer/camera look shift moves the dots,
+     and a blink / sleep closes them into two flat horizontal slits. */
+  _paintDeadpan(ctx, p) {
+    const closed = p.eyeOpen <= 0.18;
+    const shift = closed ? 0.3 : 1;
+    for (const side of [-1, 1]) {
+      // a whisper of natural asymmetry from the sheet: the right-hand dot sits a hair higher
+      const cx = xr(side * this.eyePhi) + p.lookX * this.dotRx * 0.42 * shift;
+      const cy = yr(this.eyeTheta + (side > 0 ? 0.022 : 0)) - p.lookY * this.dotRy * 0.42 * shift;
+      const rx = this.dotRx, ry = this.dotRy;
+      ctx.save();
+      if (closed) {
+        const w = rx * 1.78, h = Math.max(2.5, ry * 0.42);
+        ctx.fillStyle = INK;
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(cx - w / 2, cy - h / 2, w, h, h / 2);
+        else roundedRectPath(ctx, cx - w / 2, cy - h / 2, w, h, h / 2);
+        ctx.fill();
+        ctx.restore();
+        continue;
+      }
+      const g = ctx.createRadialGradient(cx - rx * 0.28, cy - ry * 0.36, rx * 0.04, cx, cy, rx * 1.04);
+      g.addColorStop(0, '#2a2320');
+      g.addColorStop(0.5, '#191411');
+      g.addColorStop(1, '#100d0b');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, 0, 0, TAU);
+      ctx.fill();
+      ctx.restore();
+    }
   }
 
   /* ------------------------------------------------------------------ shared parts */

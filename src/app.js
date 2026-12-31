@@ -467,7 +467,7 @@ function refreshGhosts() {
     holder.rotation.y = Math.atan2(-spot.x, -spot.z) * 0.7;
     c.group.position.y = c.bodyCenterY;
     c.group.position.z = 0;
-    if (c.face) c.face.render({ expr: 'happy', lookX: 0, lookY: 0, eyeOpen: 0.55, smile: 1.1, blush: 0.5, t: 0 }, true);
+    if (c.face) c.face.render({ expr: 'deadpan', lookX: 0, lookY: 0, eyeOpen: 1, t: 0 }, true);
     holder.traverse((o) => {
       if (o.isMesh) {
         o.castShadow = false;

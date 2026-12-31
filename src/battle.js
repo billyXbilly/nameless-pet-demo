@@ -1003,7 +1003,7 @@ export class SumoBattle {
       const lookY = clamp(local.y * 1.5, -1, 1);
       let expr;
       if (fainted) expr = 'ko';
-      else if (this.state === 'result' && f.cheer > 0) expr = 'excited';
+      else if (this.state === 'result' && f.cheer > 0) expr = 'deadpan'; // fight over → back to the calm concept dots
       else expr = 'angry';
       if (c.face) {
         c.face.render({
@@ -1022,13 +1022,7 @@ export class SumoBattle {
       }
 
       if (c.tail) c.tail.rotation.y = Math.sin(this.time * 8 + side) * 0.3 * (0.5 + sp * 0.2);
-      if (c.arms && c.arms.length) {
-        c.arms.forEach((arm) => {
-          const s2 = arm.userData.side;
-          const up = this.state === 'result' && f.cheer > 0 ? 1 : f.state === 'windup' ? 0.7 : 0.25;
-          arm.rotation.z = s2 * (0.15 + up * 1.7 + Math.sin(this.time * 10 + s2) * 0.1);
-        });
-      }
+      // v4.1: no arms on the concept creature — the battle rage is carried by the face and the shaking body
 
       // body emissive: hit flash (crimson) else faint mood glow
       if (f.hitFlash > 0) {

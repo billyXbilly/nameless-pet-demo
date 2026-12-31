@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { clamp, easeOutCubic } from './utils.js';
+import { clamp, lerp, easeOutCubic } from './utils.js';
 
 /* ==================================================================
    Object-built structures — NO preset props.
@@ -330,46 +330,189 @@ export function disposeStructures(list, scene) {
   }
 }
 
-/* ================================================================== v4 static U-shaped cradle rest
-   One minimal matte-gray extruded U-profile resting on the studio floor beside the seed
-   (scaled to fit the clean seed body). It is a fixed piece of the room ONLY — it is never a
-   fake preset "structure spawn" button; every structure the pet builds from fed objects is
-   assembled solely from the user's captured objects (see buildStructures above). */
+/* ================================================================== v4.1 U-track cradle rest — exact concept-sheet cradle
+   Sleek, low, elongated curved trough modelled on the cradle beside the leftmost seed in the concept sheet:
+     · a soft dished floor inside a slim shell (thin walls, thin base)
+     · the back wall rises into two rounded ears with a smooth concave saddle between them
+     · the front lip stays low, the ends sweep around with rounded corners
+   Warm matte grey (#c8c4bc). It is a fixed piece of the room ONLY — never a fake preset structure-spawn
+   button; every structure the pet builds from fed objects is assembled solely from the user's captured objects. */
+function roundedRectLoop(A, B, Rc, step) {
+  // closed loop of the wall centre line in the XZ plane: { x, z, nx, nz } with outward normals
+  const pts = [];
+  const push = (x, z, nx, nz) => pts.push({ x, z, nx, nz });
+  const nStraight = Math.max(2, Math.round((2 * (A - Rc)) / step));
+  const nArc = Math.max(4, Math.round((Math.PI / 2 * Rc) / step));
+  // front straight (+z): x from -(A-Rc) → +(A-Rc)
+  for (let i = 0; i < nStraight; i++) {
+    const x = lerp(-(A - Rc), A - Rc, i / nStraight);
+    push(x, B, 0, 1);
+  }
+  // front-right corner arc: 90° → 0°
+  for (let i = 0; i < nArc; i++) {
+    const a = Math.PI / 2 * (1 - i / nArc);
+    push((A - Rc) + Math.cos(a) * Rc, (B - Rc) + Math.sin(a) * Rc, Math.cos(a), Math.sin(a));
+  }
+  // right straight: z from B-Rc → -(B-Rc)
+  for (let i = 0; i < nStraight; i++) {
+    const z = lerp(B - Rc, -(B - Rc), i / nStraight);
+    push(A, z, 1, 0);
+  }
+  // back-right corner arc: 0° → -90°
+  for (let i = 0; i < nArc; i++) {
+    const a = -Math.PI / 2 * (i / nArc);
+    push((A - Rc) + Math.cos(a) * Rc, -(B - Rc) + Math.sin(a) * Rc, Math.cos(a), Math.sin(a));
+  }
+  // back straight (-z): x from +(A-Rc) → -(A-Rc)
+  for (let i = 0; i < nStraight; i++) {
+    const x = lerp(A - Rc, -(A - Rc), i / nStraight);
+    push(x, -B, 0, -1);
+  }
+  // back-left corner arc: -90° → -180°
+  for (let i = 0; i < nArc; i++) {
+    const a = -Math.PI / 2 - (Math.PI / 2) * (i / nArc);
+    push(-(A - Rc) + Math.cos(a) * Rc, -(B - Rc) + Math.sin(a) * Rc, Math.cos(a), Math.sin(a));
+  }
+  // left straight: z from -(B-Rc) → +(B-Rc)
+  for (let i = 0; i < nStraight; i++) {
+    const z = lerp(-(B - Rc), B - Rc, i / nStraight);
+    push(-A, z, -1, 0);
+  }
+  // front-left corner arc: 180° → 90°
+  for (let i = 0; i < nArc; i++) {
+    const a = Math.PI - (Math.PI / 2) * (i / nArc);
+    push(-(A - Rc) + Math.cos(a) * Rc, (B - Rc) + Math.sin(a) * Rc, Math.cos(a), Math.sin(a));
+  }
+  return pts;
+}
+
 export function buildRestCradle(scene, opts = {}) {
-  const W = opts.width ?? 0.80;   // outer span of the two arms
-  const H = opts.height ?? 0.45;  // arm height
-  const D = opts.depth ?? 0.50;   // extrusion depth
-  const B = 0.13;                 // base thickness
-  const T = 0.115;                // arm thickness
-  const w = W / 2, r = T * 0.5;
-  const shape = new THREE.Shape();
-  shape.moveTo(-w, 0);
-  shape.lineTo(-w, H - r);
-  shape.quadraticCurveTo(-w, H, -w + r, H);
-  shape.lineTo(-w + T - r, H);
-  shape.quadraticCurveTo(-w + T, H, -w + T, H - r);
-  shape.lineTo(-w + T, B);
-  shape.lineTo(w - T, B);
-  shape.lineTo(w - T, H - r);
-  shape.quadraticCurveTo(w - T, H, w - T + r, H);
-  shape.lineTo(w - r, H);
-  shape.quadraticCurveTo(w, H, w, H - r);
-  shape.lineTo(w, 0);
-  shape.closePath();
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: D, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.04, bevelSegments: 10, curveSegments: 36, steps: 1,
+  const L = opts.length ?? 1.06;       // outer length (x)
+  const D = opts.depth ?? 0.44;        // outer depth (z)
+  const T = opts.wall ?? 0.072;        // slim wall thickness
+  const H = opts.earHeight ?? 0.43;    // tall rounded ears on the back wall
+  const HEnd = opts.endHeight ?? 0.175; // saddle valley
+  const HFront = opts.frontHeight ?? 0.13; // low front lip
+  const F = opts.floorTop ?? 0.050;    // floor top
+  const RcOuter = opts.corner ?? 0.13; // plan corner radius (outer)
+
+  const Ao = L / 2, Bo = D / 2;
+  const A = Ao - T / 2, B = Bo - T / 2; // wall centre-line half extents
+  const Rc = Math.max(0.03, RcOuter - T / 2);
+  const rt = T / 2;
+
+  // wall-height field around the rim: back wall = deep U-saddle rising into two rounded ears near the ends,
+  // front lip stays low (only lifting a little toward the ears so the corners wrap up like the sheet)
+  const rise = (t) => Math.pow(Math.sin(clamp((t - 0.20) / 0.46, 0, 1) * Math.PI / 2), 1.4);
+  const backH = (u) => HEnd + (H - HEnd) * rise(Math.abs(u));
+  const frontH = (u) => HFront + 0.055 * Math.pow(rise(Math.abs(u)), 1.5);
+
+  const loop = roundedRectLoop(A, B, Rc, 0.022);
+  const n = loop.length;
+  const arcSteps = 7; // rim round-over segments
+  const prof = 2 + (arcSteps + 1); // inner bottom + arc + outer bottom
+  const pos = new Float32Array(n * prof * 3);
+  const idx = [];
+  for (let i = 0; i < n; i++) {
+    const { x, z, nx, nz } = loop[i];
+    const k = clamp((B - z) / (2 * B), 0, 1); // 0 at front lip → 1 at back wall
+    const ss = k * k * (3 - 2 * k);
+    const u = clamp(x / A, -1, 1);
+    const h = lerp(frontH(u), backH(u), ss);
+    let o = i * prof * 3;
+    // inner bottom (slightly below the floor top so it is buried in the dished floor)
+    pos[o] = x; pos[o + 1] = F - 0.006; pos[o + 2] = z; o += 3;
+    // rounded rim: half-round over the wall thickness, from the inner face over to the outer face
+    const cx = x + nx * rt, cz = z + nz * rt, cy = h - rt;
+    for (let s = 0; s <= arcSteps; s++) {
+      const a = Math.PI * (1 - s / arcSteps);
+      const c = Math.cos(a), sn = Math.sin(a);
+      pos[o] = cx + c * nx * rt; pos[o + 1] = cy + sn * rt; pos[o + 2] = cz + c * nz * rt; o += 3;
+    }
+    // outer bottom
+    pos[o] = x + nx * T; pos[o + 1] = 0; pos[o + 2] = z + nz * T;
+  }
+  for (let i = 0; i < n; i++) {
+    const i2 = (i + 1) % n;
+    for (let j = 0; j < prof - 1; j++) {
+      const a = i * prof + j, b = i2 * prof + j, c = i2 * prof + j + 1, d = i * prof + j + 1;
+      idx.push(a, b, c, a, c, d);
+    }
+  }
+  const shellGeo = new THREE.BufferGeometry();
+  shellGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  shellGeo.setIndex(idx);
+  shellGeo.computeVertexNormals();
+
+  // dished floor: a rounded-rectangle grid whose height dips in the middle and rises gently into the walls
+  const NX = 48, NZ = 24;
+  const fA = Ao - 0.004, fB = Bo - 0.004, fR = Math.max(0.02, RcOuter - 0.004);
+  const dish = opts.dish ?? 0.055;
+  const fPos = new Float32Array((NX + 1) * (NZ + 1) * 3);
+  const fIdx = [];
+  const dishY = (x, z) => {
+    const ex = Math.pow(Math.abs(x) / Ao, 2.2);
+    const eb = Math.pow(Math.max(0, -z) / Bo, 2.2);
+    const ef = Math.pow(Math.max(0, z) / Bo, 2.2);
+    return F + dish * (0.50 * ex + 0.68 * eb + 0.08 * ef);
+  };
+  for (let j = 0; j <= NZ; j++) {
+    for (let i = 0; i <= NX; i++) {
+      let x = lerp(-fA, fA, i / NX), z = lerp(-fB, fB, j / NZ);
+      const qx = Math.abs(x) - (fA - fR), qz = Math.abs(z) - (fB - fR);
+      if (qx > 0 && qz > 0) {
+        const l = Math.hypot(qx, qz);
+        if (l > fR) { const s = fR / l; x = Math.sign(x) * ((fA - fR) + qx * s); z = Math.sign(z) * ((fB - fR) + qz * s); }
+      }
+      const o = (j * (NX + 1) + i) * 3;
+      fPos[o] = x; fPos[o + 1] = dishY(x, z); fPos[o + 2] = z;
+    }
+  }
+  for (let j = 0; j < NZ; j++) {
+    for (let i = 0; i < NX; i++) {
+      const a = j * (NX + 1) + i, b = a + 1, c = a + NX + 1, d = c + 1;
+      fIdx.push(a, c, b, b, c, d);
+    }
+  }
+  const floorGeo = new THREE.BufferGeometry();
+  floorGeo.setAttribute('position', new THREE.BufferAttribute(fPos, 3));
+  floorGeo.setIndex(fIdx);
+  floorGeo.computeVertexNormals();
+
+  const mat = new THREE.MeshStandardMaterial({ color: '#c8c4bc', roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
+  const shell = new THREE.Mesh(shellGeo, mat);
+  shell.castShadow = true; shell.receiveShadow = true;
+  const floor = new THREE.Mesh(floorGeo, mat);
+  floor.castShadow = false; floor.receiveShadow = true;
+
+  // thin base slab under the floor so the trough sits solid on the studio floor
+  const baseShape = new THREE.Shape();
+  {
+    const w = Ao - 0.014, d = Bo - 0.014, r = Math.max(0.02, RcOuter - 0.014);
+    baseShape.moveTo(-w + r, -d);
+    baseShape.lineTo(w - r, -d);
+    baseShape.quadraticCurveTo(w, -d, w, -d + r);
+    baseShape.lineTo(w, d - r);
+    baseShape.quadraticCurveTo(w, d, w - r, d);
+    baseShape.lineTo(-w + r, d);
+    baseShape.quadraticCurveTo(-w, d, -w, d - r);
+    baseShape.lineTo(-w, -d + r);
+    baseShape.quadraticCurveTo(-w, -d, -w + r, -d);
+  }
+  const bev = 0.014;
+  const baseGeo = new THREE.ExtrudeGeometry(baseShape, {
+    depth: Math.max(0.01, F - 2 * bev), bevelEnabled: true, bevelThickness: bev, bevelSize: bev, bevelSegments: 4, curveSegments: 12,
   });
-  geo.translate(0, 0, -D / 2);
-  geo.computeVertexNormals();
-  const mat = new THREE.MeshStandardMaterial({ color: '#c8c2b6', roughness: 0.95, metalness: 0 });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
+  baseGeo.rotateX(-Math.PI / 2);
+  baseGeo.translate(0, bev, 0);
+  const base = new THREE.Mesh(baseGeo, mat);
+  base.castShadow = true; base.receiveShadow = true;
+
   const g = new THREE.Group();
-  g.add(mesh);
-  const pos = opts.position || { x: 0.86, z: 0.18 };
-  g.position.set(pos.x, 0, pos.z);
-  g.rotation.y = opts.rotY ?? -0.58;
+  g.add(shell, floor, base);
+  const p = opts.position || { x: 0.83, z: 0.20 };
+  g.position.set(p.x, 0, p.z);
+  g.rotation.y = opts.rotY ?? -0.80;
   scene.add(g);
-  return { group: g, mesh, width: W, height: H, depth: D, type: 'restCradle', update() {} };
+  return { group: g, mesh: shell, width: L, height: H, depth: D, type: 'restCradle', update() {} };
 }
