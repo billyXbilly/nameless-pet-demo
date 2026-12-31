@@ -516,7 +516,7 @@ export function analyzeLasso(srcCanvas, polygon) {
   //     never sample transparent black; the geometry mask lives in its own black/white canvas.
   const baseCanvas = document.createElement('canvas');
   baseCanvas.width = bw; baseCanvas.height = bh;
-  const c2 = baseCanvas.getContext('2d');
+  const c2 = baseCanvas.getContext('2d', { willReadFrequently: true });
   const outImg = c2.createImageData(bw, bh);
   let mR = 0, mG = 0, mB = 0, mC = 0;
   for (let y = 0; y < bh; y++) {
@@ -563,14 +563,14 @@ export function analyzeLasso(srcCanvas, polygon) {
   // 2× smooth-upscaled texture canvas so the inflated cushion never shows blocky texels when magnified
   const cropCanvas = document.createElement('canvas');
   cropCanvas.width = bw * 2; cropCanvas.height = bh * 2;
-  const c3 = cropCanvas.getContext('2d');
+  const c3 = cropCanvas.getContext('2d', { willReadFrequently: true });
   c3.imageSmoothingEnabled = true;
   c3.imageSmoothingQuality = 'high';
   c3.drawImage(baseCanvas, 0, 0, bw * 2, bh * 2);
 
   const maskCanvas = document.createElement('canvas');
   maskCanvas.width = bw; maskCanvas.height = bh;
-  const m2 = maskCanvas.getContext('2d');
+  const m2 = maskCanvas.getContext('2d', { willReadFrequently: true });
   const maskImg = m2.createImageData(bw, bh);
   for (let y = 0; y < bh; y++) {
     for (let x = 0; x < bw; x++) {

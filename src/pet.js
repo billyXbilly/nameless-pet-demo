@@ -85,9 +85,25 @@ export class Pet {
     this.greet = null;
     this.greetCooldown = 0;
     this.greetLog = [];
+    // v4: wordless onboarding (first 10s with 0 objects → glance down at the camera button & wave)
+    this.onboarding = null;
+    this.onboardGetPoint = null;
+    // v4: soft tint gradient fades in after evolving
+    this.tintFade = 1;
     this._buildBang();
 
     this.buildGenome(null, 1);
+  }
+
+  /* ------------------------------------------------ v4 wordless onboarding (Mash) ------------------------------------------------ */
+  startOnboarding(getPoint, dur = 10) {
+    this.onboarding = { t: 0, dur, waveAt: [3.0, 6.3, 8.9], waves: 0 };
+    this.onboardGetPoint = getPoint || null;
+  }
+
+  stopOnboarding() {
+    this.onboarding = null;
+    this.onboardGetPoint = null;
   }
 
   /* ------------------------------------------------ v3 greeting: vector "!" pop + arm wave ------------------------------------------------ */
@@ -178,7 +194,7 @@ export class Pet {
     this._attachModel(this.genome);
   }
 
-  _attachModel(genome) {
+  _attachModel(genome, opts = {}) {
     if (this.creature) {
       this.pivotG.remove(this.creature.group);
       disposeGroup(this.creature.group);
@@ -187,6 +203,13 @@ export class Pet {
     this.pivotG.position.y = c.bodyCenterY;
     this.pivotG.add(c.group);
     this.creature = c;
+    // v4: just-evolved body starts cream and the absorbed objects' colour tint blooms in smoothly
+    if (opts.fade && (genome.stage || 0) > 0) {
+      this.tintFade = 0;
+      this._applyTintFade(0);
+    } else {
+      this.tintFade = 1;
+    }
     // "soak" overlay: object colour seeping into the body before evolution
     const soakMat = new THREE.MeshStandardMaterial({
       color: genome.palette.accent, roughness: 0.6, metalness: 0,
@@ -200,10 +223,21 @@ export class Pet {
     this.soakMat = soakMat;
   }
 
-  applyGenome(genome) {
+  applyGenome(genome, opts = {}) {
     this.genome = genome;
-    this._attachModel(genome);
+    this._attachModel(genome, opts);
     this.squashVel -= 4.5;
+  }
+
+  _applyTintFade(k) {
+    const c = this.creature;
+    if (!c || !c.colorFade) return;
+    const attr = c.bodyMesh.geometry.attributes.color;
+    if (!attr) return;
+    const { clean, final } = c.colorFade;
+    const arr = attr.array;
+    for (let i = 0; i < arr.length; i++) arr[i] = clean[i] + (final[i] - clean[i]) * k;
+    attr.needsUpdate = true;
   }
 
   get colliderR() { return this.creature ? this.creature.colliderR : 0.42; }
@@ -325,8 +359,8 @@ export class Pet {
         break;
       case 'evolved':
         this.audio.play('win');
-        this.effects.ring(this._ground(), { color: '#fff1c4', from: 0.4, to: 3.4, dur: 0.9, opacity: 1 });
-        this.effects.burst(this._center(), { count: 26, colors: [this.genome.palette.main, this.genome.palette.secondary, this.genome.palette.accent, '#fff4cf'], speed: 2.0, up: 2.2, size: 0.55, life: 1.1, spread: 0.3 });
+        this.effects.ring(this._ground(), { color: this.genome.tint || '#fff1c4', from: 0.4, to: 3.4, dur: 0.9, opacity: 1 });
+        this.effects.burst(this._center(), { count: 26, colors: [this.genome.tint || this.genome.palette.accent, this.genome.tint2 || this.genome.palette.secondary, this.genome.palette.accent, '#fff4cf'], speed: 2.0, up: 2.2, size: 0.55, life: 1.1, spread: 0.3 });
         break;
       case 'sleep':
         this.audio.play('sleepy');
@@ -520,7 +554,7 @@ export class Pet {
     }
 
     // v3 live gaze: pointer / front-camera tracking drives the eyes whenever the pet isn't busy with something specific
-    if (this.greet && this.camPos) {
+    if (this.greet && this.camPos && this.greet.reason !== 'onboard') {
       this.lookTarget.copy(this.camPos);
     } else if (this.gazeActive && this.gazeTarget) {
       const gazeBusy = ['notice', 'scared', 'approach', 'inspect', 'fuss', 'buildWatch', 'idea', 'evolveCharge', 'play', 'delight', 'evolved'].includes(this.state);
@@ -530,6 +564,22 @@ export class Pet {
       if (!gazeBusy && !vSulk && this.camPos && ['idle', 'evolveReady', 'confused', 'proud', 'wake'].includes(this.state)) {
         this._faceDir(this.camPos.x - this.pos.x, this.camPos.z - this.pos.z, dt, 3.4);
       }
+    }
+
+    // v4 wordless onboarding: for the first ~10s with no objects, glance down at the camera button and wave
+    if (this.onboarding) {
+      const ob = this.onboarding;
+      ob.t += dt;
+      if (ob.waves < ob.waveAt.length && ob.t >= ob.waveAt[ob.waves]) {
+        ob.waves++;
+        if (!this.greet) { this.greetCooldown = 0; this.greetWave('onboard'); }
+      }
+      if (ob.t >= ob.dur) this.stopOnboarding();
+    }
+    if (this.onboarding && this.onboardGetPoint && !this.voice &&
+        !(this.greet && this.greet.reason !== 'onboard') &&
+        ['idle', 'wander', 'evolveReady', 'wake'].includes(this.state)) {
+      try { this.lookTarget.copy(this.onboardGetPoint()); } catch (e) { /* ignore */ }
     }
 
     // face the player while showing off (proud / ready to evolve / freshly evolved)
@@ -586,7 +636,7 @@ export class Pet {
     if (Math.sin(this.t * 0.31 + 1) > 0.75) this.lookTarget.copy(cam);
     if (this.idleT > this.nextWander && !bodies.length) {
       // while the viewer is watching (pointer / front camera), stay put and keep looking at them instead of wandering off
-      if (this.gazeActive) this.nextWander = this.idleT + 2 + Math.random() * 2;
+      if (this.gazeActive || this.onboarding) this.nextWander = this.idleT + 2 + Math.random() * 2;
       else { this._setState('wander'); return; }
     }
     if (this.idleT > 5 && bodies.length) {
@@ -1080,7 +1130,7 @@ export class Pet {
       this.pendingGenome = null;
       this.lift = 0;
       this.spinY = 0;
-      this.applyGenome(next);
+      this.applyGenome(next, { fade: true });
       this._setState('evolved', 1.45);
       this.hooks.onEvolved && this.hooks.onEvolved(next);
     }
@@ -1101,6 +1151,11 @@ export class Pet {
 
   /* ------------------------------------------------ visual pose / eyes ------------------------------------------------ */
   _updateVisuals(dt) {
+    // v4: smooth tint bloom after evolution (cream → absorbed dominant colour gradient)
+    if (this.tintFade < 1) {
+      this.tintFade = Math.min(1, this.tintFade + dt / 0.95);
+      this._applyTintFade(easeInOutQuad(this.tintFade));
+    }
     // squash & stretch spring
     this.squashVel += (-K_SQUASH * this.squash - C_SQUASH * this.squashVel) * dt;
     this.squash += this.squashVel * dt;

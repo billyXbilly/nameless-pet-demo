@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { clamp, TAU } from './utils.js';
+import { seedPoint } from './seedShape.js';
 
 /* ==================================================================
    v3 face — a high-resolution 2D CanvasTexture painted onto a thin curved
@@ -760,13 +761,29 @@ export class FaceTexture {
 
   _paintAngry(ctx, p, jx, jy) {
     const inten = clamp(p.intensity, 0, 1);
-    // hot flush across the face
-    const fg = ctx.createRadialGradient(xr(0), yr(0.16), 20, xr(0), yr(0.16), 0.66 * SC);
-    fg.addColorStop(0, `rgba(228,60,38,${0.10 + 0.10 * inten})`);
-    fg.addColorStop(0.6, `rgba(228,60,38,${0.05 + 0.05 * inten})`);
-    fg.addColorStop(1, 'rgba(228,60,38,0)');
-    ctx.fillStyle = fg;
-    ctx.fillRect(0, 0, CW, CH);
+    // hot flush across the face — v4: soft elliptical radial gradient that fades to alpha 0
+    // INSIDE the canvas bounds, so the decal never shows a rectangular edge
+    {
+      const fx = xr(0), fy = yr(0.14);
+      const maxRx = Math.min(fx, CW - fx) - 30;
+      const maxRy = Math.min(fy, CH - fy) - 24;
+      const ry = Math.max(60, Math.min(200, maxRy));
+      const rx = Math.max(90, Math.min(345, maxRx));
+      ctx.save();
+      ctx.translate(fx, fy);
+      ctx.scale(1, ry / rx);
+      const fg = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+      fg.addColorStop(0, `rgba(228,60,38,${0.07 + 0.07 * inten})`);
+      fg.addColorStop(0.42, `rgba(228,60,38,${0.045 + 0.05 * inten})`);
+      fg.addColorStop(0.72, `rgba(228,60,38,${0.018 + 0.02 * inten})`);
+      fg.addColorStop(0.9, 'rgba(228,60,38,0.006)');
+      fg.addColorStop(1, 'rgba(228,60,38,0)');
+      ctx.fillStyle = fg;
+      ctx.beginPath();
+      ctx.arc(0, 0, rx, 0, TAU);
+      ctx.fill();
+      ctx.restore();
+    }
 
     this._blush(ctx, 0.34 + 0.26 * inten);
 
@@ -822,8 +839,12 @@ export class FaceTexture {
 
 /* ------------------------------------------------------------------ curved decal patch that hugs the body front */
 export function buildFacePatch(a, b, c, faceTexture, opts = {}) {
-  const NU = 32, NV = 24;
+  const NU = 44, NV = 34;
   const positions = [], uvs = [], indices = [];
+  const morph = opts.morph || null;
+  const d = new THREE.Vector3();
+  const pt = new THREE.Vector3();
+  const k = opts.offset ?? 1.008;
   for (let j = 0; j <= NV; j++) {
     const v = j / NV;
     const theta = FACE_TH_MAX - v * (FACE_TH_MAX - FACE_TH_MIN);
@@ -831,12 +852,10 @@ export function buildFacePatch(a, b, c, faceTexture, opts = {}) {
     for (let i = 0; i <= NU; i++) {
       const u = i / NU;
       const phi = -FACE_W_RAD + u * 2 * FACE_W_RAD;
-      const dx = ct * Math.sin(phi), dy = st, dz = ct * Math.cos(phi);
-      const t = 1 / Math.sqrt((dx / a) ** 2 + (dy / b) ** 2 + (dz / c) ** 2);
-      const pear = 1 + 0.05 * clamp(-dy, 0, 1);
-      const x = dx * t * pear, y = dy * t, z = dz * t * pear;
-      const k = opts.offset ?? 1.006;
-      positions.push(x * k, y * k, z * k);
+      d.set(ct * Math.sin(phi), st, ct * Math.cos(phi)).normalize();
+      // v4: sample the exact same asymmetric seed surface as the body so the decal hugs it flush
+      seedPoint(d, a, b, c, morph, pt);
+      positions.push(pt.x * k, pt.y * k, pt.z * k);
       uvs.push(u, 1 - v);
     }
   }

@@ -12,6 +12,7 @@ import { clamp, easeOutCubic } from './utils.js';
 ================================================================== */
 
 const SLOT_BASE = {
+  cradle: { x: -1.75, z: -0.25 },
   lean: { x: 1.95, z: 0.35 },
   stack: { x: -1.85, z: 0.45 },
   line: { x: 0.15, z: -2.3 },
@@ -47,12 +48,14 @@ export function computeStructureType(specs) {
     if (elong > 1.45) longC++;
   }
   const scores = {
+    // v4: with 3+ objects the pet leans toward a U-cradle rhythm — the objects lie along a U-shaped trough
+    cradle: 3.0 + longC * 0.5 + round * 0.3 + soft * 0.2 + 0.25 * n,
     lean: longC * 1.5 + tall * 1.7 + (n >= 3 ? 0.5 : 0),
     stack: wide * 1.3 + round * 0.9 + soft * 0.7 + 0.6,
     line: round * 1.1 + soft * 1.0 + (n >= 3 ? 0.35 : 0) - longC * 0.5,
   };
-  const ranked = Object.entries(scores).sort((a, b) => b[1] - a[1]);
-  return { type: ranked[0][0], scores };
+  // the U-cradle is the v4 default arrangement for any 3+ objects
+  return { type: 'cradle', scores, ranked: Object.entries(scores).sort((a, b) => b[1] - a[1]) };
 }
 
 function makePiece(spec) {
@@ -233,19 +236,56 @@ function buildLine(specs) {
   return s;
 }
 
+/* ---------------------------------------------------------------- cradle: objects laid along a U-shaped trough (v4 rhythm) */
+function buildCradle(specs) {
+  const group = new THREE.Group();
+  const parts = [];
+  const pieces = specs.map((spec) => makePiece(spec));
+  const n = pieces.length;
+  const total = Math.max(0.9, pieces.reduce((a, pc) => a + pc.w, 0) * 0.86);
+  const half = total / 2;
+  const armH = 0.20 + Math.min(0.26, total * 0.11);
+  const curveY = (x) => armH * Math.pow(x / Math.max(0.4, half), 2);
+  const steps = [];
+  pieces.forEach((pc, i) => {
+    const u = n === 1 ? 0 : (i / (n - 1)) * 2 - 1;
+    const x = u * half;
+    const slope = (2 * armH * x) / Math.pow(Math.max(0.4, half), 2);
+    const tilt = -Math.atan(slope);
+    const y = curveY(x);
+    // lie flat like cushions stacked in a trough, each tilted to follow the U curve
+    pc.orient.rotation.x = -Math.PI / 2;
+    const yaw = (((i * 23) % 7) - 3) * 0.03;
+    pc.holder.rotation.set(0, yaw, tilt);
+    pc.holder.position.set(x, y + pc.t / 2 + 0.012, i % 2 ? 0.045 : -0.045);
+    group.add(pc.holder);
+    parts.push(makePart(pc.holder, i * 0.14, pc.holder.position.y));
+    steps.push(new THREE.Vector3(x, y + pc.t, 0));
+  });
+  const s = finalizeParts(group, parts, false);
+  s.play = {
+    kind: 'tower',
+    approach: new THREE.Vector3(-half - 0.65, 0, 0.4),
+    steps,
+    jumpOff: new THREE.Vector3(half + 0.9, 0, 0.9),
+  };
+  return s;
+}
+
 /* ---------------------------------------------------------------- public API */
 export function buildStructures(specs, palette, scene, bodies = [], opts = {}) {
   if (!specs || specs.length < 3) return [];
   const { type, scores } = opts.type ? { type: opts.type, scores: { [opts.type]: 1 } } : computeStructureType(specs);
   if (!type) return [];
-  const slot = opts.slot || chooseSlot(SLOT_BASE[type], bodies);
+  const slot = opts.slot || chooseSlot(SLOT_BASE[type] || SLOT_BASE.cradle, bodies);
   const len = Math.hypot(slot.x, slot.z) || 1;
   const dx = slot.x / len, dz = slot.z / len;
   const rotY = opts.rotY ?? Math.atan2(-dz, dx);
   const instant = !!opts.instant;
 
   let s;
-  if (type === 'lean') s = buildLean(specs);
+  if (type === 'cradle') s = buildCradle(specs);
+  else if (type === 'lean') s = buildLean(specs);
   else if (type === 'line') s = buildLine(specs);
   else s = buildStack(specs);
   s.type = type;
@@ -288,4 +328,48 @@ export function disposeStructures(list, scene) {
       }
     });
   }
+}
+
+/* ================================================================== v4 static U-shaped cradle rest
+   One minimal matte-gray extruded U-profile resting on the studio floor beside the seed
+   (scaled to fit the clean seed body). It is a fixed piece of the room ONLY — it is never a
+   fake preset "structure spawn" button; every structure the pet builds from fed objects is
+   assembled solely from the user's captured objects (see buildStructures above). */
+export function buildRestCradle(scene, opts = {}) {
+  const W = opts.width ?? 0.80;   // outer span of the two arms
+  const H = opts.height ?? 0.45;  // arm height
+  const D = opts.depth ?? 0.50;   // extrusion depth
+  const B = 0.13;                 // base thickness
+  const T = 0.115;                // arm thickness
+  const w = W / 2, r = T * 0.5;
+  const shape = new THREE.Shape();
+  shape.moveTo(-w, 0);
+  shape.lineTo(-w, H - r);
+  shape.quadraticCurveTo(-w, H, -w + r, H);
+  shape.lineTo(-w + T - r, H);
+  shape.quadraticCurveTo(-w + T, H, -w + T, H - r);
+  shape.lineTo(-w + T, B);
+  shape.lineTo(w - T, B);
+  shape.lineTo(w - T, H - r);
+  shape.quadraticCurveTo(w - T, H, w - T + r, H);
+  shape.lineTo(w - r, H);
+  shape.quadraticCurveTo(w, H, w, H - r);
+  shape.lineTo(w, 0);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: D, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.04, bevelSegments: 10, curveSegments: 36, steps: 1,
+  });
+  geo.translate(0, 0, -D / 2);
+  geo.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({ color: '#c8c2b6', roughness: 0.95, metalness: 0 });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  const g = new THREE.Group();
+  g.add(mesh);
+  const pos = opts.position || { x: 0.86, z: 0.18 };
+  g.position.set(pos.x, 0, pos.z);
+  g.rotation.y = opts.rotY ?? -0.58;
+  scene.add(g);
+  return { group: g, mesh, width: W, height: H, depth: D, type: 'restCradle', update() {} };
 }

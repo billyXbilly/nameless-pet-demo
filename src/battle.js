@@ -79,12 +79,28 @@ function makeSplatTexture(seed) {
 }
 
 /* ---------------------------------------------------------------- ink droplets + persistent decals */
+function makeDropletGeometry(r) {
+  // smooth teardrop: sphere with the upper half gently tapered to a rounded tip
+  const geo = new THREE.SphereGeometry(r, 22, 16);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const ny = clamp(y / r, -1, 1);
+    const up = Math.max(0, ny);
+    const taper = 1 - 0.62 * Math.pow(up, 1.6);
+    pos.setXYZ(i, x * taper, y * (1 + 0.18 * up), z * taper);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
 class InkFX {
   constructor(scene) {
     this.scene = scene;
     this.maxDrops = 96;
-    const geo = new THREE.IcosahedronGeometry(0.04, 1);
-    const mat = new THREE.MeshStandardMaterial({ color: '#9a1a12', roughness: 0.42, metalness: 0.05, flatShading: true });
+    // v4: smooth high-segment teardrop droplets (round bottom, soft tapered tip) instead of faceted icosahedrons
+    const geo = makeDropletGeometry(0.04);
+    const mat = new THREE.MeshStandardMaterial({ color: '#9a1a12', roughness: 0.38, metalness: 0.04, flatShading: false });
     this.mesh = new THREE.InstancedMesh(geo, mat, this.maxDrops);
     this.mesh.frustumCulled = false;
     this.dummy = new THREE.Object3D();
@@ -275,7 +291,7 @@ class Fighter {
       const isScratch = i % 4 === 3;
       const m = isScratch
         ? new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.022, 0.02), i % 2 ? stainMatA : stainMatB)
-        : new THREE.Mesh(new THREE.SphereGeometry(0.07 + (i % 3) * 0.014, 7, 5), i % 2 ? stainMatA : stainMatB);
+        : new THREE.Mesh(new THREE.SphereGeometry(0.07 + (i % 3) * 0.014, 20, 14), i % 2 ? stainMatA : stainMatB);
       m.position.copy(pos);
       m.lookAt(pos.clone().multiplyScalar(2));
       if (!isScratch) m.scale.set(1.15, 0.9, 0.22);
