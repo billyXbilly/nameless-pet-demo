@@ -4,6 +4,7 @@ import {
 } from './utils.js';
 import { buildCreature, deriveGenome, R0 } from './genome.js';
 import { makeVirtualObjects } from './objects.js';
+import { toonMat } from './clay.js';
 
 /* ==================================================================
    1:1 sumo battle — long back-and-forth (≥ 15 s), grotesque splatter twist.
@@ -100,9 +101,10 @@ class InkFX {
     this.maxDrops = 96;
     // v4: smooth high-segment teardrop droplets (round bottom, soft tapered tip) instead of faceted icosahedrons
     const geo = makeDropletGeometry(0.04);
-    const mat = new THREE.MeshStandardMaterial({ color: '#9a1a12', roughness: 0.38, metalness: 0.04, flatShading: false });
+    const mat = toonMat({ color: '#A81C13' });
     this.mesh = new THREE.InstancedMesh(geo, mat, this.maxDrops);
     this.mesh.frustumCulled = false;
+    this.mesh.layers.set(1); // color-only: droplets never get an outline shell
     this.dummy = new THREE.Object3D();
     this.drops = [];
     for (let i = 0; i < this.maxDrops; i++) {
@@ -114,6 +116,7 @@ class InkFX {
     this.splatTextures = [makeSplatTexture(11), makeSplatTexture(23), makeSplatTexture(37), makeSplatTexture(59)];
     this.decalGroup = new THREE.Group();
     this.decalGroup.visible = false;
+    this.decalGroup.traverse((o) => o.layers.set(1));
     scene.add(this.decalGroup);
     this.maxDecals = 46;
     this.decals = [];
@@ -125,6 +128,7 @@ class InkFX {
       }));
       m.rotation.x = -Math.PI / 2;
       m.visible = false;
+      m.layers.set(1);
       this.decalGroup.add(m);
       this.decals.push(m);
     }
@@ -276,8 +280,8 @@ class Fighter {
     this.stainMeshes = [];
     const gen = genome.body;
     const a = R0 * gen.sx, bb = R0 * gen.sy, cdim = R0 * gen.sz;
-    const stainMatA = new THREE.MeshStandardMaterial({ color: '#ab1c13', roughness: 0.5, metalness: 0 });
-    const stainMatB = new THREE.MeshStandardMaterial({ color: '#84130d', roughness: 0.62, metalness: 0 });
+    const stainMatA = toonMat({ color: '#AB1C13' });
+    const stainMatB = toonMat({ color: '#84130D' });
     for (let i = 0; i < 12; i++) {
       const t = (i + 0.5) / 12;
       const y = 0.92 - t * 1.9;
@@ -297,6 +301,7 @@ class Fighter {
       if (!isScratch) m.scale.set(1.15, 0.9, 0.22);
       m.visible = false;
       m.castShadow = false;
+      m.layers.set(1);
       this.visual.c.group.add(m);
       this.stainMeshes.push(m);
     }
@@ -312,7 +317,6 @@ class Fighter {
         if (o.geometry) geos.add(o.geometry);
         (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => {
           if (!m) return;
-          if (m.map && m.map.isCanvasTexture) m.map.dispose();
           mats.add(m);
         });
       }
@@ -383,24 +387,20 @@ export class SumoBattle {
     // v3: completely plain, minimal pure-white circular disc — a thin smooth 128-seg round plate,
     // only a hairline rim (also used to show the late shrinking ring). No decorative double rings / marks.
     const g = new THREE.Group();
-    const topMat = new THREE.MeshStandardMaterial({
-      color: '#ffffff', roughness: 1.0, metalness: 0,
-      emissive: new THREE.Color('#ffffff'), emissiveIntensity: 0.6,
-    });
-    const sideMat = new THREE.MeshStandardMaterial({
-      color: '#f6f4f0', roughness: 1.0, metalness: 0,
-      emissive: new THREE.Color('#ffffff'), emissiveIntensity: 0.32,
-    });
-    const top = new THREE.Mesh(new THREE.CylinderGeometry(PLATFORM_R, PLATFORM_R, PLATFORM_Y, 128, 1), [sideMat, topMat, sideMat]);
+    // v6: the round plate is a plain warm-cream toon disc (3-band shading + the renderer's outline)
+    const topMat = toonMat({ color: '#FBF4E6' });
+    const sideMat = toonMat({ color: '#EADBC4' });
+    const top = new THREE.Mesh(new THREE.CylinderGeometry(PLATFORM_R, PLATFORM_R, PLATFORM_Y, 72, 1), [sideMat, topMat, sideMat]);
     top.position.y = PLATFORM_Y / 2;
     top.receiveShadow = true; top.castShadow = true;
     g.add(top);
     const ring = new THREE.Mesh(
       new THREE.TorusGeometry(RING_R, 0.005, 8, 160),
-      new THREE.MeshBasicMaterial({ color: '#ebe7e0', transparent: true, opacity: 0.9 })
+      new THREE.MeshBasicMaterial({ color: '#D9C9AE', transparent: true, opacity: 0.9 })
     );
     ring.rotation.x = Math.PI / 2;
     ring.position.y = PLATFORM_Y + 0.004;
+    ring.layers.set(1);
     g.add(ring);
     this.ringMesh = ring;
     // soft faint contact shadow under the plate
@@ -411,6 +411,7 @@ export class SumoBattle {
     halo.rotation.x = -Math.PI / 2;
     halo.position.y = 0.004;
     halo.receiveShadow = true;
+    halo.layers.set(1);
     g.add(halo);
     g.visible = false;
     this.platform = g;

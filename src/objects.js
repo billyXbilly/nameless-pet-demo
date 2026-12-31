@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import { clamp, hashString } from './utils.js';
-import { applyClay } from './clay.js';
-import { templateName, buildObjectGroupAI } from './cutout.js';
+import { clamp, hashString, darkenHex, lightenHex } from './utils.js';
+import { toonMat } from './clay.js';
+import { templateName } from './cutout.js';
+import { semidotTexture } from './semidotify.js';
 
 /* ==================================================================
    Photo → chubby INFLATED 3D cushion with the real photo as UV texture (v3)
@@ -292,59 +293,280 @@ export function buildInflateGeometry(analysis) {
   return geo;
 }
 
-/* ------------------------------------------------------------------ shape-template dispatch (v5 Method A)
-   The cutout silhouette is classified into cylinder / box / sphere / inflate and built by the
-   template builder in cutout.js; the classic puffy cushion stays the fallback for anything
-   ambiguous (and for saved v2–v4 objects, whose analysis has no _template field yet). */
-export function buildObjectGroup(analysis, opts = {}) {
-  const kind = analysis._template || templateName(analysis);
-  if (kind !== 'inflate' && analysis.cropCanvas) {
-    try {
-      const built = buildObjectGroupAI(analysis, { ...opts, _template: kind });
-      if (built && built.group) {
-        built.group.userData.__templateKind = built.kind;
-        return built.group;
-      }
-    } catch (err) { /* fall through to the puffy cushion */ }
+
+/* ------------------------------------------------------------------ v6 semi-dot template builders
+   Six daily-object templates + the classic puffy-cushion fallback. Every template is real 3D geometry
+   shaded by the 3-band toon ramp; the cut-out photo is re-drawn as a small dot-grid texture
+   (semidotify.js: pixelate → limited palette → 3-tone shading) and wrapped / projected onto the body,
+   and the 1-dot dark brown outline comes from the renderer's depth/normal edge pass. */
+
+function dominant(analysis) {
+  return (analysis && analysis.colors && analysis.colors[0]) || '#D9C6AE';
+}
+function secondaryColor(analysis, fallback) {
+  return (analysis && analysis.colors && analysis.colors[1]) || fallback || '#E9D8BE';
+}
+function pickGreen(analysis) {
+  const cols = (analysis && analysis.colors) || [];
+  for (const hex of cols) {
+    const v = parseInt(hex.slice(1), 16);
+    const r = (v >> 16) & 255, g = (v >> 8) & 255, b = v & 255;
+    if (g > r * 1.08 && g > b * 1.08 && g > 60) return hex;
   }
-  return buildInflateObjectGroup(analysis, opts);
+  return null;
+}
+function dimsOf(analysis) {
+  const w = Math.max(0.14, analysis.worldW ?? 0.6);
+  const h = Math.max(0.14, analysis.worldH ?? 0.6);
+  const d = clamp(analysis.thickness ?? Math.max(w, h) * 0.42, 0.12, 0.46);
+  return { w, h, d };
+}
+function shadowAll(m) {
+  m.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = false; } });
+  return m;
 }
 
-/* the v3 puffy-cushion builder (now also the template fallback) */
+/* — cylinder_pot : terracotta-style pot (lathe) + soil + green leaves — */
+function buildCylinderPot(analysis, dims) {
+  const { w, h } = dims;
+  const root = new THREE.Group();
+  const potH = h * 0.60;
+  const rimR = w * 0.455, topR = w * 0.385, botR = w * 0.275;
+  const pts = [
+    [botR * 0.55, 0], [botR * 0.92, 0.012 * h], [botR, 0.07 * potH], [botR * 1.03, potH * 0.52],
+    [topR, potH * 0.84], [rimR, potH * 0.86], [rimR, potH], [rimR * 0.90, potH], [rimR * 0.84, potH * 0.90],
+  ].map(([r, y]) => new THREE.Vector2(Math.max(0.014, r), y));
+  const geo = new THREE.LatheGeometry(pts, 20);
+  const sd = semidotTexture(analysis, { outline: false });
+  const potMat = toonMat({ map: sd ? sd.texture : null, color: sd ? '#ffffff' : dominant(analysis) });
+  const pot = new THREE.Mesh(geo, potMat);
+  root.add(pot);
+  const soil = new THREE.Mesh(new THREE.CircleGeometry(rimR * 0.80, 14), toonMat({ color: '#5E4536' }));
+  soil.rotation.x = -Math.PI / 2; soil.position.y = potH * 0.90;
+  root.add(soil);
+
+  const green = pickGreen(analysis) || '#7FB56B';
+  const leafMat = toonMat({ color: green });
+  const leafMat2 = toonMat({ color: darkenHex(green, 0.06) });
+  const stemMat = toonMat({ color: '#5F8B53' });
+  const leafGeo = new THREE.SphereGeometry(0.5, 8, 6);
+  const baseY = potH * 0.88;
+  const maxStem = Math.max(0.06, h - baseY - w * 0.13);
+  const defs = [
+    { x: -0.24, z: 0.06, k: 0.80, tilt: -0.34, sc: 0.95 },
+    { x: 0.02, z: -0.05, k: 1.00, tilt: 0.04, sc: 1.12 },
+    { x: 0.25, z: 0.07, k: 0.68, tilt: 0.36, sc: 0.88 },
+  ];
+  for (const d of defs) {
+    const stemH = maxStem * d.k;
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(w * 0.028, w * 0.036, stemH, 6), stemMat);
+    const bx = d.x * w, bz = d.z * w;
+    stem.position.set(bx - Math.sin(d.tilt) * stemH * 0.5, baseY + Math.cos(d.tilt) * stemH * 0.5, bz);
+    stem.rotation.z = d.tilt;
+    root.add(stem);
+    const tx = bx - Math.sin(d.tilt) * stemH, ty = baseY + Math.cos(d.tilt) * stemH;
+    const leaf = new THREE.Mesh(leafGeo, d.k > 0.9 ? leafMat : leafMat2);
+    leaf.scale.set(w * 0.40 * d.sc, w * 0.13 * d.sc, w * 0.26 * d.sc);
+    leaf.position.set(tx + Math.sin(d.tilt) * -0.02 + (d.tilt < 0 ? -w * 0.05 : w * 0.05), ty + w * 0.02, bz);
+    leaf.rotation.z = d.tilt * 0.9 + (d.tilt < 0 ? 0.30 : -0.30);
+    leaf.rotation.x = 0.15;
+    root.add(leaf);
+    const leaf2 = new THREE.Mesh(leafGeo, leafMat2);
+    leaf2.scale.set(w * 0.30 * d.sc, w * 0.10 * d.sc, w * 0.20 * d.sc);
+    leaf2.position.set(tx - (d.tilt < 0 ? 1 : -1) * w * 0.12, ty - w * 0.015, bz + w * 0.03);
+    leaf2.rotation.z = d.tilt * 0.9 + (d.tilt < 0 ? -0.15 : 0.15);
+    root.add(leaf2);
+  }
+  root.position.y = -h / 2;
+  return shadowAll(root);
+}
+
+/* — cup_handle : open mug (lathe with inner wall) + side handle (torus arc) — */
+function buildCupHandle(analysis, dims) {
+  const { w, h } = dims;
+  const root = new THREE.Group();
+  const bodyH = h * 0.94;
+  const rTop = w * 0.33, rBot = w * 0.295;
+  const pts = [
+    [rBot * 0.70, 0], [rBot * 0.95, 0.012 * bodyH], [rBot, 0.06 * bodyH], [rBot * 1.01, 0.45 * bodyH],
+    [rTop * 0.98, 0.88 * bodyH], [rTop, bodyH], [rTop * 0.86, bodyH], [rTop * 0.84, 0.88 * bodyH], [rTop * 0.84, 0.14 * bodyH],
+  ].map(([r, y]) => new THREE.Vector2(Math.max(0.014, r), y));
+  const sd = semidotTexture(analysis, { outline: false });
+  const cupMat = toonMat({ map: sd ? sd.texture : null, color: sd ? '#ffffff' : dominant(analysis) });
+  const cup = new THREE.Mesh(new THREE.LatheGeometry(pts, 20), cupMat);
+  root.add(cup);
+  const drink = new THREE.Mesh(new THREE.CircleGeometry(rTop * 0.84, 16), toonMat({ color: '#4A3024' }));
+  drink.rotation.x = -Math.PI / 2; drink.position.y = bodyH * 0.17;
+  root.add(drink);
+  const R = w * 0.185, tube = Math.max(0.018, w * 0.048), arc = Math.PI * 1.15;
+  const handle = new THREE.Mesh(
+    new THREE.TorusGeometry(R, tube, 7, 14, arc),
+    toonMat({ color: sd ? darkenHex(dominant(analysis), 0.02) : dominant(analysis) })
+  );
+  handle.rotation.z = Math.PI - arc / 2 - 0.18; // opening faces the cup wall (−x)
+  handle.position.set(rTop + R * 0.56, bodyH * 0.52, 0);
+  root.add(handle);
+  root.position.y = -h / 2;
+  return shadowAll(root);
+}
+
+/* — box : carton / crate — semidot photo on front & back, palette colour on the other faces + tape — */
+function buildBox(analysis, dims) {
+  const { w, h } = dims;
+  const d = clamp(Math.min(w, h) * 0.78, 0.14, Math.max(0.16, Math.min(0.62, dims.d * 1.2)));
+  const dom = dominant(analysis);
+  const sd = semidotTexture(analysis, { outline: false });
+  const frontMat = toonMat({ map: sd ? sd.texture : null, color: sd ? '#ffffff' : dom });
+  const sideMat = toonMat({ color: darkenHex(dom, 0.035) });
+  const topMat = toonMat({ color: lightenHex(dom, 0.03) });
+  const botMat = toonMat({ color: darkenHex(dom, 0.07) });
+  const geo = new THREE.BoxGeometry(w, h, d);
+  const mesh = new THREE.Mesh(geo, [sideMat, sideMat, topMat, botMat, frontMat, frontMat]);
+  const root = new THREE.Group();
+  root.add(mesh);
+  // packing tape stripe over the top + flaps down the front/back
+  const tapeMat = toonMat({ color: '#F3E4C6' });
+  const tw = w * 0.20;
+  const topTape = new THREE.Mesh(new THREE.BoxGeometry(tw, 0.014, d * 1.004), tapeMat);
+  topTape.position.y = h / 2 + 0.002;
+  root.add(topTape);
+  for (const sz of [1, -1]) {
+    const flap = new THREE.Mesh(new THREE.BoxGeometry(tw, h * 0.16, 0.012), tapeMat);
+    flap.position.set(0, h / 2 - h * 0.08, sz * (d / 2 + 0.004));
+    root.add(flap);
+  }
+  root.position.y = -h / 2;
+  return shadowAll(root);
+}
+
+/* — sphere : fruit / ball (photo projected on the front) + tiny stem & leaf for fruit labels — */
+function buildSphere(analysis, dims) {
+  const { w, h } = dims;
+  const root = new THREE.Group();
+  const dd = Math.min(w, h) * 0.94;
+  const geo = new THREE.SphereGeometry(0.5, 18, 12);
+  geo.scale(w, h, dd);
+  const pos = geo.attributes.position;
+  const uv = geo.attributes.uv;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i);
+    uv.setXY(i, clamp(0.5 + x / w, 0.02, 0.98), clamp(0.5 + y / h, 0.02, 0.98));
+  }
+  uv.needsUpdate = true;
+  const sd = semidotTexture(analysis, { outline: false });
+  const mat = toonMat({ map: sd ? sd.texture : null, color: sd ? '#ffffff' : dominant(analysis) });
+  root.add(new THREE.Mesh(geo, mat));
+
+  const lbl = String(analysis.aiLabel || '').toLowerCase();
+  const isFruit = /apple|orange|lemon|fig|pomegranate|pepper|granny|pear|peach/.test(lbl) || (!analysis.aiLabel && analysis.foodLike);
+  if (isFruit) {
+    const stemMat = toonMat({ color: '#7A5539' });
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(w * 0.028, w * 0.040, w * 0.15, 6), stemMat);
+    stem.position.set(0, h * 0.5 + w * 0.05, 0);
+    stem.rotation.z = 0.16;
+    root.add(stem);
+    const leafMat = toonMat({ color: pickGreen(analysis) || '#7FB56B' });
+    const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.5, 8, 6), leafMat);
+    leaf.scale.set(w * 0.30, w * 0.085, w * 0.17);
+    leaf.position.set(w * 0.20, h * 0.5 + w * 0.085, 0);
+    leaf.rotation.z = -0.30;
+    root.add(leaf);
+  }
+  root.position.y = -h / 2;
+  return shadowAll(root);
+}
+
+/* — tall_bottle : bottle with shoulder, neck and cap — */
+function buildTallBottle(analysis, dims) {
+  const { w, h } = dims;
+  const root = new THREE.Group();
+  const bodyR = w * 0.41;
+  const pts = [
+    [bodyR * 0.72, 0], [bodyR * 0.96, 0.015 * h], [bodyR, 0.07 * h], [bodyR * 1.01, 0.50 * h],
+    [bodyR * 0.88, 0.64 * h], [bodyR * 0.50, 0.78 * h], [bodyR * 0.36, 0.85 * h], [bodyR * 0.36, 0.92 * h],
+  ].map(([r, y]) => new THREE.Vector2(Math.max(0.014, r), y));
+  const sd = semidotTexture(analysis, { outline: false });
+  const mat = toonMat({ map: sd ? sd.texture : null, color: sd ? '#ffffff' : dominant(analysis) });
+  const body = new THREE.Mesh(new THREE.LatheGeometry(pts, 18), mat);
+  root.add(body);
+  const capMat = toonMat({ color: secondaryColor(analysis, '#E45149') });
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(bodyR * 0.46, bodyR * 0.44, h * 0.075, 12), capMat);
+  cap.position.y = h * 0.955;
+  root.add(cap);
+  root.position.y = -h / 2;
+  return shadowAll(root);
+}
+
+/* — flat_card : book / phone / remote — thin slab with the photo on both faces — */
+function buildFlatCard(analysis, dims) {
+  const { w, h } = dims;
+  const d = clamp(Math.min(w, h) * 0.13, 0.055, 0.12);
+  const dom = dominant(analysis);
+  const sd = semidotTexture(analysis, { outline: false });
+  const faceMat = toonMat({ map: sd ? sd.texture : null, color: sd ? '#ffffff' : dom });
+  const edgeMat = toonMat({ color: darkenHex(dom, 0.05) });
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), [edgeMat, edgeMat, edgeMat, edgeMat, faceMat, faceMat]);
+  const root = new THREE.Group();
+  root.add(mesh);
+  root.position.y = -h / 2;
+  return shadowAll(root);
+}
+
+const TEMPLATE_BUILDERS = {
+  cylinder_pot: buildCylinderPot,
+  cup_handle: buildCupHandle,
+  box: buildBox,
+  sphere: buildSphere,
+  tall_bottle: buildTallBottle,
+  flat_card: buildFlatCard,
+};
+
+/* the v3 puffy-cushion builder (now the fallback for shapes with no template) — semi-dot photo + baked outline */
 export function buildInflateObjectGroup(analysis, opts = {}) {
   const group = new THREE.Group();
   const geometry = buildInflateGeometry(analysis);
-
-  // one soft clay-like material: the real cropped photo is UV-mapped over the inflated front/back (rim samples the edge pixels)
-  const mat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.72, metalness: 0 });
-  applyClay(mat, { roughness: 0.72, bumpScale: 0.004, createToonTwin: true });
-  if (analysis.cropCanvas) {
-    const tex = new THREE.CanvasTexture(analysis.cropCanvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = 4;
-    tex.needsUpdate = true;
-    mat.map = tex;
-    mat.needsUpdate = true;
-  } else {
-    mat.color.set(analysis.colors?.[0] || '#cccccc');
-  }
-
+  const sd = semidotTexture(analysis, { outline: true });
+  const mat = toonMat({ map: sd ? sd.texture : null, color: sd ? '#ffffff' : dominant(analysis) });
   const mesh = new THREE.Mesh(geometry, mat);
   mesh.castShadow = true;
-  mesh.receiveShadow = false; // avoids shadow-map acne on the steep inflated rim
+  mesh.receiveShadow = false;
   group.add(mesh);
+  return group;
+}
 
+/* ------------------------------------------------------------------ shape-template dispatch (v6)
+   kind = AI label template → else silhouette heuristic → else the puffy cushion. */
+export function buildObjectGroup(analysis, opts = {}) {
+  const kind = analysis._template || templateName(analysis);
+  let group = null;
+  if (kind !== 'inflate' && analysis.cropCanvas && TEMPLATE_BUILDERS[kind]) {
+    try {
+      group = TEMPLATE_BUILDERS[kind](analysis, dimsOf(analysis));
+    } catch (err) { group = null; }
+  }
+  if (!group) {
+    group = buildInflateObjectGroup(analysis, opts);
+    group.userData.__templateKind = 'inflate';
+  } else {
+    group.userData.__templateKind = kind;
+  }
   if (opts.scale && opts.scale !== 1) group.scale.setScalar(opts.scale);
   return group;
 }
 
 /* ------------------------------------------------------------------ photo -> object spec */
 export function buildPhotoObject(analysis, id = 'photo', source = 'photo') {
+  const kind = analysis._template || templateName(analysis);
   return {
     id,
     icon: '🖼️',
-    label: '사진 물건',
+    label: analysis.aiLabel || '사진 물건',
     source,
+    aiLabel: analysis.aiLabel || null,
+    aiScore: analysis.aiScore ?? null,
+    template: kind,
+    templateSource: analysis.templateSource || (analysis.aiTemplate ? 'ai-label' : 'shape-heuristic'),
+    cutoutMode: analysis.cutoutMode || null,
     shape: analysis.shape,
     mass: analysis.mass,
     elasticity: analysis.elasticity,
@@ -361,16 +583,17 @@ export function buildPhotoObject(analysis, id = 'photo', source = 'photo') {
     foodLike: !!analysis.foodLike,
     salience: analysis.salience ?? 0.5,
     colliderR: analysis.colliderR,
-    rollFactor: analysis.shape === 'round' ? 0.55 : 0.1,
-    upright: analysis.shape !== 'round',
+    rollFactor: kind === 'sphere' ? 0.55 : 0.1,
+    upright: kind !== 'sphere',
     colors: analysis.colors,
     size: analysis.size,
     fingerprint: analysis.fingerprint,
     analysis,
-    _template: analysis._template || null,
+    _template: kind,
     build: () => buildObjectGroup(analysis, { scale: 1 }),
   };
 }
+
 
 /* ------------------------------------------------------------------ virtual objects for battle opponents
    Clean procedural silhouettes that go through the same genome/attachment pipeline

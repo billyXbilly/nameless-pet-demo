@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { TAU, makeCanvasTexture } from './utils.js';
+import { TAU, makeCanvasTexture, registerCanvasRedraw } from './utils.js';
+import { COLOR_ONLY_LAYER } from './semidot.js';
 
 function starTexture() {
   return makeCanvasTexture(64, 64, (ctx, w, h) => {
@@ -18,6 +19,19 @@ function starTexture() {
     ctx.moveTo(4, h / 2); ctx.lineTo(w - 4, h / 2);
     ctx.stroke();
   });
+}
+
+/* v6 dust puff: a hard square dot (NearestFiltered star points stay for sparkles) */
+function dustColorTexture() {
+  const cv = document.createElement('canvas');
+  cv.width = 8; cv.height = 8;
+  const ctx = cv.getContext('2d');
+  const paint = () => { ctx.clearRect(0, 0, 8, 8); ctx.fillStyle = '#ffffff'; ctx.fillRect(1, 1, 6, 6); };
+  paint();
+  const tex = new THREE.CanvasTexture(cv);
+  tex.magFilter = THREE.NearestFilter; tex.minFilter = THREE.NearestFilter; tex.generateMipmaps = false;
+  registerCanvasRedraw(() => { paint(); tex.needsUpdate = true; });
+  return tex;
 }
 
 export class Effects {
@@ -59,7 +73,50 @@ export class Effects {
     });
     this.points = new THREE.Points(geo, mat);
     this.points.frustumCulled = false;
+    this.points.layers.set(COLOR_ONLY_LAYER);
     scene.add(this.points);
+
+    /* ---- v6 dust puffs (opaque square dots, normal blending) ---- */
+    this.dmax = 90;
+    this.dustP = [];
+    const dgeo = new THREE.BufferGeometry();
+    this.dPos = new Float32Array(this.dmax * 3);
+    this.dCol = new Float32Array(this.dmax * 3);
+    this.dSize = new Float32Array(this.dmax);
+    this.dAlpha = new Float32Array(this.dmax);
+    dgeo.setAttribute('position', new THREE.BufferAttribute(this.dPos, 3));
+    dgeo.setAttribute('pcolor', new THREE.BufferAttribute(this.dCol, 3));
+    dgeo.setAttribute('psize', new THREE.BufferAttribute(this.dSize, 1));
+    dgeo.setAttribute('palpha', new THREE.BufferAttribute(this.dAlpha, 1));
+    this.dgeo = dgeo;
+    const dmat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      depthTest: false, // tiny puffs must read even when kicked up right behind the pet / trough
+      blending: THREE.NormalBlending,
+      uniforms: { map: { value: dustColorTexture() } },
+      vertexShader: `
+        attribute vec3 pcolor; attribute float psize; attribute float palpha;
+        varying vec3 vColor; varying float vAlpha;
+        void main() {
+          vColor = pcolor; vAlpha = palpha;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = psize * (150.0 / max(0.1, -mv.z));
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `
+        uniform sampler2D map; varying vec3 vColor; varying float vAlpha;
+        void main() {
+          vec4 t = texture2D(map, gl_PointCoord);
+          if (t.a < 0.5) discard;
+          // palette hex → linear in THREE.Color → back to display sRGB for the colour pass
+          gl_FragColor = vec4(pow(vColor, vec3(0.4545)), vAlpha);
+        }`,
+    });
+    this.dustPoints = new THREE.Points(dgeo, dmat);
+    this.dustPoints.frustumCulled = false;
+    this.dustPoints.layers.set(COLOR_ONLY_LAYER);
+    scene.add(this.dustPoints);
 
     // pulsing rings
     this.rings = [];
@@ -70,6 +127,7 @@ export class Effects {
       );
       mesh.rotation.x = -Math.PI / 2;
       mesh.visible = false;
+      mesh.layers.set(COLOR_ONLY_LAYER);
       scene.add(mesh);
       this.rings.push({ mesh, t: 1, dur: 1, from: 0.3, to: 2.5 });
     }
@@ -99,6 +157,32 @@ export class Effects {
         life: 0, maxLife: life * (0.6 + Math.random() * 0.7),
         size: size * (0.5 + Math.random() * 0.8),
         col, grav: opt.gravity ?? 1.6, drag: opt.drag ?? 1.1,
+      });
+    }
+  }
+
+  /* v6 little dust puffs kicked up under the feet on every hop landing / skid */
+  dust(pos, opt = {}) {
+    const count = opt.count ?? 4;
+    const colors = opt.colors ?? ['#C9A47C', '#D6B38D', '#B98F66'];
+    const dirX = opt.dirX ?? 0, dirZ = opt.dirZ ?? 0;
+    const spread = opt.spread ?? 0.10;
+    const size = opt.size ?? 0.36;
+    for (let i = 0; i < count; i++) {
+      if (this.dustP.length >= this.dmax) this.dustP.shift();
+      const a = Math.random() * TAU;
+      const sp = (opt.speed ?? 0.35) * (0.4 + Math.random() * 0.8);
+      const col = new THREE.Color(colors[Math.floor(Math.random() * colors.length)]);
+      this.dustP.push({
+        pos: new THREE.Vector3(
+          pos.x + (Math.random() - 0.5) * spread - dirX * (0.05 + Math.random() * 0.08),
+          pos.y + 0.02 + Math.random() * 0.03,
+          pos.z + (Math.random() - 0.5) * spread - dirZ * (0.05 + Math.random() * 0.08)
+        ),
+        vel: new THREE.Vector3(Math.cos(a) * sp - dirX * sp * 0.8, 0.35 + Math.random() * 0.5, Math.sin(a) * sp - dirZ * sp * 0.8),
+        life: 0, maxLife: 0.40 + Math.random() * 0.26,
+        size: size * (0.7 + Math.random() * 0.7),
+        col, grav: 2.2, drag: 3.2,
       });
     }
   }
@@ -140,6 +224,32 @@ export class Effects {
     this.geo.attributes.pcolor.needsUpdate = true;
     this.geo.attributes.psize.needsUpdate = true;
     this.geo.attributes.palpha.needsUpdate = true;
+
+    // dust puffs
+    for (let i = this.dustP.length - 1; i >= 0; i--) {
+      const p = this.dustP[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) { this.dustP.splice(i, 1); continue; }
+      p.vel.y -= p.grav * dt;
+      p.vel.multiplyScalar(Math.exp(-p.drag * dt));
+      p.pos.addScaledVector(p.vel, dt);
+    }
+    for (let i = 0; i < this.dmax; i++) {
+      if (i < this.dustP.length) {
+        const p = this.dustP[i];
+        const k = p.life / p.maxLife;
+        this.dPos[i * 3] = p.pos.x; this.dPos[i * 3 + 1] = p.pos.y; this.dPos[i * 3 + 2] = p.pos.z;
+        this.dCol[i * 3] = p.col.r; this.dCol[i * 3 + 1] = p.col.g; this.dCol[i * 3 + 2] = p.col.b;
+        this.dSize[i] = p.size * (0.7 + 0.5 * k);
+        this.dAlpha[i] = Math.min(1, (1 - k) * 1.6);
+      } else {
+        this.dSize[i] = 0; this.dAlpha[i] = 0;
+      }
+    }
+    this.dgeo.attributes.position.needsUpdate = true;
+    this.dgeo.attributes.pcolor.needsUpdate = true;
+    this.dgeo.attributes.psize.needsUpdate = true;
+    this.dgeo.attributes.palpha.needsUpdate = true;
 
     for (const r of this.rings) {
       if (r.t >= r.dur) { r.mesh.visible = false; continue; }

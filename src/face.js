@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { clamp, TAU } from './utils.js';
+import { clamp, TAU, registerCanvasRedraw } from './utils.js';
 import { seedPoint } from './seedShape.js';
 
 /* ==================================================================
@@ -29,8 +29,9 @@ const CX = CW / 2;
 const CY = CH / 2;
 const TH_MID = (FACE_TH_MAX + FACE_TH_MIN) / 2;
 
-const INK = '#241b16';
+const INK = '#2b1c1a';
 const INK_SOFT = '#402f26';
+const CHEEK = '#F3A493';
 const MOUTH_DARK = '#6e2f2b';
 const TONGUE = '#f39a90';
 const TEETH = '#fffdf3';
@@ -88,8 +89,9 @@ export class FaceTexture {
     this.eyeR = clamp((eye.r ?? 0.104) * 1.72, 0.155, 0.205);
     this.mouthTheta = -0.155;
 
-    // deadpan dot radius in world units (≈ 9% of the body width — a touch bigger than v4.1)
-    this.dotWorldR = 0.0360 * clamp((eye.r ?? 0.104) / 0.104, 0.85, 1.15);
+    // v6: deadpan dot radius in world units → ~5 virtual dots across on a 64–96 dot wide body
+    // (Andrew v6 spec: eye 0.06B–0.08B → here 0.06B diameter)
+    this.dotWorldR = 0.0300 * clamp((eye.r ?? 0.098) / 0.098, 0.85, 1.15);
     this.body = body || null;
     this._metrics();
 
@@ -187,6 +189,30 @@ export class FaceTexture {
     const closed = p.eyeOpen <= 0.18;
     const shift = closed ? 0.3 : 1;
     const gain = p.lookGain ?? 0.42;
+    // v6 pixel-sheet gloss: one soft cream highlight block on the upper-left crown
+    if (!closed) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(255, 252, 244, 0.9)';
+      ctx.beginPath();
+      ctx.ellipse(xr(-0.44), yr(0.34), 0.155 * SC, 0.062 * SC, -0.38, 0, TAU);
+      ctx.fill();
+      ctx.restore();
+    }
+    // v6 pixel-sheet cheeks: soft flat rose blocks just below-outside each dot (no hands, all face)
+    const cheekA = closed ? 0.42 : clamp(Math.max(0.64, p.blush ?? 0.6), 0, 1) * 0.86;
+    if (cheekA > 0.04) {
+      ctx.save();
+      ctx.fillStyle = CHEEK;
+      ctx.globalAlpha = cheekA;
+      for (const side of [-1, 1]) {
+        const bx = xr(side * (this.eyePhi + 0.215));
+        const by = yr(this.eyeTheta - 0.118);
+        ctx.beginPath();
+        ctx.ellipse(bx, by, this.dotRx * 1.55, this.dotRy * 0.92, 0, 0, TAU);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
     for (const side of [-1, 1]) {
       // a whisper of natural asymmetry from the sheet: the right-hand dot sits a hair higher
       const cx = xr(side * this.eyePhi) + p.lookX * this.dotRx * gain * shift;
@@ -194,20 +220,18 @@ export class FaceTexture {
       const rx = this.dotRx, ry = this.dotRy;
       ctx.save();
       if (closed) {
-        const w = rx * 1.78, h = Math.max(2.5, ry * 0.42);
+        // sleeping: two clean flat slits (no round dot)
+        const w = rx * 2.1, h = Math.max(3, ry * 0.52);
         ctx.fillStyle = INK;
         ctx.beginPath();
-        if (ctx.roundRect) ctx.roundRect(cx - w / 2, cy - h / 2, w, h, h / 2);
-        else roundedRectPath(ctx, cx - w / 2, cy - h / 2, w, h, h / 2);
+        if (ctx.roundRect) ctx.roundRect(cx - w / 2, cy - h / 2, w, h, h * 0.35);
+        else roundedRectPath(ctx, cx - w / 2, cy - h / 2, w, h, h * 0.35);
         ctx.fill();
         ctx.restore();
         continue;
       }
-      const g = ctx.createRadialGradient(cx - rx * 0.28, cy - ry * 0.36, rx * 0.04, cx, cy, rx * 1.04);
-      g.addColorStop(0, '#2a2320');
-      g.addColorStop(0.5, '#191411');
-      g.addColorStop(1, '#100d0b');
-      ctx.fillStyle = g;
+      // flat matte ink dot — crisp after the virtual-dot downsample
+      ctx.fillStyle = INK;
       ctx.beginPath();
       ctx.ellipse(cx, cy, rx, ry, 0, 0, TAU);
       ctx.fill();
@@ -936,48 +960,54 @@ export function buildFacePatch(a, b, c, faceTexture, opts = {}) {
   return g;
 }
 
-/* ------------------------------------------------------------------ clean vector "!" sprite (no text, only the mark) */
+/* ------------------------------------------------------------------ v6 pixel-dot vector "!" sprite (no text, only the mark)
+   Drawn as an 11×16 grid of hard square dots (amber body + dark brown outline) and kept with NearestFilter
+   so it reads as part of the same semi-dot world. */
 export function makeBangTexture() {
-  const S = 128;
+  const grid = [
+    '....OOOO...',
+    '...OAAAO...',
+    '...OAAAO...',
+    '...OAAAO...',
+    '...OAAAO...',
+    '...OAAAO...',
+    '...OAAAO...',
+    '....OAAO...',
+    '....OAAO...',
+    '....OAO....',
+    '.....OO....',
+    '...........',
+    '...OOOO....',
+    '...OAAO....',
+    '...OAAO....',
+    '....OO.....',
+  ];
+  const cols = { O: '#4A3B32', A: '#FFA43A', H: '#FFD27A' };
+  const S = 6; // px per dot
+  const cols_n = grid[0].length, rows = grid.length;
   const cv = document.createElement('canvas');
-  cv.width = S; cv.height = S;
+  cv.width = cols_n * S; cv.height = rows * S;
   const ctx = cv.getContext('2d');
-  ctx.clearRect(0, 0, S, S);
-  ctx.lineJoin = 'round';
-  const shapes = (grow) => {
-    // rounded bar (slightly tapered) + dot
-    roundedRectPath(ctx, 46 - grow, 14 - grow, 36 + grow * 2, 62 + grow * 2, 18 + grow);
-    ctx.closePath();
-    ctx.beginPath();
-    ctx.arc(64, 101, 14 + grow, 0, TAU);
+  const paint = () => {
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < cols_n; x++) {
+        const ch = grid[y][x];
+        if (ch === '.') continue;
+        let c = cols[ch];
+        if (ch === 'A' && x <= 4) c = cols.H; // left highlight column
+        ctx.fillStyle = c;
+        ctx.fillRect(x * S, y * S, S, S);
+      }
+    }
   };
-  const draw = (fill, stroke, lw) => {
-    ctx.fillStyle = fill;
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = lw;
-    // bar
-    ctx.beginPath();
-    roundedRectPath(ctx, 47, 14, 34, 62, 17);
-    ctx.fill();
-    ctx.stroke();
-    // dot
-    ctx.beginPath();
-    ctx.arc(64, 101, 13, 0, TAU);
-    ctx.fill();
-    ctx.stroke();
-  };
-  // white halo outline first, then amber body
-  draw('#ffffff', '#ffffff', 14);
-  const g = ctx.createLinearGradient(0, 12, 0, 116);
-  g.addColorStop(0, '#ffb347');
-  g.addColorStop(1, '#ff8a2a');
-  draw(g, 'rgba(255,255,255,0)', 0);
-  // soft inner highlight on the bar
-  ctx.fillStyle = 'rgba(255,255,255,0.55)';
-  ctx.beginPath();
-  ctx.ellipse(57, 30, 4.5, 11, 0.12, 0, TAU);
-  ctx.fill();
+  paint();
   const tex = new THREE.CanvasTexture(cv);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
   tex.colorSpace = THREE.SRGBColorSpace;
+  if (registerCanvasRedraw) registerCanvasRedraw(() => { paint(); tex.needsUpdate = true; });
   return tex;
 }

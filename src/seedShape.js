@@ -1,22 +1,21 @@
 import * as THREE from 'three';
 import { clamp } from './utils.js';
 
-/* ================================================================== v5 chubby mochi-seed body surface
-   v4.1 read as a tall, pointy gourd. v5 resculpts the creature into a low, chubby collectible clay
-   figurine — a soft "mochi seed": broad rounded shoulders, a full heavy bottom that sits on the floor,
-   gently domed crown, and width : height ≈ 1 : 1.05–1.10 (see baseGenome sx/sy).
+/* ================================================================== v6 mochi-seed body surface
+   Low, chubby dumpling-seed with the pointed seed tip of the Andrew v6 pixel sheet:
+     · flat-ish heavy sit bottom, widest low (±0.5), long left slope rising to a soft seed tip
+     · the tip sits just right of centre (silhouette shift +x at the crown) and is slightly pointed
+     · width : height ≈ 1.2–1.3 : 1 (baseGenome sx 1.02 / sy 0.83)
+   The body mesh, the 2D face decal and the three attachment anchors all sample seedPoint().
 
-   The silhouette is a single art-directed profile table (ny: −1 bottom … +1 top → half-width, peak 1.0)
-   interpolated with a smoothstep so the surface has no curvature banding. The body mesh, the face decal
-   and the three attachment anchors all call seedPoint() so everything hugs the one surface.
-     · morph.crown  : soft rim flare + top dimple (absorbed tall/rim objects)  — now a crown ridge
-     · morph.ridge  : soft dorsal swell on the back (absorbed round/soft objects) */
+     morph.crown  : soft rim flare + top dip (absorbed tall/rim objects)
+     morph.ridge  : soft dorsal swell on the back (absorbed round/soft objects) */
 
 const PROFILE = [
-  [-1.000, 0.000], [-0.975, 0.315], [-0.930, 0.560], [-0.862, 0.725], [-0.770, 0.848],
-  [-0.650, 0.928], [-0.500, 0.975], [-0.330, 0.997], [-0.150, 1.000], [0.040, 0.998],
-  [0.220, 0.983], [0.390, 0.952], [0.545, 0.899], [0.680, 0.822], [0.790, 0.716],
-  [0.880, 0.575], [0.944, 0.408], [0.985, 0.205], [1.000, 0.000],
+  [-1.000, 0.000], [-0.992, 0.520], [-0.965, 0.735], [-0.910, 0.876], [-0.820, 0.958],
+  [-0.700, 0.998], [-0.560, 1.000], [-0.400, 0.995], [-0.240, 0.982], [-0.080, 0.960],
+  [0.080, 0.924], [0.240, 0.870], [0.395, 0.798], [0.540, 0.705], [0.670, 0.598],
+  [0.785, 0.478], [0.878, 0.348], [0.945, 0.212], [0.985, 0.090], [1.000, 0.000],
 ];
 
 const TAB_N = 321;
@@ -29,7 +28,7 @@ const TAB = new Float32Array(TAB_N);
     const [n0, w0] = PROFILE[k];
     const [n1, w1] = PROFILE[k + 1];
     const t = clamp((ny - n0) / Math.max(1e-6, n1 - n0), 0, 1);
-    const s = t * t * (3 - 2 * t); // smoothstep between knots → C1-continuous clay silhouette
+    const s = t * t * (3 - 2 * t);
     TAB[i] = w0 + (w1 - w0) * s;
   }
 })();
@@ -42,14 +41,15 @@ export function seedWidth(ny) {
   return TAB[i] + (TAB[j] - TAB[i]) * (f - i);
 }
 
-// gentle asymmetric lean: the crown drifts a touch toward +x, the low belly toward −x
+// the seed tip leans to +x: the crown drifts right, the low belly a touch left (hand-moulded)
 function silShift(ny) {
-  const crown = 0.042 * Math.exp(-Math.pow((ny - 0.28) / 0.58, 2));
-  const belly = -0.030 * clamp((-ny - 0.22) / 0.62, 0, 1);
+  const t = clamp((ny - 0.05) / 0.95, 0, 1);
+  const crown = 0.118 * t * t * (3 - 2 * t);
+  const belly = -0.022 * clamp((-ny - 0.25) / 0.7, 0, 1);
   return crown + belly;
 }
-// lower-left flank is a little fuller (hand-moulded, never lumpy)
-function silFlank(ny) { return Math.exp(-Math.pow((ny + 0.42) / 0.40, 2)); }
+// lower-left flank is a little fuller
+function silFlank(ny) { return Math.exp(-Math.pow((ny + 0.42) / 0.42, 2)); }
 
 export function seedPoint(dir, a, b, c, morph, out = new THREE.Vector3()) {
   const nx = dir.x, ny = dir.y, nz = dir.z;
@@ -59,24 +59,33 @@ export function seedPoint(dir, a, b, c, morph, out = new THREE.Vector3()) {
 
   const w = seedWidth(ny);
   // asymmetric flanks: −x lower flank fuller, +x mid flank a hair sleeker
-  const fx = 1 + 0.050 * Math.max(0, -ax) * silFlank(ny)
-               - 0.028 * Math.max(0, ax) * Math.exp(-Math.pow((ny + 0.02) / 0.55, 2));
+  const fx = 1 + 0.045 * Math.max(0, -ax) * silFlank(ny)
+               - 0.030 * Math.max(0, ax) * Math.exp(-Math.pow((ny + 0.05) / 0.5, 2));
   let wx = w * fx;
-  let wz = w * (1 + 0.040 * Math.max(0, az) * clamp((0.42 - ny) / 1.05, 0, 1)); // soft low-front belly
+  let wz = w * (1 + 0.050 * Math.max(0, az) * clamp((0.40 - ny) / 1.0, 0, 1)); // soft low-front belly
   let y = ny * b;
   const sh = silShift(ny);
+
+  // v6 seed tip: a soft pointed nub on the upper crown (leans with the silhouette shift)
+  {
+    const tip = Math.exp(-(Math.pow((ny - 0.93) / 0.20, 2)));
+    if (tip > 0.001) {
+      const k = 1 + 0.34 * tip;
+      wx *= k; wz *= k;
+      y += 0.085 * b * tip;
+    }
+  }
 
   if (morph) {
     const crown = clamp(morph.crown || 0, 0, 1);
     const ridge = clamp(morph.ridge || 0, 0, 1);
     if (crown > 0) {
-      // absorbed tall/rim objects → a soft raised crown ridge with a tiny dip in the very middle
-      const rim = Math.exp(-Math.pow((ny - 0.74) / 0.22, 2));
-      const kf = 1 + 0.150 * crown * rim;
+      const rim = Math.exp(-Math.pow((ny - 0.72) / 0.22, 2));
+      const kf = 1 + 0.130 * crown * rim;
       wx *= kf; wz *= kf;
-      y += 0.032 * b * crown * rim;
+      y += 0.028 * b * crown * rim;
       const dip = Math.exp(-Math.pow((1 - ny) / 0.14, 2));
-      y -= 0.045 * b * crown * dip;
+      y -= 0.040 * b * crown * dip;
     }
     if (ridge > 0) {
       const back = Math.max(0, -az);

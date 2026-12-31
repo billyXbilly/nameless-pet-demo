@@ -24,7 +24,7 @@ body {
   -webkit-user-select: none;
   touch-action: manipulation;
   font-family: system-ui, -apple-system, 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif;
-  background: #ffffff;
+  background: #F3EFE6;
 }
 
 #scene {
@@ -36,6 +36,8 @@ body {
   outline: none;
   cursor: grab;
   touch-action: none;
+  image-rendering: pixelated;
+  background: #F3EFE6;
 }
 #scene:active {
   cursor: grabbing;
@@ -671,3 +673,98 @@ body.in-battle #battle-hp {
   transition: transform 0.14s ease;
 }
 #webgl-reload:active { transform: scale(0.94); }
+
+
+/* ================================================================== v6 on-device AI status badge
+   top-left pixel-styled chip: progress bar while the models download / run, the result label + template
+   when done, and a clearly red `AI offline · fallback` badge when the on-device AI could not run. */
+.ai-badge {
+  position: fixed;
+  left: 14px;
+  top: 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px 7px 9px;
+  border-radius: 12px;
+  background: rgba(255, 251, 243, 0.92);
+  border: 1.5px solid #4A3B32;
+  box-shadow: 3px 3px 0 rgba(74, 59, 50, 0.22);
+  color: #4A3B32;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  max-width: min(78vw, 420px);
+  pointer-events: none;
+  z-index: 9;
+}
+.ai-badge.hidden { display: none; }
+.ai-badge .ai-dot {
+  width: 9px; height: 9px; flex: 0 0 auto;
+  background: #E8A13C;
+  box-shadow: 0 0 0 1.5px #4A3B32;
+}
+.ai-badge[data-cls="load"] .ai-dot { animation: ai-blink 0.7s steps(2) infinite; }
+.ai-badge[data-cls="ok"] .ai-dot { background: #6FB36B; }
+.ai-badge[data-cls="warn"] { border-color: #B0762C; color: #7E5216; background: rgba(255, 246, 228, 0.95); }
+.ai-badge[data-cls="warn"] .ai-dot { background: #E8A13C; }
+.ai-badge[data-cls="warn"] .ai-bar b { background: #E8A13C; }
+.cam-ai[data-cls="warn"] { border-color: #B0762C; color: #7E5216; }
+.ai-badge[data-cls="fail"] { border-color: #A83B2C; color: #8E2C1F; background: rgba(255, 238, 232, 0.95); }
+.ai-badge[data-cls="fail"] .ai-dot { background: #D24732; }
+.ai-badge .ai-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ai-badge .ai-bar {
+  width: 64px; height: 8px; flex: 0 0 auto;
+  border: 1.5px solid #4A3B32; background: #F3EFE6;
+  display: inline-block; overflow: hidden;
+  image-rendering: pixelated;
+}
+.ai-badge .ai-bar b {
+  display: block; height: 100%; width: 0%;
+  background: #E8A13C;
+  transition: width 0.18s linear;
+}
+.ai-badge[data-cls="ok"] .ai-bar b { background: #6FB36B; }
+.ai-badge[data-cls="fail"] .ai-bar { display: none; }
+.ai-badge.indet .ai-bar b { animation: ai-slide 0.9s steps(8) infinite; transition: none; }
+@keyframes ai-slide {
+  0% { margin-left: 0%; width: 34%; }
+  50% { margin-left: 66%; width: 34%; }
+  100% { margin-left: 0%; width: 34%; }
+}
+@keyframes ai-blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0.25; } }
+
+/* camera overlay chip (same info, bottom-left of the viewfinder) */
+.cam-ai {
+  position: absolute;
+  left: 14px;
+  bottom: 18px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px;
+  border-radius: 12px;
+  background: rgba(255, 251, 243, 0.94);
+  border: 1.5px solid #4A3B32;
+  box-shadow: 3px 3px 0 rgba(74, 59, 50, 0.22);
+  color: #4A3B32;
+  font-size: 12.5px;
+  font-weight: 700;
+  max-width: 74vw;
+  z-index: 6;
+  pointer-events: none;
+}
+.cam-ai.hidden { display: none; }
+.cam-ai i { width: 9px; height: 9px; background: #E8A13C; box-shadow: 0 0 0 1.5px #4A3B32; flex: 0 0 auto; }
+.cam-ai[data-cls="ok"] i { background: #6FB36B; }
+.cam-ai[data-cls="fail"] { border-color: #A83B2C; color: #8E2C1F; background: rgba(255, 238, 232, 0.95); }
+.cam-ai[data-cls="fail"] i { background: #D24732; }
+.cam-ai span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cam-ai b {
+  width: 0px; height: 8px; flex: 0 0 auto; display: block;
+  background: #E8A13C; border: 1.5px solid #4A3B32; box-sizing: border-box;
+  transition: width 0.18s linear;
+}
+.cam-ai[data-cls="ok"] b { display: none; }
+.cam-ai[data-cls="fail"] b { display: none; }
+.cam-ai.indet b { width: 54px !important; animation: ai-blink 0.7s steps(2) infinite; }

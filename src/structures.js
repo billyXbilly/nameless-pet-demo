@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { clamp, lerp, easeOutCubic } from './utils.js';
-import { applyClay } from './clay.js';
+import { toonMat, toonTex } from './clay.js';
+import { registerCanvasRedraw } from './utils.js';
 
 /* ==================================================================
    Object-built structures — NO preset props.
@@ -323,7 +324,6 @@ export function disposeStructures(list, scene) {
         const mats = Array.isArray(o.material) ? o.material : [o.material];
         mats.forEach((m) => {
           if (!m) return;
-          if (m.map && m.map.isCanvasTexture) m.map.dispose();
           m.dispose();
         });
       }
@@ -331,192 +331,115 @@ export function disposeStructures(list, scene) {
   }
 }
 
-/* ================================================================== v4.1 U-track cradle rest — exact concept-sheet cradle
-   Sleek, low, elongated curved trough modelled on the cradle beside the leftmost seed in the concept sheet:
-     · a soft dished floor inside a slim shell (thin walls, thin base)
-     · the back wall rises into two rounded ears with a smooth concave saddle between them
-     · the front lip stays low, the ends sweep around with rounded corners
-   v5: warm light-gray matte ceramic (#d2cdc5) — under RoomEnvironment the INNER walls read bright
-   and soft, never as harsh dark gray shadow. It is a fixed piece of the room ONLY — never a fake
-   preset structure-spawn button; every structure the pet builds from fed objects is assembled
-   solely from the user's captured objects. */
-function roundedRectLoop(A, B, Rc, step) {
-  // closed loop of the wall centre line in the XZ plane: { x, z, nx, nz } with outward normals
-  const pts = [];
-  const push = (x, z, nx, nz) => pts.push({ x, z, nx, nz });
-  const nStraight = Math.max(2, Math.round((2 * (A - Rc)) / step));
-  const nArc = Math.max(4, Math.round((Math.PI / 2 * Rc) / step));
-  // front straight (+z): x from -(A-Rc) → +(A-Rc)
-  for (let i = 0; i < nStraight; i++) {
-    const x = lerp(-(A - Rc), A - Rc, i / nStraight);
-    push(x, B, 0, 1);
-  }
-  // front-right corner arc: 90° → 0°
-  for (let i = 0; i < nArc; i++) {
-    const a = Math.PI / 2 * (1 - i / nArc);
-    push((A - Rc) + Math.cos(a) * Rc, (B - Rc) + Math.sin(a) * Rc, Math.cos(a), Math.sin(a));
-  }
-  // right straight: z from B-Rc → -(B-Rc)
-  for (let i = 0; i < nStraight; i++) {
-    const z = lerp(B - Rc, -(B - Rc), i / nStraight);
-    push(A, z, 1, 0);
-  }
-  // back-right corner arc: 0° → -90°
-  for (let i = 0; i < nArc; i++) {
-    const a = -Math.PI / 2 * (i / nArc);
-    push((A - Rc) + Math.cos(a) * Rc, -(B - Rc) + Math.sin(a) * Rc, Math.cos(a), Math.sin(a));
-  }
-  // back straight (-z): x from +(A-Rc) → -(A-Rc)
-  for (let i = 0; i < nStraight; i++) {
-    const x = lerp(A - Rc, -(A - Rc), i / nStraight);
-    push(x, -B, 0, -1);
-  }
-  // back-left corner arc: -90° → -180°
-  for (let i = 0; i < nArc; i++) {
-    const a = -Math.PI / 2 - (Math.PI / 2) * (i / nArc);
-    push(-(A - Rc) + Math.cos(a) * Rc, -(B - Rc) + Math.sin(a) * Rc, Math.cos(a), Math.sin(a));
-  }
-  // left straight: z from -(B-Rc) → +(B-Rc)
-  for (let i = 0; i < nStraight; i++) {
-    const z = lerp(-(B - Rc), B - Rc, i / nStraight);
-    push(-A, z, -1, 0);
-  }
-  // front-left corner arc: 180° → 90°
-  for (let i = 0; i < nArc; i++) {
-    const a = Math.PI - (Math.PI / 2) * (i / nArc);
-    push(-(A - Rc) + Math.cos(a) * Rc, (B - Rc) + Math.sin(a) * Rc, Math.cos(a), Math.sin(a));
-  }
-  return pts;
+
+/* ================================================================== v6 U-shaped cradle (Andrew v6 pixel sheet)
+   Mint quilted U-trough on a warm wooden bench base:
+     · the trough is a thick slab bent into a U along its length (ExtrudeGeometry of the top/bottom curve),
+       mint green with a repeating dot-grid quilt texture (NearestFilter)
+     · wooden rail + 4 chunky legs underneath
+   It is a fixed room prop. The pet can walk to it and snuggle into the dip (pet hook `getCradle`).
+   Returns geometry info: centre, local→world transform, dip surface height (topY) and the entry spot. */
+
+function cradleTileCanvas() {
+  const S = 16;
+  const cv = document.createElement('canvas');
+  cv.width = S; cv.height = S;
+  const ctx = cv.getContext('2d');
+  const paint = () => {
+    ctx.fillStyle = '#A6D1A3';
+    ctx.fillRect(0, 0, S, S);
+    // quilt seam (darker line along two edges) + a soft highlight row
+    ctx.fillStyle = '#8CBF92';
+    ctx.fillRect(0, 0, S, 1); ctx.fillRect(0, 0, 1, S);
+    ctx.fillStyle = '#BFE0B8';
+    ctx.fillRect(1, 1, S - 1, 1); ctx.fillRect(1, 1, 1, S - 1);
+    // one stray lighter square (hand-made quilt)
+    ctx.fillStyle = '#B5DAB0';
+    ctx.fillRect(6, 6, 4, 4);
+  };
+  paint();
+  return { cv, paint };
 }
 
 export function buildRestCradle(scene, opts = {}) {
-  const L = opts.length ?? 1.02;       // outer length (x)
-  const D = opts.depth ?? 0.44;        // outer depth (z)
-  const T = opts.wall ?? 0.072;        // slim wall thickness
-  const H = opts.earHeight ?? 0.43;    // tall rounded ears on the back wall
-  const HEnd = opts.endHeight ?? 0.175; // saddle valley
-  const HFront = opts.frontHeight ?? 0.13; // low front lip
-  const F = opts.floorTop ?? 0.050;    // floor top
-  const RcOuter = opts.corner ?? 0.13; // plan corner radius (outer)
+  const L = opts.length ?? 1.62;      // outer length (local x)
+  const D = opts.depth ?? 0.56;       // outer depth (local z)
+  const T = opts.thick ?? 0.125;      // slab thickness (chunky dot)
+  const topY = opts.topY ?? 0.30;     // top-surface height at the dip centre
+  const rise = opts.rise ?? 0.42;     // each end rises this much above the dip (parabola)
+  const half = L / 2;
+  const N = 26;
 
-  const Ao = L / 2, Bo = D / 2;
-  const A = Ao - T / 2, B = Bo - T / 2; // wall centre-line half extents
-  const Rc = Math.max(0.03, RcOuter - T / 2);
-  const rt = T / 2;
-
-  // wall-height field around the rim: back wall = deep U-saddle rising into two rounded ears near the ends,
-  // front lip stays low (only lifting a little toward the ears so the corners wrap up like the sheet)
-  const rise = (t) => Math.pow(Math.sin(clamp((t - 0.20) / 0.46, 0, 1) * Math.PI / 2), 1.4);
-  const backH = (u) => HEnd + (H - HEnd) * rise(Math.abs(u));
-  const frontH = (u) => HFront + 0.055 * Math.pow(rise(Math.abs(u)), 1.5);
-
-  const loop = roundedRectLoop(A, B, Rc, 0.022);
-  const n = loop.length;
-  const arcSteps = 7; // rim round-over segments
-  const prof = 2 + (arcSteps + 1); // inner bottom + arc + outer bottom
-  const pos = new Float32Array(n * prof * 3);
-  const idx = [];
-  for (let i = 0; i < n; i++) {
-    const { x, z, nx, nz } = loop[i];
-    const k = clamp((B - z) / (2 * B), 0, 1); // 0 at front lip → 1 at back wall
-    const ss = k * k * (3 - 2 * k);
-    const u = clamp(x / A, -1, 1);
-    const h = lerp(frontH(u), backH(u), ss);
-    let o = i * prof * 3;
-    // inner bottom (slightly below the floor top so it is buried in the dished floor)
-    pos[o] = x; pos[o + 1] = F - 0.006; pos[o + 2] = z; o += 3;
-    // rounded rim: half-round over the wall thickness, from the inner face over to the outer face
-    const cx = x + nx * rt, cz = z + nz * rt, cy = h - rt;
-    for (let s = 0; s <= arcSteps; s++) {
-      const a = Math.PI * (1 - s / arcSteps);
-      const c = Math.cos(a), sn = Math.sin(a);
-      pos[o] = cx + c * nx * rt; pos[o + 1] = cy + sn * rt; pos[o + 2] = cz + c * nz * rt; o += 3;
-    }
-    // outer bottom
-    pos[o] = x + nx * T; pos[o + 1] = 0; pos[o + 2] = z + nz * T;
+  // centre line c(u) = (u*half, topY - T/2 + rise*u²), normal n(u) from tangent
+  const topPts = [], botPts = [];
+  const cy = (u) => topY - T / 2 + rise * u * u;
+  for (let i = 0; i <= N; i++) {
+    const u = -1 + (2 * i) / N;
+    const x = u * half, y = cy(u);
+    const tx = half, ty = 2 * rise * u;
+    const tl = Math.hypot(tx, ty) || 1;
+    const nx = -ty / tl, ny = tx / tl; // upward-ish normal
+    topPts.push([x + nx * T / 2, y + ny * T / 2]);
+    botPts.push([x - nx * T / 2, y - ny * T / 2]);
   }
-  for (let i = 0; i < n; i++) {
-    const i2 = (i + 1) % n;
-    for (let j = 0; j < prof - 1; j++) {
-      const a = i * prof + j, b = i2 * prof + j, c = i2 * prof + j + 1, d = i * prof + j + 1;
-      idx.push(a, b, c, a, c, d);
-    }
-  }
-  const shellGeo = new THREE.BufferGeometry();
-  shellGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  shellGeo.setIndex(idx);
-  shellGeo.computeVertexNormals();
+  const shape = new THREE.Shape();
+  shape.moveTo(topPts[0][0], topPts[0][1]);
+  for (let i = 1; i <= N; i++) shape.lineTo(topPts[i][0], topPts[i][1]);
+  // rounded end caps: small arc from top end to bottom end
+  for (let i = N; i >= 0; i--) shape.lineTo(botPts[i][0], botPts[i][1]);
+  shape.closePath();
 
-  // dished floor: a rounded-rectangle grid whose height dips in the middle and rises gently into the walls
-  const NX = 48, NZ = 24;
-  const fA = Ao - 0.004, fB = Bo - 0.004, fR = Math.max(0.02, RcOuter - 0.004);
-  const dish = opts.dish ?? 0.055;
-  const fPos = new Float32Array((NX + 1) * (NZ + 1) * 3);
-  const fIdx = [];
-  const dishY = (x, z) => {
-    const ex = Math.pow(Math.abs(x) / Ao, 2.2);
-    const eb = Math.pow(Math.max(0, -z) / Bo, 2.2);
-    const ef = Math.pow(Math.max(0, z) / Bo, 2.2);
-    return F + dish * (0.50 * ex + 0.68 * eb + 0.08 * ef);
-  };
-  for (let j = 0; j <= NZ; j++) {
-    for (let i = 0; i <= NX; i++) {
-      let x = lerp(-fA, fA, i / NX), z = lerp(-fB, fB, j / NZ);
-      const qx = Math.abs(x) - (fA - fR), qz = Math.abs(z) - (fB - fR);
-      if (qx > 0 && qz > 0) {
-        const l = Math.hypot(qx, qz);
-        if (l > fR) { const s = fR / l; x = Math.sign(x) * ((fA - fR) + qx * s); z = Math.sign(z) * ((fB - fR) + qz * s); }
-      }
-      const o = (j * (NX + 1) + i) * 3;
-      fPos[o] = x; fPos[o + 1] = dishY(x, z); fPos[o + 2] = z;
-    }
-  }
-  for (let j = 0; j < NZ; j++) {
-    for (let i = 0; i < NX; i++) {
-      const a = j * (NX + 1) + i, b = a + 1, c = a + NX + 1, d = c + 1;
-      fIdx.push(a, c, b, b, c, d);
-    }
-  }
-  const floorGeo = new THREE.BufferGeometry();
-  floorGeo.setAttribute('position', new THREE.BufferAttribute(fPos, 3));
-  floorGeo.setIndex(fIdx);
-  floorGeo.computeVertexNormals();
-
-  const mat = new THREE.MeshStandardMaterial({ color: '#d2cdc5', roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
-  applyClay(mat, { roughness: 0.95, bumpScale: 0.006, createToonTwin: true });
-  const shell = new THREE.Mesh(shellGeo, mat);
-  shell.castShadow = true; shell.receiveShadow = true;
-  const floor = new THREE.Mesh(floorGeo, mat);
-  floor.castShadow = false; floor.receiveShadow = true;
-
-  // thin base slab under the floor so the trough sits solid on the studio floor
-  const baseShape = new THREE.Shape();
-  {
-    const w = Ao - 0.014, d = Bo - 0.014, r = Math.max(0.02, RcOuter - 0.014);
-    baseShape.moveTo(-w + r, -d);
-    baseShape.lineTo(w - r, -d);
-    baseShape.quadraticCurveTo(w, -d, w, -d + r);
-    baseShape.lineTo(w, d - r);
-    baseShape.quadraticCurveTo(w, d, w - r, d);
-    baseShape.lineTo(-w + r, d);
-    baseShape.quadraticCurveTo(-w, d, -w, d - r);
-    baseShape.lineTo(-w, -d + r);
-    baseShape.quadraticCurveTo(-w, -d, -w + r, -d);
-  }
-  const bev = 0.014;
-  const baseGeo = new THREE.ExtrudeGeometry(baseShape, {
-    depth: Math.max(0.01, F - 2 * bev), bevelEnabled: true, bevelThickness: bev, bevelSize: bev, bevelSegments: 4, curveSegments: 12,
+  const bev = 0.022;
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: D - 2 * bev, bevelEnabled: true, bevelThickness: bev, bevelSize: bev, bevelSegments: 1, curveSegments: 4, steps: 1,
   });
-  baseGeo.rotateX(-Math.PI / 2);
-  baseGeo.translate(0, bev, 0);
-  const base = new THREE.Mesh(baseGeo, mat);
-  base.castShadow = true; base.receiveShadow = true;
+  geo.translate(0, 0, -(D - 2 * bev) / 2);
 
+  const tile = cradleTileCanvas();
+  const mintTex = toonTex(tile.cv, { repeat: [5.2, 5.2] });
+  registerCanvasRedraw(() => { tile.paint(); mintTex.needsUpdate = true; });
+  const mintMat = toonMat({ color: '#ffffff', map: mintTex });
+  const trough = new THREE.Mesh(geo, mintMat);
+  trough.castShadow = true; trough.receiveShadow = true;
+
+  // wooden bench frame under the trough
+  const woodRailMat = toonMat({ color: '#E9A962' });
+  const woodLegMat = toonMat({ color: '#D38F4C' });
   const g = new THREE.Group();
-  g.add(shell, floor, base);
-  const p = opts.position || { x: 0.83, z: 0.20 };
+  g.add(trough);
+  const railY = 0.20;
+  const rail = new THREE.Mesh(new THREE.BoxGeometry(L * 0.80, 0.075, D * 0.74), woodRailMat);
+  rail.position.y = railY;
+  rail.castShadow = true;
+  g.add(rail);
+  const legH = railY - 0.0375 + 0.04;
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.115, legH, 0.115), woodLegMat);
+      leg.position.set(sx * L * 0.33, legH / 2, sz * D * 0.33);
+      leg.castShadow = true;
+      g.add(leg);
+    }
+  }
+
+  const p = opts.position || { x: 1.30, z: 0.04 };
+  const rotY = opts.rotY ?? -0.30;
   g.position.set(p.x, 0, p.z);
-  g.rotation.y = opts.rotY ?? -0.80;
+  g.rotation.y = rotY;
   scene.add(g);
-  return { group: g, mesh: shell, width: L, height: H, depth: D, type: 'restCradle', update() {} };
+
+  const c = Math.cos(rotY), s = Math.sin(rotY);
+  const toWorld = (lx, lz) => ({ x: p.x + lx * c + lz * s, z: p.z - lx * s + lz * c });
+
+  return {
+    group: g, mesh: trough, width: L, height: topY + rise, depth: D, type: 'restCradle',
+    topY, rise, halfLen: half,
+    center: { x: p.x, z: p.z },
+    toWorld,
+    // where the pet stands before hopping in (in front of the low side of the trough, toward the room centre)
+    entry: (() => { const w = toWorld(0, D / 2 + 0.36); return w; })(),
+    // a point on the dip surface for a given local x (for the pet's sleep spot)
+    floorAt: (u) => topY + rise * u * u,
+    update() {},
+  };
 }

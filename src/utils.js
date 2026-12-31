@@ -119,6 +119,18 @@ export function pickWeighted(rng, items, weights) {
   return items[items.length - 1];
 }
 
+/* Detached 2D canvases (the tiny dot-grid sources behind our textures) can be hibernated — blanked — by
+   the browser under memory pressure. Every canvas texture registers a painter here so the app can repaint
+   them from code if their pixels ever vanish (called periodically from the render loop). */
+const canvasRedrawers = new Set();
+export function registerCanvasRedraw(fn) {
+  canvasRedrawers.add(fn);
+  return fn;
+}
+export function redrawAllCanvasTextures() {
+  for (const fn of canvasRedrawers) { try { fn(); } catch (e) { /* ignore */ } }
+}
+
 export function makeCanvasTexture(w, h, draw) {
   const canvas = document.createElement('canvas');
   canvas.width = w; canvas.height = h;
@@ -126,5 +138,6 @@ export function makeCanvasTexture(w, h, draw) {
   draw(ctx, w, h);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  registerCanvasRedraw(() => { draw(ctx, w, h); tex.needsUpdate = true; });
   return tex;
 }

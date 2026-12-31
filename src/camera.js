@@ -1,11 +1,8 @@
 import { analyzeLasso } from './photo.js';
 import { clamp, lightenHex } from './utils.js';
-import { analyzeWithAI, templateName, buildObjectGroupAI, setLegacyBuilder, aiCutoutState } from './cutout.js';
-import { buildObjectGroup } from './objects.js';
+import { analyzeWithAI, templateName, ai, aiDebug } from './cutout.js';
 
-/* the cutout module stays decoupled from objects.js — inject the v3 inflate builder once */
-setLegacyBuilder((analysis, opts) => buildObjectGroup(analysis, opts));
-export { templateName, buildObjectGroupAI };
+export { templateName };
 
 /* ==================================================================
    Camera / photo viewfinder overlay with finger-drawn lasso capture.
@@ -16,8 +13,9 @@ export { templateName, buildObjectGroupAI };
    - salience hint: a tiny pet indicator (no text) nods/hops when something vivid is in frame.
 ================================================================== */
 export class CameraCapture {
-  constructor({ onCapture, audio, onOpenChange }) {
+  constructor({ onCapture, onAIResult, audio, onOpenChange }) {
     this.onCapture = onCapture;
+    this.onAIResult = onAIResult;
     this.audio = audio;
     this.onOpenChange = onOpenChange;
     this.overlay = document.getElementById('camera-overlay');
@@ -354,9 +352,12 @@ export class CameraCapture {
     }
     this.audio.play('whoosh');
 
-    // v5 Method A: the crop flies in with the CANVAS cut (instant, offline-safe); the on-device AI
-    // matte (if the model loads at all) refines the silhouette right after, before the object builds.
-    // While the model works, a minimal non-text loading ring pulses at the screen centre.
+    // v6: the placeholder object is spawned RIGHT NOW (with the instant canvas cut) so the room reacts
+    // immediately and an AI refinement that finishes later can always find its placeholder body — the
+    // on-device inference blocks the main thread for a few seconds, which would otherwise delay the
+    // fly-in completion callback past the AI result.
+    try { this.onCapture && this.onCapture(analysis); } catch (err) { console.warn('spawn placeholder failed', err); }
+
     const crop = analysis.cropCanvas;
     let bx0 = 1e9, by0 = 1e9, bx1 = -1e9, by1 = -1e9;
     for (const [x, y] of pts) {
@@ -386,7 +387,6 @@ export class CameraCapture {
       this.points = [];
       this.phase = 'idle';
       this.close();
-      this.onCapture && this.onCapture(analysis);
     };
     let anim = null;
     try {
@@ -399,35 +399,58 @@ export class CameraCapture {
     else setTimeout(finish, 520);
     setTimeout(finish, 900); // safety net
 
-    // AI refinement happens AFTER the fly-in so the toy never feels slower
-    this._aiRefine(srcCanvas, pts);
+    // v6 on-device AI runs right after the fly-in: matte + real object label (progress shown in the badge)
+    this._aiRefine(srcCanvas, pts, analysis);
   }
 
-  /* v5: try the on-device AI matte once per commit; on success rebuild the object with the clean
-     silhouette + its shape template. Failures are silent — the canvas object already exists. */
-  async _aiRefine(srcCanvas, pts) {
+  /* v6: on-device AI pass — ORMBG matte + MobileNetV2 label, then rebuild the object as a semi-dot template.
+     The AI status object (cutout.js `ai`) drives the progress bar / `AI offline · fallback` badge in app.js.
+     On a clean AI matte we re-run analyzeLasso with that matte; on failure the canvas cutout stays and the
+     badge says so (never silent). The refined object replaces this capture's placeholder via onAIResult. */
+  async _aiRefine(srcCanvas, pts, baseAnalysis) {
+    this.lastBase = baseAnalysis;
+    let res = null;
     try {
-      const refined = await analyzeWithAI(srcCanvas, pts, analyzeLasso, {
-        onPhase: (ph) => { if (ph === 'ai') this.showAiRing(true); },
-      });
-      this.showAiRing(false);
-      if (!refined || !refined.aiLoaded || !this.onCapture) return;
-      this.onCapture(refined, { refined: true });
+      res = await analyzeWithAI(srcCanvas, pts, analyzeLasso);
     } catch (err) {
-      this.showAiRing(false);
+      res = { maskCanvas: null, label: null, template: null, cutout: 'canvas-fallback', error: String(err && err.message || err) };
     }
-  }
-
-  /* minimal non-text loading ring while the AI model downloads/runs (no words, ever) */
-  showAiRing(on) {
-    let el = document.getElementById('ai-ring');
-    if (on && !el) {
-      el = document.createElement('div');
-      el.id = 'ai-ring';
-      el.innerHTML = '<i></i>';
-      document.getElementById('camera-overlay').appendChild(el);
+    if (!this.onAIResult || !baseAnalysis) return;
+    let replacement = null;
+    if (res.maskCanvas) {
+      try {
+        const better = analyzeLasso(srcCanvas, pts, { maskCanvas: res.maskCanvas });
+        if (better && better.aiCutout) {
+          better.cutoutMode = 'ai';
+          replacement = better;
+        }
+      } catch (err) { /* keep canvas cutout */ }
     }
-    if (el) el.classList.toggle('on', !!on);
+    const target = replacement || baseAnalysis;
+    target.cutoutMode = replacement ? 'ai' : 'canvas-fallback';
+    if (res.label || res.labelRaw) {
+      target.aiLabel = res.label;
+      target.aiLabelRaw = res.labelRaw;
+      target.aiScore = res.score;
+      target.aiTemplate = res.template;
+    } else if (!replacement) {
+      target.aiLabel = null; target.aiTemplate = null;
+    }
+    if (target.aiTemplate) {
+      target._template = target.aiTemplate;
+      target.templateSource = 'ai-label';
+    } else {
+      target._template = templateName({ ...target, _template: null, aiTemplate: null });
+      target.templateSource = 'shape-heuristic';
+    }
+    try {
+      this.onAIResult(baseAnalysis, replacement || baseAnalysis, res);
+    } catch (err) { console.warn('[nameless-pet] onAIResult failed', err); }
+    this.lastRefine = {
+      hasMask: !!res.maskCanvas, accepted: !!replacement, label: res.label || null,
+      template: target._template || null, templateSource: target.templateSource || null,
+      cutoutMode: target.cutoutMode || null, error: res.error || null,
+    };
   }
 
   /* ------------------------------------------------ light salience hint (saturation + contrast blocks) */
@@ -597,7 +620,9 @@ export class CameraCapture {
       salience: { ...this.salience },
       hasPhoto: !!this.photoImg,
       points: this.points.length,
-      aiCutoutState: aiCutoutState(),
+      aiCutoutState: ai.phase,
+      ai: aiDebug(),
+      lastRefine: this.lastRefine || null,
     };
   }
 }

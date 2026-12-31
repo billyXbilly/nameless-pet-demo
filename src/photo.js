@@ -215,9 +215,10 @@ export function analyzeLasso(srcCanvas, polygon, opts = {}) {
   }
   if (maskCount < 48) return null;
 
-  // v5 Method A: a precomputed (AI) silhouette mask replaces the flood-fill stages when given.
-  // The mask canvas is sampled in this crop's pixel space, so map it through the same bbox/scale.
-  if (opts.maskCanvas && opts.maskCanvas.width > 4 && opts.maskCanvas.height > 4) {
+  // v5/v6: a precomputed (AI) silhouette mask replaces the flood-fill stages when given.
+  // (`_fromMask` marks the recursive re-entry that already carries the plain binary mask — guard it,
+  //  otherwise analyzeLassoWithMask would re-enter this branch forever.)
+  if (!opts._fromMask && opts.maskCanvas && opts.maskCanvas.width > 4 && opts.maskCanvas.height > 4) {
     try {
       const am = document.createElement('canvas');
       am.width = w; am.height = h;
@@ -231,8 +232,9 @@ export function analyzeLasso(srcCanvas, polygon, opts = {}) {
         // inside the loop AND subject on the AI matte — the loop stays the final word on framing
         if (mask[i] && ad[i * 4] > 127) { aiMask[i] = 1; aiCount++; }
       }
-      // accept the AI silhouette only when it kept a sane share of the loop interior
-      if (aiCount >= maskCount * 0.25 && aiCount <= maskCount) {
+      // accept the AI silhouette when it kept a sane share of the loop interior
+      // (loops are usually drawn loosely around an object, so the subject may be well under 25% of the loop).
+      if (aiCount >= Math.max(48, maskCount * 0.06) && aiCount <= maskCount + 8) {
         return analyzeLassoWithMask(srcCanvas, polygon, aiMask, w, h);
       }
     } catch (err) { /* fall through to the pure-canvas pipeline */ }

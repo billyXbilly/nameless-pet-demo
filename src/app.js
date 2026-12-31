@@ -1,7 +1,7 @@
 import './style.css';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { clamp, lerp, easeInOutQuad, easeOutBack, mulberry32, hashString, TAU } from './utils.js';
+import { clamp, lerp, easeInOutQuad, easeOutBack, mulberry32, hashString, TAU, redrawAllCanvasTextures } from './utils.js';
 import { PhysicsWorld } from './physics.js';
 import { Effects } from './effects.js';
 import { ToyAudio } from './audio.js';
@@ -13,14 +13,15 @@ import { baseGenome, deriveGenome, buildCreature } from './genome.js';
 import { CameraCapture } from './camera.js';
 import { GazeCamera } from './gaze.js';
 import { VoiceController } from './voice.js';
-import { PixelFX } from './pixelfx.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { SemidotFX, BG_COLOR, OUTLINE_COLOR, COLOR_ONLY_LAYER } from './semidot.js';
+import { Symbols } from './symbols.js';
+import { subscribeAI, ai, aiDebug } from './cutout.js';
 
-/* ------------------------------------------------------------------ renderer / scene (infinite white studio) */
+/* ------------------------------------------------------------------ renderer / scene (v6 warm beige semi-dot studio) */
 const canvas = document.getElementById('scene');
 let renderer;
 try {
-  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, powerPreference: 'high-performance' });
   if (!renderer || !renderer.getContext()) throw new Error('WebGL context unavailable');
 } catch (err) {
   // v4 WebGL fallback (Andrew P0): show the clean fallback UI instead of a blank white screen
@@ -32,19 +33,18 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.07;
+renderer.toneMapping = THREE.NoToneMapping; // toon palette is authored in display colours
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color('#ffffff');
-scene.fog = new THREE.Fog('#ffffff', 16, 36);
-const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 80);
+scene.background = new THREE.Color(BG_COLOR);
+scene.fog = new THREE.Fog(BG_COLOR, 18, 42);
+const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.3, 40);
 const CAM_BATTLE = { pos: new THREE.Vector3(0, 3.1, 5.7), target: new THREE.Vector3(0, 0.55, 0) };
 function makeHomeCam() {
   const aspect = window.innerWidth / Math.max(1, window.innerHeight);
-  if (aspect < 0.8) return { pos: new THREE.Vector3(0.34, 2.9, 6.8), target: new THREE.Vector3(0.17, 0.42, 0) };
-  if (aspect < 1.15) return { pos: new THREE.Vector3(0.34, 2.5, 5.5), target: new THREE.Vector3(0.14, 0.5, 0) };
-  return { pos: new THREE.Vector3(0.38, 2.55, 5.8), target: new THREE.Vector3(0.12, 0.5, 0) };
+  if (aspect < 0.8) return { pos: new THREE.Vector3(0.42, 2.1, 6.4), target: new THREE.Vector3(0.22, 0.42, 0) };
+  if (aspect < 1.15) return { pos: new THREE.Vector3(0.45, 2.0, 5.6), target: new THREE.Vector3(0.22, 0.42, 0) };
+  return { pos: new THREE.Vector3(0.50, 2.0, 5.25), target: new THREE.Vector3(0.24, 0.42, 0) };
 }
 let CAM_HOME = makeHomeCam();
 camera.position.copy(CAM_HOME.pos);
@@ -61,62 +61,46 @@ controls.maxPolarAngle = 1.5;
 controls.rotateSpeed = 0.85;
 controls.zoomSpeed = 0.9;
 
-// v5 soft studio lighting: RoomEnvironment IBL (via PMREM) so the clay seed AND the inside walls
-// of the U-cradle read as bright, soft, evenly lit matte clay — never harsh dark gray shadow
-let pmremOk = true;
-try {
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  pmrem.compileEquirectangularShader();
-  const roomEnvScene = new RoomEnvironment();
-  scene.environment = pmrem.fromScene(roomEnvScene, 0.04).texture;
-  scene.environmentIntensity = 0.62;
-  pmrem.dispose();
-} catch (err) {
-  // extremely old GPUs: the hemisphere + directional lights alone still give a soft look
-  pmremOk = false;
-  console.warn('[nameless-pet] RoomEnvironment unavailable, falling back to plain lights');
-}
-
-/* ------------------------------------------------------------------ white floor with shadow only */
+/* ------------------------------------------------------------------ v6 beige floor: soft lavender contact shadow (like the pixel sheet) */
 const floor = new THREE.Mesh(
   new THREE.CircleGeometry(18, 72),
-  new THREE.ShadowMaterial({ opacity: 0.14 })
+  new THREE.ShadowMaterial({ color: new THREE.Color('#6E547A'), opacity: 0.24 })
 );
 floor.rotation.x = -Math.PI / 2;
 floor.receiveShadow = true;
 scene.add(floor);
 
-const hemi = new THREE.HemisphereLight('#ffffff', '#efe9df', 1.02);
+/* v6 lighting for the 3-band toon ramp (lights are tuned so a lit surface renders at its own palette hex):
+   warm sky / sandy bounce hemisphere + warm key from upper-left-front (highlight on the upper-left, like the
+   sheet) + a soft cool-warm fill from the right-back. MeshToonMaterial ignores scene.environment. */
+const hemi = new THREE.HemisphereLight('#FFFFFF', '#E8C3AD', 0.72);
 scene.add(hemi);
-const sun = new THREE.DirectionalLight('#fffaf2', 1.9);
-sun.position.set(4.2, 8.5, 4.5);
+const sun = new THREE.DirectionalLight('#FFFDF7', 2.30);
+sun.position.set(-3.6, 6.0, 5.2);
 sun.castShadow = true;
 sun.shadow.mapSize.set(1024, 1024);
 sun.shadow.camera.left = -6.5; sun.shadow.camera.right = 6.5;
 sun.shadow.camera.top = 6.5; sun.shadow.camera.bottom = -6.5;
 sun.shadow.camera.near = 1; sun.shadow.camera.far = 24;
-sun.shadow.bias = -0.0006;
-sun.shadow.normalBias = 0.055;
+sun.shadow.bias = -0.0008;
+sun.shadow.normalBias = 0.05;
 scene.add(sun);
-const fill = new THREE.DirectionalLight('#ffffff', 0.34);
-fill.position.set(-5, 3.5, -4);
+const fill = new THREE.DirectionalLight('#FFF6EC', 0.42);
+fill.position.set(4.5, 2.4, -3.2);
 scene.add(fill);
-// soft frontal key so the face side of the clay seed never falls into shadow
-const key = new THREE.DirectionalLight('#fff6e8', 0.55);
-key.position.set(-1.2, 3.2, 6.2);
-scene.add(key);
 
 const roomGroup = new THREE.Group();
 scene.add(roomGroup);
 
-/* v4: one minimal matte warm-gray U-shaped cradle rest on the floor beside the seed (room prop only —
-   NOT a structure-spawn button; every structure built from fed objects still comes only from those objects) */
+/* v6 U-shaped cradle: mint quilted trough on a wooden bench (room prop; the pet naps inside) */
 const restCradle = buildRestCradle(roomGroup, {});
 let cradleRockT = 0;
 
-/* v5 Semi-Pixel 3D (Never's End style) — OFF (Soft Clay) by default, toggled from the top pill */
-const pixelfx = new PixelFX({ renderer, scene, camera });
-window.__namelessPixel = pixelfx;
+/* v6 native semi-dot renderer: low-res 3-pass render + depth/normal outline composite (see semidot.js) */
+const semidot = new SemidotFX({ renderer, scene, camera, pixelCss: 2 });
+window.__namelessSemidot = semidot;
+semidot.markColorOnly(floor);
+const symbols = new Symbols(scene);
 
 /* ------------------------------------------------------------------ systems */
 const audio = new ToyAudio();
@@ -140,10 +124,12 @@ let showGhost = false;
 let ancestorGhosts = [];
 let ghostGroup = new THREE.Group();
 ghostGroup.visible = false;
+semidot.markColorOnly(ghostGroup);
 scene.add(ghostGroup);
 let elapsed = 0;
 let offlineReport = null;
 let lastVoiceResult = null;
+let texGuardT = 0;
 let shakeAmt = 0;
 
 function addShake(a) { shakeAmt = Math.min(0.5, Math.max(shakeAmt, a)); }
@@ -154,8 +140,9 @@ function observedKey() { return observedBodies().map((b) => b.uid).sort((a, b) =
 
 /* ------------------------------------------------------------------ pet */
 const pet = new Pet({
-  scene, effects, audio, physics,
+  scene, effects, audio, physics, symbols,
   hooks: {
+    getCradle: () => restCradle,
     canBuild: () => observedBodies().length >= 3 && observedKey() !== builtObservedKey,
     requestStructures: () => rebuildStructures(),
     getStructureCenter: () => {
@@ -181,7 +168,6 @@ const pet = new Pet({
 });
 pet.buildGenome(baseGenome((Date.now() % 100000) + 3), 1);
 pet.getCameraPos = () => camera.position.clone();
-pixelfx.collect(scene); // v5: register every clay mesh (toon twin + outline) present at boot
 
 function rebuildStructures(opts = {}) {
   if (structureList.length) {
@@ -203,7 +189,6 @@ function rebuildStructures(opts = {}) {
       }
     };
   }
-  pixelfx.collect(roomGroup);
   const rampStruct = structureList.find((s) => s.ramp);
   physics.ramp = rampStruct ? rampStruct.ramp : null;
   builtObservedKey = observedKey();
@@ -235,9 +220,10 @@ const battle = new SumoBattle({
       document.body.classList.remove('in-battle');
       battleBtn.classList.remove('active');
       animateCamera(CAM_HOME.pos, CAM_HOME.target, 0.9);
+      pet.onReturnFromBattle();
       updateUI();
     },
-    onResult: () => { updateUI(); saveSoon(); },
+    onResult: (result) => { pet.onBattleResult(result); updateUI(); saveSoon(); },
     onShake: (a) => addShake(a),
     getCameraPos: () => camera.position,
   },
@@ -500,7 +486,6 @@ function clearGhosts() {
         if (o.geometry) o.geometry.dispose();
         (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => {
           if (!m) return;
-          if (m.map && m.map.isCanvasTexture) m.map.dispose();
           m.dispose();
         });
       }
@@ -558,6 +543,63 @@ function toggleGhost() {
   updateUI();
 }
 
+/* ------------------------------------------------------------------ v6 AI refinement: swap the lasso placeholder for its AI-refined twin */
+function disposeObjectGroup(g) {
+  if (!g) return;
+  if (g.parent) g.parent.remove(g);
+  g.traverse((o) => {
+    if (o.isMesh) {
+      if (o.geometry) o.geometry.dispose();
+      (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => {
+        if (!m) return;
+        m.dispose();
+      });
+    }
+  });
+}
+
+function rebuildBodyWithAnalysis(body, analysis) {
+  let spec, group;
+  try {
+    spec = buildPhotoObject(analysis, body.spec.id, body.spec.source || 'photo');
+    group = spec.build();
+  } catch (err) {
+    console.warn('[nameless-pet] rebuild after AI failed', err);
+    return;
+  }
+  const pos = body.pos.clone();
+  const yaw = body.yaw;
+  const quat = body.quat.clone();
+  const observed = body.observed;
+  group.position.copy(pos);
+  roomGroup.add(group);
+  const nb = physics.add(spec, group, pos, new THREE.Vector3());
+  nb.yaw = yaw;
+  nb.quat.copy(quat);
+  nb.observed = observed;
+  nb.sleeping = true;
+  nb.onGround = true;
+  nb.scaleT = 1;
+  group.scale.setScalar(1);
+  const oldGroup = body.group;
+  physics.remove(body);
+  disposeObjectGroup(oldGroup);
+  pet.replaceBodyRef && pet.replaceBodyRef(body, nb);
+}
+
+function replaceObjectAfterAI(base, replacement, res) {
+  const body = physics.bodies.find((b) => b.spec.analysis === base && !b.consumed);
+  if (!body) { updateUI(); saveSoon(); return; }
+  // rebuild when the silhouette was re-cut by the AI matte or when the label changed the template
+  const oldTpl = body.spec.template || body.spec._template;
+  const newTpl = replacement._template || oldTpl;
+  const changed = replacement !== base || newTpl !== oldTpl || (replacement.aiLabel || null) !== (body.spec.aiLabel || null)
+    || (replacement.cutoutMode || null) !== (body.spec.cutoutMode || null);
+  if (changed) rebuildBodyWithAnalysis(body, replacement);
+  updateUI();
+  saveSoon();
+}
+
 /* ------------------------------------------------------------------ camera capture (lasso) */
 const cameraCapture = new CameraCapture({
   audio,
@@ -570,6 +612,7 @@ const cameraCapture = new CameraCapture({
       console.warn('object build failed', err);
     }
   },
+  onAIResult: (base, replacement, res) => replaceObjectAfterAI(base, replacement, res),
   onOpenChange: () => { updateUI(); },
 });
 
@@ -753,7 +796,6 @@ const ghostBtn = document.getElementById('btn-history');
 const eggBtn = document.getElementById('btn-generation');
 const cameraBtn = document.getElementById('btn-camera');
 const micBtn = document.getElementById('btn-mic');
-const pixelBtn = document.getElementById('btn-pixel');
 
 // v5: the mic lives in the top pill — bind both mic buttons here (single declaration point)
 for (const b of [micBtn, camMicBtn]) b.addEventListener('click', toggleMic);
@@ -772,15 +814,61 @@ soundBtn.addEventListener('click', () => {
   if (on) audio.play('pop');
 });
 
-/* v5 Semi-Pixel 3D toggle (Never's End style) — instant swap, no reload, no re-allocation */
-function setPixelMode(on) {
-  audio.unlock();
-  pixelfx.setEnabled(!!on);
-  pixelBtn.classList.toggle('active', !!on);
-  pixelBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
-  if (on) audio.play('chime'); else audio.play('pop');
+/* v6 on-device AI status badge (progress bar / result / `AI offline · fallback`) — no silent fallback */
+const aiBadge = document.getElementById('ai-badge');
+const aiBadgeText = aiBadge ? aiBadge.querySelector('.ai-text') : null;
+const aiBadgeBar = aiBadge ? aiBadge.querySelector('.ai-bar b') : null;
+const camAi = document.getElementById('camera-ai');
+const camAiText = camAi ? camAi.querySelector('span') : null;
+const camAiBar = camAi ? camAi.querySelector('b') : null;
+let aiDoneAt = 0;
+
+function aiBadgeInfo(st) {
+  switch (st.phase) {
+    case 'runtime': return { text: 'AI 엔진 준비 중…', pct: null, cls: 'load' };
+    case 'seg-model': return { text: `AI 누끼 모델 준비 ${st.pct ?? 0}%`, pct: st.pct ?? 0, cls: 'load' };
+    case 'segment': return { text: 'AI 누끼 분석 중…', pct: null, cls: 'load' };
+    case 'cls-model': return { text: `사물 인식 모델 준비 ${st.pct ?? 0}%`, pct: st.pct ?? 0, cls: 'load' };
+    case 'classify': return { text: '사물 인식 중…', pct: null, cls: 'load' };
+    case 'done': {
+      const tpl = st.template ? ` → ${st.template}` : '';
+      if (st.cutout === 'ai-matte') return { text: `AI ✓ ${st.label || '누끼'}${tpl}`, pct: 100, cls: 'ok' };
+      return { text: `AI 누끼 offline · fallback${st.label ? ' · ' + st.label : ''}${tpl}`, pct: 100, cls: 'warn' };
+    }
+    case 'failed': return { text: 'AI offline · fallback', pct: null, cls: 'fail' };
+    default: return null;
+  }
 }
-pixelBtn.addEventListener('click', () => setPixelMode(!pixelfx.isEnabled()));
+
+function renderAIStatus(st) {
+  const info = aiBadgeInfo(st);
+  if (!info) {
+    if (aiBadge) aiBadge.classList.add('hidden');
+    if (camAi) camAi.classList.add('hidden');
+    return;
+  }
+  if (st.phase === 'done') aiDoneAt = performance.now();
+  const indeterminate = info.pct == null && info.cls === 'load';
+  for (const [el, txt, bar] of [[aiBadge, aiBadgeText, aiBadgeBar], [camAi, camAiText, camAiBar]]) {
+    if (!el) continue;
+    el.classList.remove('hidden');
+    el.dataset.phase = st.phase;
+    el.dataset.cls = info.cls;
+    if (txt) txt.textContent = info.text;
+    if (bar) {
+      const pct = Math.max(0, Math.min(100, info.pct ?? 0));
+      if (bar === camAiBar) {
+        bar.style.width = info.cls === 'fail' ? '0px' : (info.pct == null ? '54px' : Math.round(54 * pct / 100) + 'px');
+      } else if (info.cls === 'fail') { bar.style.width = '0%'; }
+      else if (indeterminate) { bar.style.width = '38%'; }
+      else bar.style.width = pct + '%';
+    }
+    el.classList.toggle('indet', indeterminate);
+  }
+  // keep the camera overlay chip out of the way when the viewfinder is closed
+  if (camAi && !cameraCapture.isOpen()) camAi.classList.add('hidden');
+}
+if (typeof subscribeAI === 'function') subscribeAI(renderAIStatus);
 
 cameraBtn.addEventListener('click', () => {
   audio.unlock();
@@ -953,6 +1041,7 @@ canvas.addEventListener('webglcontextrestored', () => {
     });
   };
   refresh();
+  redrawAllCanvasTextures();
   setTimeout(refresh, 120);
   setTimeout(refresh, 400);
 }, false);
@@ -967,7 +1056,8 @@ function updateUI() {
   evolveBtn.classList.toggle('dim', pet.state !== 'evolveReady');
   document.body.classList.toggle('in-battle', battle.active);
   document.body.classList.toggle('camera-open', cameraCapture.isOpen());
-  // v5 evolve progress ring: 0→3 collected objects as a subtle arc (no numbers); full at ready
+  if (ai.phase !== 'idle') renderAIStatus(ai);
+  // v6 evolve progress ring: 0→3 collected objects as a subtle arc (no numbers); full at ready
   const collected = Math.min(3, observedBodies().length);
   const dash = 131.9;
   const fillRing = document.querySelector('#btn-evolve .ring-fill');
@@ -986,7 +1076,7 @@ function onResize() {
   camera.updateProjectionMatrix();
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(w, h);
-  pixelfx.setViewport(w, h, renderer.getPixelRatio());
+  semidot.setViewport(w, h, renderer.getPixelRatio());
   CAM_HOME = makeHomeCam();
   if (!battle.active) animateCamera(CAM_HOME.pos, CAM_HOME.target, 0.35);
 }
@@ -996,7 +1086,7 @@ window.addEventListener('resize', onResize);
    localStorage: objects (analysis + crop dataURL), pose, structure, genome, ancestors, pet state, lastSeenAt.
    On reopen, elapsed time since lastSeenAt is simulated: objects moved, unassembled pile 3+ → assembled structure,
    sleep/mood change, evolve-ready. */
-const SAVE_KEY = 'namelessPetV2';
+const SAVE_KEY = 'namelessPetV3';
 let saveTimer = 0;
 let lastSavedAt = 0;
 let lastSig = '';
@@ -1005,8 +1095,11 @@ function serializeAnalysis(a) {
   if (!a) return null;
   const out = {};
   for (const k of Object.keys(a)) {
-    if (k === 'cropCanvas' || k === 'maskCanvas' || k === '_shapeCache' || k === '_derivedMask') continue;
-    out[k] = a[k];
+    if (k === '_template') { out[k] = a[k]; continue; }
+    if (k.startsWith('_')) continue; // caches (canvases, semidot textures) — rebuilt on load
+    const v = a[k];
+    if (v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') out[k] = v;
+    else if (k === 'grid' || k === 'silhouettePx') { try { out[k] = JSON.parse(JSON.stringify(v)); } catch (e) { /* skip */ } }
   }
   return out;
 }
@@ -1064,10 +1157,10 @@ function saveState() {
       rotY: structureList[0].group.rotation.y,
     } : null;
     const data = {
-      version: 2,
+      version: 3,
       lastSeenAt: Date.now(),
       generation, stage, builtObservedKey,
-      pet: { pos: { x: pet.pos.x, z: pet.pos.z }, yaw: pet.yaw, state: pet.state },
+      pet: { pos: { x: pet.pos.x, z: pet.pos.z }, yaw: pet.yaw, state: pet.state, brain: pet.brain ? pet.brain.getState() : null },
       genome: serializeGenome(pet.genome),
       ancestors: pet.ancestors.map(serializeGenome),
       specs, structure, analyses, crops, masks,
@@ -1116,7 +1209,7 @@ async function restoreSaved() {
     if (!raw) return false;
     data = JSON.parse(raw);
   } catch (e) { return false; }
-  if (!data || data.version !== 2) return false;
+  if (!data || data.version !== 3) return false;
 
   // rebuild analysis map + crop canvases (+ v3 silhouette mask canvases)
   const crops = data.crops || {};
@@ -1246,6 +1339,13 @@ async function restoreSaved() {
     pet.yaw = data.pet.yaw ?? 0.15;
   }
   pet.newbornReset();
+  if (data.pet && data.pet.brain && pet.brain) {
+    const b = data.pet.brain;
+    pet.brain.mood = clamp(Number(b.mood) || 0, -1, 1);
+    pet.brain.energy = clamp(Number(b.energy) || 0.8, 0, 1);
+    pet.brain.curiosity = clamp(Number(b.curiosity) || 0.5, 0, 1);
+    pet.brain.boredom = clamp(Number(b.boredom) || 0.1, 0, 1);
+  }
 
   // structure
   if (data.structure && physics.bodies.length >= 3) {
@@ -1331,9 +1431,11 @@ function applyOfflineProgress(elapsedSec) {
   const unabsorbedObserved = observedBodies().length;
   if (elapsedSec > 600) {
     pet._setState('sleep');
+    if (pet.brain) { pet.brain.energy = 1; pet.brain.boredom = 0.25; }
     report.slept = true;
   } else {
     pet._setState('idle');
+    if (pet.brain) { pet.brain.energy = clamp(0.35 + Math.min(0.6, elapsedSec / 500), 0, 1); pet.brain.boredom = clamp(0.2 + elapsedSec / 600, 0, 0.8); }
     if (bodies.length) {
       const b = bodies[bodies.length - 1];
       const ang = rng() * TAU;
@@ -1426,19 +1528,22 @@ function frame(now) {
   }
 
   controls.update();
+  symbols.update(dt);
+  // detached 2D canvases can be hibernated (blanked) by the browser under memory pressure → repaint them from code
+  texGuardT += dt;
+  if (texGuardT > 2.5) { texGuardT = 0; redrawAllCanvasTextures(); }
 
-  pixelfx.collect(scene); // v5: pick up any newly spawned/attached clay meshes (no-op when seen)
   if (shakeAmt > 0.0006) {
     const tt = now * 0.001;
     const sx = (Math.sin(tt * 93.1) + Math.sin(tt * 57.7)) * 0.5 * shakeAmt;
     const sy = (Math.sin(tt * 81.3 + 1.7) + Math.sin(tt * 43.9)) * 0.5 * shakeAmt;
     const sz = Math.sin(tt * 67.1 + 0.6) * 0.4 * shakeAmt;
     camera.position.x += sx; camera.position.y += sy; camera.position.z += sz;
-    pixelfx.render();
+    semidot.render();
     camera.position.x -= sx; camera.position.y -= sy; camera.position.z -= sz;
     shakeAmt *= Math.exp(-7.5 * dt);
   } else {
-    pixelfx.render();
+    semidot.render();
   }
 }
 
@@ -1506,7 +1611,22 @@ window.__namelessPet = {
       hp: battle.active ? battle.getHp() : null,
       glLost: glLostCount,
       sound: audio.enabled,
-      pixelMode: pixelfx.getInfo(),
+      pixelMode: semidot.getInfo(),
+      semidot: semidot.getInfo(),
+      ai: aiDebug(),
+      trait: pet.trait ? { id: pet.trait.id, name: pet.trait.name } : null,
+      brain: pet.brain ? pet.brain.getState() : null,
+      cradleStage: pet.state === 'cradle' && pet.phase ? pet.phase.stage : null,
+      petBaseY: +pet.baseY.toFixed(3),
+      symbols: { active: symbols.items.length, kinds: symbols.items.map((i) => i.kind) },
+      dust: { active: effects.dustP.length },
+      hopY: +pet.hopY.toFixed(3),
+      bg: BG_COLOR, outline: OUTLINE_COLOR,
+      objectModes: bodies.map((b) => ({
+        id: b.spec.id, template: b.spec.template || b.spec._template || null, aiLabel: b.spec.aiLabel || null,
+        aiScore: b.spec.aiScore ?? null, templateSource: b.spec.templateSource || null, cutoutMode: b.spec.cutoutMode || null,
+        colorLayer: b.group.children.length ? b.group.children[0].layers.mask : null,
+      })),
       beg: pet.state === 'beg' ? { active: true, t: +pet.stateT.toFixed(2), reason: pet.phase?.reason || null, stage: pet.phase?.stage || null } : { active: false },
       fps: +fpsAvg.toFixed(1),
       cam: camera.position.toArray().map((v) => +v.toFixed(2)),
@@ -1516,7 +1636,9 @@ window.__namelessPet = {
   },
   _pet: pet, _physics: physics, _battle: battle, _scene: scene, _floor: floor, _sun: sun,
   _camera: camera, _controls: controls, _renderer: renderer, _cameraCapture: cameraCapture, _voice: voice,
-  _gazeCam: gazeCam, _gaze: gaze, _pointer: pointer,
+  _gazeCam: gazeCam, _gaze: gaze, _pointer: pointer, _semidot: semidot, _symbols: symbols, _restCradle: restCradle,
+  _ai: ai, _replaceAI: replaceObjectAfterAI, _rebuildBody: rebuildBodyWithAnalysis,
+  _begControl: (on) => { begArmed = !!on; if (!on) stopBeg(); },
   _save: saveState, _deriveGenome: deriveGenome, _baseGenome: baseGenome,
   _isGlLost: () => renderer.getContext().isContextLost(),
   _setCam(pos, tgt, lock = true) {
@@ -1532,7 +1654,7 @@ window.__namelessPet = {
 
 /* ------------------------------------------------------------------ boot */
 (async function boot() {
-  pixelfx.setViewport(window.innerWidth, window.innerHeight, renderer.getPixelRatio());
+  semidot.setViewport(window.innerWidth, window.innerHeight, renderer.getPixelRatio());
   updateMicUI();
   let restored = false;
   try { restored = await restoreSaved(); } catch (e) { console.warn('restore failed', e); }
