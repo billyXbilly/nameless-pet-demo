@@ -2,9 +2,8 @@ import * as THREE from 'three';
 import {
   clamp, lerp, damp, easeOutCubic, easeOutBack, angleLerp, mulberry32, TAU,
 } from './utils.js';
-import { buildCreature, deriveGenome, R0 } from './genome.js';
-import { makeVirtualObjects } from './objects.js';
-import { toonMat } from './clay.js';
+import { buildCreature, randomGenome } from './genome.js';
+import { matteMat } from './clay.js';
 
 /* ==================================================================
    1:1 sumo battle — long back-and-forth (≥ 15 s), grotesque splatter twist.
@@ -101,10 +100,9 @@ class InkFX {
     this.maxDrops = 96;
     // v4: smooth high-segment teardrop droplets (round bottom, soft tapered tip) instead of faceted icosahedrons
     const geo = makeDropletGeometry(0.04);
-    const mat = toonMat({ color: '#A81C13' });
+    const mat = matteMat({ color: '#A81C13' });
     this.mesh = new THREE.InstancedMesh(geo, mat, this.maxDrops);
     this.mesh.frustumCulled = false;
-    this.mesh.layers.set(1); // color-only: droplets never get an outline shell
     this.dummy = new THREE.Object3D();
     this.drops = [];
     for (let i = 0; i < this.maxDrops; i++) {
@@ -116,7 +114,6 @@ class InkFX {
     this.splatTextures = [makeSplatTexture(11), makeSplatTexture(23), makeSplatTexture(37), makeSplatTexture(59)];
     this.decalGroup = new THREE.Group();
     this.decalGroup.visible = false;
-    this.decalGroup.traverse((o) => o.layers.set(1));
     scene.add(this.decalGroup);
     this.maxDecals = 46;
     this.decals = [];
@@ -128,7 +125,6 @@ class InkFX {
       }));
       m.rotation.x = -Math.PI / 2;
       m.visible = false;
-      m.layers.set(1);
       this.decalGroup.add(m);
       this.decals.push(m);
     }
@@ -276,22 +272,22 @@ class Fighter {
     this.hp = 100;
     this.hpFlash = 0;
 
-    // red bruise / scratch marks hidden until hits accumulate
+    // red bruise / scratch marks hidden until hits accumulate (placed on the actual clay surface)
     this.stainMeshes = [];
-    const gen = genome.body;
-    const a = R0 * gen.sx, bb = R0 * gen.sy, cdim = R0 * gen.sz;
-    const stainMatA = toonMat({ color: '#AB1C13' });
-    const stainMatB = toonMat({ color: '#84130D' });
+    const stainMatA = matteMat({ color: '#AB1C13' });
+    const stainMatB = matteMat({ color: '#84130D' });
+    const surf = this.visual.c.surface;
     for (let i = 0; i < 12; i++) {
       const t = (i + 0.5) / 12;
-      const y = 0.92 - t * 1.9;
+      const y = 0.86 - t * 1.7;
       const th = i * 2.39996 + 1.3;
-      const rr = Math.sqrt(Math.max(0, 1 - y * y * 0.8));
-      let dx = Math.cos(th) * rr, dy = y * 0.8, dz = Math.sin(th) * rr;
-      if (dz > 0.3 && Math.abs(dy) < 0.5) dz = -Math.abs(dz) - 0.3;
+      const rr = Math.sqrt(Math.max(0, 1 - y * y * 0.7));
+      let dx = Math.cos(th) * rr, dy = y * 0.72, dz = Math.sin(th) * rr;
+      if (dz > 0.3 && Math.abs(dy) < 0.45) dz = -Math.abs(dz) - 0.3;
       const d = new THREE.Vector3(dx, dy, dz).normalize();
-      const tt = 1 / Math.sqrt((d.x / a) ** 2 + (d.y / bb) ** 2 + (d.z / cdim) ** 2);
-      const pos = d.clone().multiplyScalar(tt * 0.995);
+      const pos = new THREE.Vector3();
+      try { surf(d, pos); } catch (e) { pos.copy(d).multiplyScalar(this.r); }
+      if (this.visual.c.anchors && this.visual.c.kind === 2) pos.multiplyScalar(0.75);
       const isScratch = i % 4 === 3;
       const m = isScratch
         ? new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.022, 0.02), i % 2 ? stainMatA : stainMatB)
@@ -301,7 +297,6 @@ class Fighter {
       if (!isScratch) m.scale.set(1.15, 0.9, 0.22);
       m.visible = false;
       m.castShadow = false;
-      m.layers.set(1);
       this.visual.c.group.add(m);
       this.stainMeshes.push(m);
     }
@@ -388,11 +383,11 @@ export class SumoBattle {
     // only a hairline rim (also used to show the late shrinking ring). No decorative double rings / marks.
     const g = new THREE.Group();
     // v6: the round plate is a plain warm-cream toon disc (3-band shading + the renderer's outline)
-    const topMat = toonMat({ color: '#FBF4E6' });
-    const sideMat = toonMat({ color: '#EADBC4' });
+    const topMat = matteMat({ color: '#F8F0E1' });
+    const sideMat = matteMat({ color: '#D9CBB4' });
     const top = new THREE.Mesh(new THREE.CylinderGeometry(PLATFORM_R, PLATFORM_R, PLATFORM_Y, 72, 1), [sideMat, topMat, sideMat]);
     top.position.y = PLATFORM_Y / 2;
-    top.receiveShadow = true; top.castShadow = true;
+    top.receiveShadow = false; top.castShadow = false; // no self-shadow artefacts on the plain arena disc
     g.add(top);
     const ring = new THREE.Mesh(
       new THREE.TorusGeometry(RING_R, 0.005, 8, 160),
@@ -400,7 +395,6 @@ export class SumoBattle {
     );
     ring.rotation.x = Math.PI / 2;
     ring.position.y = PLATFORM_Y + 0.004;
-    ring.layers.set(1);
     g.add(ring);
     this.ringMesh = ring;
     // soft faint contact shadow under the plate
@@ -411,7 +405,6 @@ export class SumoBattle {
     halo.rotation.x = -Math.PI / 2;
     halo.position.y = 0.004;
     halo.receiveShadow = true;
-    halo.layers.set(1);
     g.add(halo);
     g.visible = false;
     this.platform = g;
@@ -437,9 +430,7 @@ export class SumoBattle {
 
     // opponent: clean genome built from a virtual object mix (same object-driven pipeline)
     const rng = mulberry32((Date.now() ^ Math.floor(Math.random() * 1e9)) >>> 0);
-    const n = 2 + Math.floor(rng() * 2); // 2–3 virtual objects
-    const virtual = makeVirtualObjects(rng, n);
-    const oppGenome = deriveGenome(virtual, { stage: 1, seed: Math.floor(rng() * 1e9) });
+    const oppGenome = randomGenome(rng);
 
     this.playerGenome = playerGenome;
     const player = new Fighter(playerGenome, -1, this.effects);
@@ -1007,19 +998,15 @@ export class SumoBattle {
       else if (this.state === 'result' && f.cheer > 0) expr = 'deadpan'; // fight over → back to the calm concept dots
       else expr = 'angry';
       if (c.face) {
-        c.face.render({
-          expr,
-          lookX,
-          lookY,
-          eyeOpen: f.falling && !fainted ? 1.25 : 1,
-          eyeWide: 1 + 0.14 * face,
-          smile: this.state === 'result' && f.cheer > 0 ? 1.4 : -0.4,
-          mouthOpen: 0,
-          blush: this.state === 'result' && f.cheer > 0 ? 0.75 : 0.4,
-          tremble: clamp(tremble, 0, 2.2),
-          intensity: clamp(0.35 + 0.65 * face + (f.state === 'windup' || f.state === 'dash' ? 0.15 : 0), 0, 1),
-          t: this.t + this.time + side * 0.7,
-        });
+        const wantExpr = fainted ? 'ko' : (this.state === 'result' && f.cheer > 0) ? 'happy' : 'angry';
+        if (f._faceExpr !== wantExpr) {
+          f._faceExpr = wantExpr;
+          c.face.setExpr(wantExpr, { dur: 0.2 });
+        }
+        c.face.setLook(lookX, lookY);
+        c.face.setTremble(fainted ? 0 : clamp(tremble, 0, 2.0));
+        c.face.setPulse(clamp(0.35 + 0.65 * face + (f.state === 'windup' || f.state === 'dash' ? 0.15 : 0), 0, 1));
+        c.face.update(dt);
       }
 
       if (c.tail) c.tail.rotation.y = Math.sin(this.time * 8 + side) * 0.3 * (0.5 + sp * 0.2);
@@ -1028,10 +1015,10 @@ export class SumoBattle {
       // body emissive: hit flash (crimson) else faint mood glow
       if (f.hitFlash > 0) {
         c.bodyMat.emissive.set('#c81e12');
-        c.bodyMat.emissiveIntensity = f.hitFlash * 1.8;
+        c.bodyMat.emissiveIntensity = f.hitFlash * 0.9;
       } else if (this.state === 'fight' && !f.falling) {
-        c.bodyMat.emissive.set(f.genome.palette.accent);
-        c.bodyMat.emissiveIntensity = 0.03 + (f.lungeFlash > 0 ? 0.16 : 0);
+        c.bodyMat.emissive.set('#fff0d8');
+        c.bodyMat.emissiveIntensity = 0.03 + (f.lungeFlash > 0 ? 0.14 : 0);
       } else {
         c.bodyMat.emissiveIntensity = damp(c.bodyMat.emissiveIntensity, 0, 6, dt);
       }
@@ -1053,7 +1040,7 @@ export class SumoBattle {
       stains: this.fighters.map((f) => f.stains),
       decalsVisible: this.ink.decals.filter((m) => m.visible).length,
       opponentSummary: this.opponent ? this.opponent.genome.summary : null,
-      opponentAttachments: this.opponent ? (this.opponent.genome.attachments || []).length : 0,
+      opponentAttachments: this.opponent ? (this.opponent.genome.features || []).length : 0,
       opponentStats: this.opponent ? Object.fromEntries(Object.entries(this.opponent.stats).map(([k, v]) => [k, +v.toFixed(2)])) : null,
       playerStats: this.player ? Object.fromEntries(Object.entries(this.player.stats).map(([k, v]) => [k, +v.toFixed(2)])) : null,
     };

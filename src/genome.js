@@ -1,515 +1,349 @@
 import * as THREE from 'three';
-import {
-  clamp, lerp, smoothstep, lightenHex, darkenHex, rgbToHex,
-} from './utils.js';
-import { buildObjectGroup } from './objects.js';
-import { FaceTexture, buildFacePatch } from './face.js';
-import { seedPoint } from './seedShape.js';
-import { toonMat } from './clay.js';
-import { traitForGenome, traitForSeed } from './traits.js';
-export { seedPoint } from './seedShape.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { clamp, mulberry32, smoothstep, lumpNoise } from './utils.js';
+import { matteMat } from './clay.js';
+import { CLAY_KINDS, KIND_COUNT, getBodyKind, kindIndex, kindMeta } from './bodies.js';
+import { FaceDecal } from './face.js';
+import { traitForSeed, TRAIT_IDS } from './traits.js';
 
-export const R0 = 0.46;
+/* ================================================================== v7 genome — identity-preserving clay evolution
+   The creature NEVER changes its base silhouette, base clay colour or dot-eye identity:
+     · kind     0..3  (cream seed · blue pebble · yellow grain · green block) — fixed for life
+     · color    the base matte-clay colour of that kind — always >=70% of the body stays this colour
+     · stage    0 clean → 1 one embedded object feature → 2 two features → 3 three features
+     · features[] every absorbed object leaves ONE sculpted, flush EMBEDDED feature (never a floating
+                miniature, never a leaf/sprout):
+                  slot 'side' : embedded clay pad on the flank   (yellow grain: ivory collar band)
+                  slot 'head' : cup-rim / socket ring on top       (yellow grain: small button disc)
+                  slot 'back' : recessed medallion disc on the back
+                Each is tinted with the absorbed object's dominant colour (softened clay tint).
+   Plus a tiny local colour bleed (≤16%) around the feature and a squash-&-stretch absorb beat (pet.js). */
 
-/* ------------------------------------------------------------------ raw colour helpers (sRGB HSV/HSL) */
-function hexRgb(hex) {
-  const v = parseInt(hex.replace('#', ''), 16);
-  return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
-}
-function rgbToHsl(r, g, b) {
-  r /= 255; g /= 255; b /= 255;
-  const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-  const l = (mx + mn) / 2;
-  const d = mx - mn;
-  let h = 0, s = 0;
-  if (d > 1e-6) {
-    s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
-    if (mx === r) h = ((g - b) / d) % 6;
-    else if (mx === g) h = (b - r) / d + 2;
-    else h = (r - g) / d + 4;
-    h /= 6;
-    if (h < 0) h += 1;
-  }
-  return { h, s, l };
-}
-function hslToRgb(h, s, l) {
-  h = ((h % 1) + 1) % 1;
-  const c = (1 - Math.abs(2 * l - 1)) * s;
-  const hp = h * 6;
-  const x = c * (1 - Math.abs((hp % 2) - 1));
-  let r = 0, g = 0, b = 0;
-  if (hp < 1) { r = c; g = x; } else if (hp < 2) { r = x; g = c; } else if (hp < 3) { g = c; b = x; }
-  else if (hp < 4) { g = x; b = c; } else if (hp < 5) { r = x; b = c; } else { r = c; b = x; }
-  const m = l - c / 2;
-  return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
-}
-function hslHex(h, s, l) { const [r, g, b] = hslToRgb(h, s, l); return rgbToHex(r, g, b); }
-function rgbDistHex(a, b) {
-  const A = hexRgb(a), B = hexRgb(b);
-  return (Math.abs(A[0] - B[0]) + Math.abs(A[1] - B[1]) + Math.abs(A[2] - B[2])) / 765;
-}
-function chroma(hex) {
-  const hsl = rgbToHsl(...hexRgb(hex));
-  return hsl.s * (1 - Math.abs(hsl.l - 0.5) * 0.8);
-}
+export const FEATURE_SLOTS = ['side', 'head', 'back'];
+export const MAX_STAGE = 3;
 
-/* ------------------------------------------------------------------ v6 clean base pet (stage 0)
-   Andrew v6 pixel sheet: low chubby mochi-seed, warm cream `#F3E7D2` with `#F0D5B4` shading,
-   width : height ≈ 1.23 : 1, tiny brown feet, no bumps, no arms, no attachments. */
-export const CLEAN_PALETTE = {
-  main: '#F3E7D2', secondary: '#EFD3B4', accent: '#E8C7A6',
-  belly: '#FAF3E5', dark: '#D9B896',
+const IVORY = '#EDE4D5';
+const objColors = (spec) => {
+  const an = spec && spec.analysis ? spec.analysis : (spec || {});
+  const c = (an.colors && an.colors.length ? an.colors : spec && spec.colors) || ['#C9A98C'];
+  return c.filter(Boolean).slice(0, 3);
 };
 
-export function baseGenome(seed = 1) {
-  const trait = traitForSeed(seed);
+export function baseGenome(seed = 1, kind = 0) {
+  const idx = kindIndex(kind);
+  const meta = CLAY_KINDS[idx];
+  const tr = traitForSeed((seed >>> 0) || 1);
   return {
-    seed: seed >>> 0,
-    stage: 0,
-    trait: trait.id,
-    palette: { ...CLEAN_PALETTE },
-    body: {
-      sx: 1.02 * trait.sxMul, sy: 0.83 * trait.syMul, sz: 0.98,
-      faceted: false, roughness: 0.92,
-      gradient: 0, patterns: 0,
-    },
-    morph: { crown: 0, sprout: 0, ridge: 0 },
-    tint: null,
-    tint2: null,
-    patterns: 0,
-    arms: false,
-    patches: [],
-    attachments: [],
-    eye: { r: 0.098, gap: 0.232, asym: 0 },
-    stats: { mass: 0.85, bounce: 0.35, speed: 1.1, reach: 0.06, wobble: 0.12, power: 0.9 },
-    sources: [],
-    summary: 'clean',
-    fingerprint: 'clean',
+    v: 7, kind: idx, seed: seed >>> 0, color: meta.color,
+    stage: 0, features: [],
+    trait: tr.id,
+    stats: baseStats(idx),
+    summary: `${meta.name} · 1단계 · 깨끗한 클레이`,
+    fingerprint: `k${idx}s${(seed >>> 0).toString(36)}`,
   };
 }
 
-/* ------------------------------------------------------------------ colour from the brought objects → soft pastel tint */
-function pastelize(hex, { sMin = 0.16, sMax = 0.50, sMul = 0.78, lBase = 0.70 } = {}) {
-  const hsl = rgbToHsl(...hexRgb(hex));
-  const l = clamp(lBase + (hsl.l - 0.5) * 0.14, 0.64, 0.82);
-  return hslHex(hsl.h, clamp(hsl.s * sMul, sMin, sMax), l);
+function baseStats(idx) {
+  const base = [
+    { power: 0.42, mass: 1.05, speed: 0.42, bounce: 0.30, reach: 0.30, wobble: 0.35 }, // 0 blue pebble
+    { power: 0.68, mass: 1.15, speed: 0.46, bounce: 0.34, reach: 0.30, wobble: 0.30 }, // 1 green block
+    { power: 0.58, mass: 0.78, speed: 0.78, bounce: 0.55, reach: 0.36, wobble: 0.75 }, // 2 yellow grain
+    { power: 0.50, mass: 0.95, speed: 0.55, bounce: 0.45, reach: 0.32, wobble: 0.50 }, // 3 cream seed
+  ][idx] || {};
+  return { ...base };
 }
 
-function paletteFromObjects(objs) {
-  const base = [243, 231, 210]; // v6 warm cream #F3E7D2
-  let r = 0, g = 0, b = 0;
-  for (const o of objs) { const c = hexRgb(o.colors[0]); r += c[0]; g += c[1]; b += c[2]; }
-  r /= objs.length; g /= objs.length; b /= objs.length;
-  const R = lerp(base[0], r, 0.14), G = lerp(base[1], g, 0.14), B = lerp(base[2], b, 0.14);
-  const hsl = rgbToHsl(R, G, B);
-  const main = hslHex(hsl.h, clamp(hsl.s, 0, 0.18), clamp(hsl.l, 0.84, 0.93));
-  const belly = hslHex(hsl.h, clamp(hsl.s * 0.6, 0, 0.10), clamp(hsl.l + 0.05, 0.91, 0.97));
-
-  let dom = objs[0].colors[0], domScore = -1;
-  for (const o of objs) {
-    const sc = chroma(o.colors[0]) * (0.6 + 0.4 * clamp(o.size ?? 0.7, 0.3, 1));
-    if (sc > domScore) { domScore = sc; dom = o.colors[0]; }
-  }
-  let sec = null;
-  for (const o of objs) {
-    for (const c of o.colors) {
-      if (rgbDistHex(dom, c) > 0.10) { sec = c; break; }
-    }
-    if (sec) break;
-  }
-  const domHsl = rgbToHsl(...hexRgb(dom));
-  if (!sec) sec = hslHex((domHsl.h + 0.06) % 1, clamp(domHsl.s * 0.9, 0.18, 0.45), 0.72);
-  if (chroma(dom) < 0.06) dom = hslHex(0.10, 0.18, 0.72);
-
+function featureFromSpec(spec, slot, variant) {
+  const an = spec && spec.analysis ? spec.analysis : {};
+  const colors = objColors(spec);
+  const label = an.aiLabel || spec.aiLabel || (an._template ? String(an._template) : null) || '물건';
   return {
-    main,
-    secondary: pastelize(sec, { sMax: 0.46, lBase: 0.74 }),
-    accent: pastelize(dom, { sMax: 0.52, sMul: 0.88, lBase: 0.64 }),
-    belly,
-    dark: darkenHex(main, 0.12),
-    tint: pastelize(dom, { sMax: 0.50, sMul: 0.82, lBase: 0.68 }),
-    tint2: pastelize(sec, { sMax: 0.44, sMul: 0.74, lBase: 0.76 }),
+    slot, variant,
+    color: colors[0] || '#C9A98C',
+    colors,
+    fingerprint: an.fingerprint || spec.fingerprint || spec.id || ('f' + variant),
+    label,
+    method: spec.method || null,
   };
 }
 
-function makePatches(objs, seed) {
-  const n = objs.length;
-  const patches = [];
+/** evolve: keep kind/colour, accumulate one new embedded feature per absorbed object (max 3) */
+export function deriveGenome(prev, absorbedSpecs = [], opts = {}) {
+  const g = prev ? JSON.parse(JSON.stringify(prev)) : baseGenome(opts.seed ?? 1, opts.kind ?? 0);
+  const idx = kindIndex(g.kind);
+  const meta = CLAY_KINDS[idx];
+  g.stage = clamp(g.stage || 0, 0, MAX_STAGE);
+  g.features = Array.isArray(g.features) ? g.features : [];
+  const specs = (absorbedSpecs || []).filter(Boolean);
+  if (g.stage < MAX_STAGE && specs.length) {
+    const usedSlots = new Set(g.features.map((f) => f.slot));
+    const freeSlots = FEATURE_SLOTS.filter((s) => !usedSlots.has(s));
+    const slot = freeSlots[0] || FEATURE_SLOTS[g.stage % FEATURE_SLOTS.length];
+    const spec = specs[specs.length - 1]; // the newest absorbed object shapes this stage
+    g.features.push(featureFromSpec(spec, slot, g.stage));
+    g.stage += 1;
+    // stats grow a little with each absorbed object (object-driven battle strength)
+    const an = spec.analysis || {};
+    const soft = clamp(an.softness ?? 0.5, 0, 1), el = clamp(an.elasticity ?? 0.3, 0, 1);
+    g.stats = g.stats || baseStats(idx);
+    g.stats.mass = +(g.stats.mass + 0.06 * (an.mass ?? 1) / 1.2).toFixed(3);
+    g.stats.power = +(g.stats.power + 0.10 + soft * 0.06).toFixed(3);
+    g.stats.bounce = +(g.stats.bounce + el * 0.07).toFixed(3);
+    g.stats.speed = +(g.stats.speed + 0.03).toFixed(3);
+    g.stats.wobble = +(g.stats.wobble + 0.04).toFixed(3);
+  }
+  const last = g.features[g.features.length - 1];
+  g.summary = `${meta.name} · ${g.stage + 1}단계 · ` + (g.features.length
+    ? g.features.map((f) => `${f.slot === 'side' ? '옆' : f.slot === 'head' ? '위' : '뒤'}:${f.label}`).join(' + ')
+    : '깨끗한 클레이');
+  g.fingerprint = `${g.fingerprint.split('|')[0]}|${g.stage}|${g.features.map((f) => f.fingerprint).join(',')}`;
+  void last;
+  return g;
+}
+
+/** switch the creature's clay body kind while keeping its evolution features */
+export function switchKind(genome, kind) {
+  const idx = kindIndex(kind);
+  const g = genome ? JSON.parse(JSON.stringify(genome)) : baseGenome(1, idx);
+  g.kind = idx;
+  g.color = CLAY_KINDS[idx].color;
+  const meta = CLAY_KINDS[idx];
+  g.summary = `${meta.name} · ${(g.stage || 0) + 1}단계 · ` + ((g.features || []).length
+    ? g.features.map((f) => `${f.slot === 'side' ? '옆' : f.slot === 'head' ? '위' : '뒤'}:${f.label}`).join(' + ')
+    : '깨끗한 클레이');
+  return g;
+}
+
+/** opponent genome for the battle arena (random kind + 1–2 synthetic absorbed-object features) */
+export function randomGenome(rng = Math.random) {
+  const kind = Math.floor(rng() * KIND_COUNT);
+  const seed = Math.floor(rng() * 1e9) >>> 0;
+  const g = baseGenome(seed, kind);
+  const palette = [
+    ['#C96F4A', '#E0A47A'], ['#6E8FB8', '#A9C0DA'], ['#D8B25E', '#EBD79B'],
+    ['#8E9E7A', '#BEC8AC'], ['#9C7BA8', '#C6AFD0'], ['#B85F5F', '#DBA3A3'],
+  ];
+  const n = 1 + Math.floor(rng() * 2);
   for (let i = 0; i < n; i++) {
-    const y = 1 - (2 * (i + 0.5)) / Math.max(1, n + 0.6);
-    const r = Math.sqrt(Math.max(0, 1 - y * y));
-    const theta = i * 2.399963 + (seed % 997) * 0.01;
-    let dx = Math.cos(theta) * r, dy = y * 0.85 + 0.05, dz = Math.sin(theta) * r;
-    if (dz > 0.28 && Math.abs(dy) < 0.62) dz = -Math.abs(dz) - 0.25;
-    const len = Math.hypot(dx, dy, dz) || 1;
-    dx /= len; dy /= len; dz /= len;
-    patches.push({ dir: [dx, dy, dz], color: objs[i].colors[0], strength: 0.5 });
+    const pal = palette[Math.floor(rng() * palette.length)];
+    g.features.push({
+      slot: FEATURE_SLOTS[g.features.length % FEATURE_SLOTS.length],
+      variant: i, color: pal[0], colors: pal, fingerprint: 'opp' + seed + '_' + i,
+      label: ['머그', '병', '돌', '열매'][Math.floor(rng() * 4)], method: 'demo',
+    });
+    g.stage += 1;
   }
-  return patches;
+  g.stage = Math.min(MAX_STAGE, g.stage);
+  const tr = TRAIT_IDS[Math.floor(rng() * TRAIT_IDS.length)];
+  g.trait = tr;
+  g.stats.power += 0.05 + rng() * 0.1;
+  g.summary = `${CLAY_KINDS[kind].name} · ${g.stage + 1}단계 경쟁자`;
+  return g;
 }
 
-/* ------------------------------------------------------------------ object-driven genome derivation */
-export function deriveGenome(objects, opts = {}) {
-  const list = (objects || [])
-    .filter((o) => o && o.colors && o.colors.length)
-    .slice()
-    .sort((a, b) => String(a.fingerprint || a.id).localeCompare(String(b.fingerprint || b.id)));
-  if (!list.length) return baseGenome(opts.seed ?? 7);
-  const stage = opts.stage ?? 1;
-  const key = list.map((o) => o.fingerprint || o.id).join('|');
-  const seed = (opts.seed ?? 0) ? ((opts.seed ^ (hashStr(key) || 0)) >>> 0) : hashStr(key);
-  const trait = traitForSeed(seed);
-  const n = list.length;
-
-  let aspectSum = 0, elongSum = 0, circSum = 0, spikeSum = 0, fillSum = 0, brightSum = 0, satSum = 0;
-  let sizeSum = 0, massSum = 0, elSum = 0, softSum = 0, lenSum = 0, salSum = 0;
-  for (const o of list) {
-    const aspect = clamp(o.aspect ?? o.analysis?.aspect ?? 1, 0.4, 2.6);
-    aspectSum += aspect;
-    elongSum += clamp(o.elongation ?? Math.max(aspect, 1 / aspect), 1, 3);
-    circSum += clamp(o.roundness ?? o.circularity ?? 0.5, 0, 1);
-    spikeSum += clamp(o.spikiness ?? 0, 0, 1);
-    fillSum += clamp(o.fillRatio ?? o.analysis?.fillRatio ?? 0.6, 0, 1);
-    brightSum += clamp(o.brightness ?? o.analysis?.brightness ?? 0.5, 0, 1);
-    satSum += clamp(o.saturation ?? o.analysis?.saturation ?? 0.45, 0, 1);
-    sizeSum += clamp(o.size ?? 0.72, 0.3, 1.2);
-    massSum += clamp(o.mass ?? 0.8, 0.2, 2.2);
-    elSum += clamp(o.elasticity ?? 0.2, 0, 1);
-    softSum += clamp(o.softness ?? 0.4, 0, 1);
-    lenSum += clamp(o.length ?? 0, 0, 1);
-    salSum += clamp(o.salience ?? 0.5, 0, 1);
+/* ---------------------------------------------------------------- feature meshes (embedded clay) */
+function featureHolder(anchor, alignAxis = 'y') {
+  const holder = new THREE.Group();
+  holder.position.copy(anchor.pos);
+  if (alignAxis === 'y') {
+    holder.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), anchor.normal.clone().normalize());
+  } else if (alignAxis === 'z') {
+    holder.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), anchor.axis.clone().normalize());
   }
-  const avgAspect = aspectSum / n;
-  const avgElong = elongSum / n;
-  const avgCirc = circSum / n;
-  const avgSpike = spikeSum / n;
-  const avgFill = fillSum / n;
-  const avgBright = brightSum / n;
-  const avgSat = satSum / n;
-  const avgSize = sizeSum / n;
-  const avgMass = massSum / n;
-  const avgEl = elSum / n;
-  const avgSoft = softSum / n;
-  const avgLen = lenSum / n;
+  return holder;
+}
 
-  // ---- v6 proportions: always a low chubby mochi-seed, width:height 1.13–1.36 : 1
-  const widthFactor = clamp((avgAspect - 1) * 0.52, -0.24, 0.28);
-  const scaleUp = clamp(1 + Math.min(0.07, (n - 1) * 0.022) + (avgSize - 0.74) * 0.22, 0.93, 1.14);
-  const ratio = clamp(1.23 + widthFactor * 0.30, 1.13, 1.36);
-  const sx = clamp((1.02 + widthFactor * 0.30) * scaleUp * trait.sxMul, 0.82, 1.26);
-  const sy = clamp((sx / ratio) * trait.syMul, 0.62, 1.08);
-  const sz = clamp((0.98 + widthFactor * 0.26) * scaleUp, 0.78, 1.18);
-  const roughness = 0.92;
+function buildFeature(f, kd, kindIdx, i) {
+  const slot = f.slot;
+  if (!kd.anchors[slot]) return null;
+  const anchor = kd.anchors[slot];
+  const raw = new THREE.Color(f.color || (f.colors && f.colors[0]) || '#C9A98C');
+  const soft = raw.clone().lerp(new THREE.Color('#EDE4D5'), 0.14);
+  const softHex = '#' + soft.getHexString();
+  const darkHex = '#' + raw.clone().lerp(new THREE.Color('#6E665E'), 0.35).getHexString();
+  const ivory = IVORY;
+  const colorScale = clamp(kd.height / 0.72, 0.7, 1.18);
 
-  const palette = paletteFromObjects(list);
-  const patterns = clamp(0.42 + 0.14 * n, 0.42, 0.95);
-  const gradient = clamp(0.66 + 0.12 * n, 0.66, 0.96);
-  const patches = makePatches(list, seed);
+  let holder, meshes = [];
 
-  const tallK = clamp((avgElong - 1.1) * 1.3, 0, 1);
-  const crown = clamp(0.42 + 0.34 * tallK + 0.14 * clamp(1 - avgAspect, 0, 1) + 0.04 * n, 0.36, 1);
-  const sprout = clamp(0.30 + avgLen * 0.58 + avgSpike * 0.34 + 0.06 * n, 0.30, 1);
-  const ridge = clamp(0.32 + avgFill * 0.50 + avgSoft * 0.24 + 0.05 * n, 0.32, 1);
-  const morph = { crown: +crown.toFixed(2), sprout: +sprout.toFixed(2), ridge: +ridge.toFixed(2) };
+  if (slot === 'side' && kindIdx === 2) {
+    // YELLOW GRAIN: ivory collar band wrapped around the neck
+    holder = featureHolder(anchor, 'z');
+    const bandMat = matteMat({ color: '#' + new THREE.Color(ivory).lerp(raw, 0.10).getHexString() });
+    const g = new THREE.TorusGeometry(0.198, 0.052, 16, 44);
+    g.scale(1, 1, 1.9); // wider along the neck axis
+    const m = new THREE.Mesh(g, bandMat);
+    holder.add(m); meshes.push(m);
+  } else if (slot === 'head' && kindIdx === 2) {
+    // YELLOW GRAIN: small embedded button disc on the head-top
+    holder = featureHolder(anchor, 'y');
+    holder.position.addScaledVector(anchor.normal, -0.006);
+    const discMat = matteMat({ color: softHex });
+    const rimMat = matteMat({ color: ivory });
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.06, 0.026, 28), discMat);
+    disc.position.y = 0.004; holder.add(disc); meshes.push(disc);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.062, 0.016, 12, 32), rimMat);
+    rim.rotation.x = Math.PI / 2; rim.position.y = 0.012; holder.add(rim); meshes.push(rim);
+  } else if (slot === 'head') {
+    // cup-rim / recessed socket ring lying flush on the top of the body
+    holder = featureHolder(anchor, 'y');
+    holder.position.addScaledVector(anchor.normal, -0.012);
+    const green = kindIdx === 1;
+    const rimHex = green
+      ? '#' + new THREE.Color('#9BA3A9').lerp(raw, 0.35).getHexString()
+      : '#' + new THREE.Color(ivory).lerp(raw, 0.06).getHexString();
+    const rimMat = matteMat({ color: rimHex });
+    const innerMat = matteMat({ color: green ? darkHex : '#' + new THREE.Color(ivory).lerp(new THREE.Color('#8A8174'), 0.45).getHexString() });
+    const R = (green ? 0.105 : 0.115) * colorScale;
+    const tube = 0.032 * colorScale;
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(R, tube, 16, 40), rimMat);
+    rim.rotation.x = Math.PI / 2; rim.position.y = 0.014; holder.add(rim); meshes.push(rim);
+    const fill = new THREE.Mesh(new THREE.CylinderGeometry(R - tube * 0.55, R - tube * 0.55, 0.022, 36), innerMat);
+    fill.position.y = -0.006; holder.add(fill); meshes.push(fill);
+  } else if (slot === 'side') {
+    // embedded clay pad on the flank (obj colour, flush, half sunk)
+    holder = featureHolder(anchor, 'y');
+    holder.position.addScaledVector(anchor.normal, -0.022);
+    const dims = { 0: [0.34, 0.24], 1: [0.24, 0.20], 3: [0.30, 0.23] }[kindIdx] || [0.26, 0.2];
+    const padMat = matteMat({ color: softHex });
+    const pad = new THREE.Mesh(new RoundedBoxGeometry(dims[0], 0.04, dims[1], 4, 0.04), padMat);
+    pad.position.y = 0.004; holder.add(pad); meshes.push(pad);
+  } else {
+    // back medallion: ivory ring + recessed clay disc
+    holder = featureHolder(anchor, 'y');
+    holder.position.addScaledVector(anchor.normal, -0.010);
+    const rimMat = matteMat({ color: '#' + new THREE.Color(ivory).lerp(raw, 0.08).getHexString() });
+    const discMat = matteMat({ color: softHex });
+    const R = 0.082 * colorScale;
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(R, 0.02 * colorScale, 12, 36), rimMat);
+    rim.rotation.x = Math.PI / 2; rim.position.y = 0.01; holder.add(rim); meshes.push(rim);
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(R - 0.012, R - 0.012, 0.022, 30), discMat);
+    disc.position.y = -0.004; holder.add(disc); meshes.push(disc);
+  }
 
-  const SLOT_ORDER = ['head', 'side', 'back'];
-  const attachments = list.map((o, i) => {
-    const slot = SLOT_ORDER[i % 3];
-    const variant = Math.floor(i / 3) % 2;
-    const target = slot === 'head' ? 0.32 : slot === 'side' ? 0.28 : 0.25;
-    const size = Math.max(0.3, o.size || 0.72);
-    const scale = clamp(target / size, 0.2, 0.86) * (slot === 'back' ? 0.9 : 1) * (variant ? 0.82 : 1);
-    return {
-      slot,
-      variant,
-      scale: +scale.toFixed(3),
-      fingerprint: o.fingerprint || o.id,
-      colors: o.colors.slice(),
-      analysis: o.analysis || null,
-    };
-  });
-
-  const stats = {
-    mass: clamp(0.55 + avgMass * 0.55 + n * 0.08, 0.5, 2.1),
-    bounce: clamp(0.22 + avgEl * 0.55, 0.15, 0.95),
-    speed: clamp(1.35 - avgMass * 0.32 + avgEl * 0.35, 0.6, 1.85),
-    reach: clamp(0.06 + avgLen * 0.22 + avgSpike * 0.2, 0.04, 0.5),
-    wobble: clamp(0.1 + avgLen * 0.2 + avgSpike * 0.25, 0.05, 0.65),
-    power: clamp(0.8 + avgMass * 0.35 + n * 0.05, 0.6, 1.6),
-  };
-
-  const eyeR = clamp(0.096 + (avgCirc - 0.5) * 0.016, 0.09, 0.11);
-  const gap = clamp(0.232 + widthFactor * 0.03, 0.205, 0.262);
-
-  const summary = `${n} object${n > 1 ? 's' : ''} · ${avgAspect < 0.85 ? 'tall' : avgAspect > 1.2 ? 'wide' : 'round'} seed ${sx.toFixed(2)}×${sy.toFixed(2)} · tint ${palette.tint} · slots ${attachments.map((a) => a.slot).join('/')}`;
-
+  for (const m of meshes) { m.castShadow = true; m.receiveShadow = true; }
   return {
-    seed,
-    stage,
-    trait: trait.id,
-    palette,
-    tint: palette.tint,
-    tint2: palette.tint2,
-    morph,
-    body: {
-      sx: +sx.toFixed(3), sy: +sy.toFixed(3), sz: +sz.toFixed(3),
-      faceted: false, roughness: +roughness.toFixed(3),
-      gradient: +gradient.toFixed(3), patterns: +patterns.toFixed(3),
-    },
-    patterns: +patterns.toFixed(3),
-    arms: false,
-    patches,
-    attachments,
-    eye: { r: +eyeR.toFixed(3), gap: +gap.toFixed(3), asym: 0.015 },
-    stats,
-    sources: list.map((o) => ({
-      id: o.id, fingerprint: o.fingerprint || o.id, shape: o.shape,
-      colors: o.colors.slice(), aspect: o.aspect, size: o.size,
-      aiLabel: o.analysis?.aiLabel || null, template: o.analysis?._template || null,
-    })),
-    summary,
-    fingerprint: key,
+    holder, slot, index: i, label: f.label,
+    basePos: holder.position.clone(), baseQuat: holder.quaternion.clone(),
+    swayX: 0, swayZ: 0, velX: 0, velZ: 0,
   };
 }
 
-function hashStr(s) {
-  let h = 2166136261 >>> 0;
-  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
-  return h >>> 0;
+/* ---------------------------------------------------------------- tiny stubby limb geometry (shared) */
+let _limbGeo = null;
+function limbGeometry() {
+  if (_limbGeo) return _limbGeo;
+  const g = new THREE.SphereGeometry(1, 18, 14);
+  const n = g.attributes.position.count;
+  const col = new Float32Array(n * 3);
+  for (let i = 0; i < n * 3; i++) col[i] = 0.88; // a touch deeper than the body clay, like the reference nubs
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  _limbGeo = g;
+  return g;
 }
 
-function normalizeSlot(slot) {
-  if (slot === 'head' || slot === 'side' || slot === 'back') return slot;
-  if (slot === 'top') return 'head';
-  if (slot === 'back' || slot === 'badge') return 'back';
-  return 'side';
-}
-
-function normalizeMorph(genome) {
-  if (genome.morph && typeof genome.morph === 'object') {
-    return {
-      crown: clamp(genome.morph.crown || 0, 0, 1),
-      sprout: clamp(genome.morph.sprout || 0, 0, 1),
-      ridge: clamp(genome.morph.ridge || 0, 0, 1),
-    };
-  }
-  if (genome.stage > 0) return { crown: 0.6, sprout: 0.55, ridge: 0.55 };
-  return { crown: 0, sprout: 0, ridge: 0 };
-}
-
-/* ------------------------------------------------------------------ Creature mesh builder (v6 toon) */
+/* ---------------------------------------------------------------- creature builder */
 export function buildCreature(genome) {
-  const pal = genome.palette || CLEAN_PALETTE;
-  const trait = traitForGenome(genome);
-  const b0 = genome.body || { sx: 1.02, sy: 0.83, sz: 0.98, gradient: 0 };
-  const b = {
-    sx: b0.sx ?? 1.02, sy: b0.sy ?? 0.83, sz: b0.sz ?? 0.98,
-    gradient: b0.gradient ?? 0,
-  };
-  const eye = genome.eye || { r: 0.098, gap: 0.232 };
-  const morph = normalizeMorph(genome);
-  const stage = genome.stage || 0;
+  const idx = kindIndex(genome.kind);
+  const kd = getBodyKind(idx);
+  const meta = kindMeta(idx);
+  const trait = traitForSeed(genome.seed ?? 1);
   const group = new THREE.Group();
-  const sx = b.sx, sy = b.sy, sz = b.sz;
-  const a = R0 * sx, bb = R0 * sy, c = R0 * sz;
 
-  /* ---- seed body ---- */
-  const segW = 76;
-  const segH = 56;
-  const bodyGeo = new THREE.SphereGeometry(R0, segW, segH);
-  const pos = bodyGeo.attributes.position;
-  const p = new THREE.Vector3();
+  const baseColor = new THREE.Color(genome.color || meta.color);
+  const bodyMat = matteMat({ color: baseColor.clone(), vertexColors: true, emissive: '#fff0d8', emissiveIntensity: 0 });
 
-  const grad = clamp(b.gradient || 0, 0, 1);
-  const cMain = new THREE.Color(pal.main || CLEAN_PALETTE.main);
-  const cBelly = new THREE.Color(pal.belly || CLEAN_PALETTE.belly);
-  const cBase = new THREE.Color(pal.secondary || CLEAN_PALETTE.secondary);
-  const tintHex = genome.tint || pal.accent || pal.secondary || CLEAN_PALETTE.accent;
-  const tint2Hex = genome.tint2 || pal.secondary || CLEAN_PALETTE.secondary;
-  const cTint = new THREE.Color(tintHex);
-  const cTint2 = new THREE.Color(tint2Hex);
-
-  const cleanColors = new Float32Array(pos.count * 3);
-  const finalColors = new Float32Array(pos.count * 3);
-  const tmp = new THREE.Color();
-  for (let i = 0; i < pos.count; i++) {
-    const nx = pos.getX(i) / R0, ny = pos.getY(i) / R0, nz = pos.getZ(i) / R0;
-    const len = Math.hypot(nx, ny, nz) || 1;
-    const dx = nx / len, dy = ny / len, dz = nz / len;
-    p.set(dx, dy, dz);
-    seedPoint(p, a, bb, c, morph, p);
-    pos.setXYZ(i, p.x, p.y, p.z);
-
-    // warm cream body with a whisper of belly light low on the front; the toon bands do the rest
-    tmp.copy(cMain);
-    tmp.lerp(cBelly, Math.pow(clamp((-dy - 0.02) / 1.0, 0, 1), 1.4) * 0.42 * clamp(dz + 0.55, 0, 1));
-    const baseK = Math.pow(clamp((-dy - 0.30) / 0.70, 0, 1), 1.5) * 0.45;
-    tmp.lerp(cBase, baseK);
-    cleanColors[i * 3] = tmp.r; cleanColors[i * 3 + 1] = tmp.g; cleanColors[i * 3 + 2] = tmp.b;
-
-    if (grad > 0) {
-      const topK = smoothstep(0.0, 0.95, dy + 0.14 * Math.max(0, dz));
-      const backK = Math.pow(Math.max(0, -dz), 1.25) * (0.30 + 0.70 * smoothstep(-0.45, 0.55, dy));
-      const kMain = clamp(Math.max(topK, backK * 0.96), 0, 1) * grad * 0.90;
-      tmp.lerp(cTint, kMain);
-      const rimK = Math.exp(-Math.pow((dy - 0.86) / 0.17, 2)) * 0.55 + Math.pow(Math.max(0, -dz), 2.4) * 0.28;
-      tmp.lerp(cTint2, clamp(rimK, 0, 1) * grad * 0.52);
-    }
-    finalColors[i * 3] = tmp.r; finalColors[i * 3 + 1] = tmp.g; finalColors[i * 3 + 2] = tmp.b;
+  const features = [];
+  for (const f of genome.features || []) {
+    const node = buildFeature(f, kd, idx, features.length);
+    if (node) features.push(node);
   }
-  bodyGeo.setAttribute('color', new THREE.BufferAttribute(finalColors.slice(), 3));
-  bodyGeo.computeVertexNormals();
-  {
-    const nrm = bodyGeo.attributes.normal;
-    for (let j = 0; j <= segH; j++) {
-      const i0 = j * (segW + 1), i1 = i0 + segW;
-      const nx = nrm.getX(i0) + nrm.getX(i1), ny = nrm.getY(i0) + nrm.getY(i1), nz = nrm.getZ(i0) + nrm.getZ(i1);
-      const l = Math.hypot(nx, ny, nz) || 1;
-      nrm.setXYZ(i0, nx / l, ny / l, nz / l);
-      nrm.setXYZ(i1, nx / l, ny / l, nz / l);
+
+  const bodyMeshes = [];
+  for (const part of kd.meshes) {
+    const geo = part.geo.clone();
+    const pos = geo.attributes.position;
+    const nV = pos.count;
+    const colors = new Float32Array(nV * 3);
+    const h = kd.height;
+    for (let i = 0; i < nV; i++) {
+      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+      const t = clamp((y + h / 2) / Math.max(0.01, h), 0, 1);
+      let mul = 0.895 + 0.105 * smoothstep(0.0, 0.34, t);
+      mul += lumpNoise(x * 4.2, y * 4.2, z * 4.2, 5 + idx) * 0.012;
+      let r = mul, g = mul, b = mul;
+      // tiny local colour bleed around each embedded feature (keeps >=84% of the body pure base colour)
+      for (const node of features) {
+        const p = node.basePos;
+        const d = Math.hypot(x - p.x, y - p.y, z - p.z);
+        const reach = 0.34;
+        if (d < reach) {
+          const k = Math.pow(1 - d / reach, 2) * 0.16;
+          const fc = new THREE.Color(node.color || '#C9A98C');
+          r *= 1 + (clamp(fc.r / Math.max(0.02, baseColor.r), 0.6, 1.5) - 1) * k;
+          g *= 1 + (clamp(fc.g / Math.max(0.02, baseColor.g), 0.6, 1.5) - 1) * k;
+          b *= 1 + (clamp(fc.b / Math.max(0.02, baseColor.b), 0.6, 1.5) - 1) * k;
+        }
+      }
+      colors[i * 3] = clamp(r, 0, 1.3); colors[i * 3 + 1] = clamp(g, 0, 1.3); colors[i * 3 + 2] = clamp(b, 0, 1.3);
     }
-    nrm.needsUpdate = true;
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    const mesh = new THREE.Mesh(geo, bodyMat);
+    mesh.castShadow = true; mesh.receiveShadow = true;
+    group.add(mesh);
+    bodyMeshes.push(mesh);
   }
-  bodyGeo.computeBoundingBox();
-  const box = bodyGeo.boundingBox;
-  const yMin = box.min.y, yMax = box.max.y;
-  const footLift = 0.088;
-  const bodyCenterY = -yMin + footLift;
-  const height = (yMax - yMin) + footLift;
+  // attach colour to feature nodes for the bleed math above (feature colors stored on node)
+  for (let i = 0; i < features.length; i++) {
+    const fdef = (genome.features || [])[i];
+    features[i].color = fdef ? (fdef.color || (fdef.colors && fdef.colors[0])) : null;
+  }
 
-  const bodyMat = toonMat({ vertexColors: true, emissive: '#ffcf8a', emissiveIntensity: 0 });
-  const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
-  bodyMesh.castShadow = true; bodyMesh.receiveShadow = true;
-  group.add(bodyMesh);
-
-  /* ---- 2D face decal (unlit, crisp, color-only layer so the outline pass never draws on it) ---- */
-  const face = new FaceTexture({ eye, body: { a, b: bb, c, morph } });
-  const faceGeo = buildFacePatch(a, bb, c, face, { offset: 1.012, morph });
-  const faceMat = new THREE.MeshBasicMaterial({
-    map: face.texture, transparent: true, depthWrite: false, side: THREE.DoubleSide,
-    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+  const face = new FaceDecal({
+    surface: kd.surface, faceSpec: kd.face,
+    centerRef: kd.headCenter || null,
   });
-  const faceMesh = new THREE.Mesh(faceGeo, faceMat);
-  faceMesh.renderOrder = 3;
-  faceMesh.castShadow = false;
-  faceMesh.receiveShadow = false;
-  faceMesh.layers.set(1);
-  group.add(faceMesh);
+  group.add(face.mesh);
 
-  /* ---- two short chubby brown feet tucked under the heavy bottom (trait sets the stance width) ---- */
-  const feetMat = toonMat({ color: stage === 0 ? '#DE9E62' : darkenHex(pal.main || CLEAN_PALETTE.main, 0.02) });
-  const footR = 0.072, footLen = 0.03;
-  const footGeo = new THREE.CapsuleGeometry(footR, footLen, 8, 14);
-  const footGap = (trait.footGap ?? 0.19) * (sx / 1.02);
-  for (const side of [-1, 1]) {
-    const foot = new THREE.Mesh(footGeo, feetMat);
-    foot.position.set(side * footGap, -bodyCenterY + footR + footLen / 2 - 0.002, 0.265 * sz);
-    foot.rotation.x = -0.26;
-    foot.rotation.z = side * -0.05;
-    foot.castShadow = true;
-    foot.receiveShadow = true;
-    group.add(foot);
-  }
-
-  const arms = [];
-
-  /* ---- sprout stub from morph (deterministic, from object properties) ---- */
-  if (stage > 0 && morph.sprout > 0.02) {
-    const sp = clamp(morph.sprout, 0, 1);
-    const baseDir = new THREE.Vector3(0.78, 0.44, -0.22).normalize();
-    const P0 = seedPoint(baseDir, a, bb, c, morph);
-    const sprout = new THREE.Group();
-    sprout.position.copy(P0).addScaledVector(baseDir, -0.03);
-    const growDir = baseDir.clone().multiplyScalar(0.62).add(new THREE.Vector3(0.10, 1.0, -0.12)).normalize();
-    sprout.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), growDir);
-    const stemLen = 0.10 + 0.15 * sp;
-    const stemMat = toonMat({ color: '#9C7A58' });
-    const stem = new THREE.Mesh(new THREE.CapsuleGeometry(0.016, stemLen, 4, 8), stemMat);
-    stem.position.y = stemLen / 2 + 0.01;
-    stem.castShadow = true;
-    sprout.add(stem);
-    const leafMat = toonMat({ color: '#' + new THREE.Color('#8FBF77').lerp(cTint, 0.30).getHexString() });
-    const leafGeo = new THREE.SphereGeometry(0.055, 10, 8);
-    for (const [ang, sc] of [[0.85, 1.0], [-0.7, 0.78]]) {
-      const leaf = new THREE.Mesh(leafGeo, leafMat);
-      leaf.scale.set(0.42 * sc, 1.45 * sc, 0.22 * sc);
-      leaf.position.set(Math.sin(ang) * 0.075 * sc, stemLen + 0.055 + Math.cos(ang) * 0.035, -0.015);
-      leaf.rotation.z = -ang * 0.9;
-      leaf.rotation.x = 0.25;
-      leaf.castShadow = true;
-      sprout.add(leaf);
-    }
-    group.add(sprout);
-  }
-
-  /* ---- attachments: the brought objects in miniature in the 3 anchored slots ---- */
-  const attachmentNodes = [];
-  const atts = genome.attachments || [];
-  for (let i = 0; i < atts.length; i++) {
-    const att = atts[i];
-    if (!att.analysis) continue;
-    let mini;
-    try { mini = buildObjectGroup(att.analysis, { scale: att.scale }); } catch (e) { continue; }
-    mini.updateMatrixWorld(true);
-    const mbox = new THREE.Box3().setFromObject(mini);
-    const msize = mbox.getSize(new THREE.Vector3());
-    const mw = Math.max(0.05, msize.x), mh = Math.max(0.05, msize.y), md = Math.max(0.04, msize.z);
-    // recentre the miniature on its holder origin (template builders anchor their root at the base)
-    const mctr = mbox.getCenter(new THREE.Vector3());
-    mini.position.sub(mctr);
-
-    const slot = normalizeSlot(att.slot);
-    const variant = (att.variant ?? Math.floor(i / 3)) % 2;
+  // tiny stubby limbs (4 feet / 2 feet + 2 arms / 2 feet) — part of the creature's identity
+  const limbs = [];
+  for (const ld of kd.limbs || []) {
     const holder = new THREE.Group();
-    holder.add(mini);
-
-    if (slot === 'head') {
-      const d0 = variant === 0 ? new THREE.Vector3(0.04, 1.0, 0.16) : new THREE.Vector3(-0.26, 0.92, -0.10);
-      const dir = d0.normalize();
-      const P = seedPoint(dir, a, bb, c, morph);
-      holder.position.copy(P).addScaledVector(dir, mh * 0.10);
-      holder.rotation.set(
-        variant === 0 ? -0.26 : -0.14,
-        variant === 0 ? 0.18 : -0.42,
-        variant === 0 ? 0.22 : -0.26,
-      );
-    } else if (slot === 'side') {
-      const s0 = variant === 0 ? new THREE.Vector3(0.95, 0.06, 0.34) : new THREE.Vector3(-0.95, 0.10, 0.28);
-      const dir = s0.normalize();
-      const P = seedPoint(dir, a, bb, c, morph);
-      const yaw = Math.atan2(dir.x, dir.z);
-      holder.rotation.set(0.05, yaw, variant === 0 ? -0.10 : 0.14);
-      holder.position.copy(P).addScaledVector(dir, -0.36 * md);
-    } else {
-      const b0v = variant === 0 ? new THREE.Vector3(0.0, 0.26, -1.0) : new THREE.Vector3(0.22, -0.14, -1.0);
-      const dir = b0v.normalize();
-      const P = seedPoint(dir, a, bb, c, morph);
-      const yaw = Math.atan2(dir.x, dir.z);
-      holder.rotation.set(variant === 0 ? -0.06 : 0.10, yaw, 0.04);
-      holder.position.copy(P).addScaledVector(dir, -0.36 * md);
-    }
-    holder.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    holder.position.set(ld.pivot[0], ld.pivot[1], ld.pivot[2]);
+    holder.rotation.set(ld.baseRot[0], ld.baseRot[1], ld.baseRot[2]);
+    const mesh = new THREE.Mesh(limbGeometry(), bodyMat);
+    mesh.position.set(0, ld.childY || 0, 0);
+    mesh.scale.set(ld.size[0], ld.size[1], ld.size[2]);
+    mesh.castShadow = true; mesh.receiveShadow = true;
+    holder.add(mesh);
     group.add(holder);
-    attachmentNodes.push({ holder, slot: att.slot, normSlot: slot, variant, index: i, size: [mw, mh, md] });
+    limbs.push({
+      group: holder, mesh, role: ld.role, side: ld.side ?? 1, front: ld.front ?? 1,
+      basePos: holder.position.clone(), baseRot: { x: ld.baseRot[0], y: ld.baseRot[1], z: ld.baseRot[2] },
+      baseScale: mesh.scale.clone(),
+    });
   }
+
+  for (const node of features) group.add(node.holder);
 
   return {
-    group,
-    bodyMesh,
-    bodyMat,
-    face,
-    faceMesh,
-    faceMat,
-    antennae: [],
-    wings: [],
-    tail: null,
-    arms,
-    attachments: attachmentNodes,
-    colorFade: { clean: cleanColors, final: finalColors },
-    morph,
-    height,
-    bodyCenterY,
-    colliderR: R0 * Math.cbrt(sx * sy * sz) * 0.95,
-    trait,
+    group, bodyMesh: bodyMeshes[0], bodyMeshes, bodyMat, face, faceMesh: face.mesh,
+    surface: kd.surface, anchors: kd.anchors, features, limbs,
+    height: kd.height, bodyCenterY: kd.bodyCenterY, colliderR: kd.colliderR,
+    trait, kind: idx, meta, summary: genome.summary, faceSpec: kd.face,
   };
 }
+
+export function disposeCreature(c) {
+  if (!c) return;
+  c.group.traverse((o) => {
+    if (o.isMesh) {
+      if (o.geometry && o.geometry !== _limbGeo) o.geometry.dispose();
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of mats) if (m && !m.userData?.shared) m.dispose();
+    }
+  });
+  if (c.group.parent) c.group.parent.remove(c.group);
+}
+
+export { CLAY_KINDS, kindIndex, kindMeta, mulberry32 };

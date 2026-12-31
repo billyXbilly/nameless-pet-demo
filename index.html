@@ -3,16 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
-    <meta name="theme-color" content="#F3EFE6" />
-    <meta name="description" content="말 없는 3D 인공생명체 — 카메라로 세상을 보고, 손가락으로 그린 원 안의 물건만 가져와, 그 물건으로 진화하고 놀고 싸우는 장난감" />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='34' r='22' fill='%23f4efe4'/%3E%3Ccircle cx='24' cy='30' r='4.5' fill='%23241f1c'/%3E%3Ccircle cx='40' cy='30' r='4.5' fill='%23241f1c'/%3E%3C/svg%3E" />
-    <title>말 없는 3D 펫</title>
+    <meta name="theme-color" content="#F5EFE6" />
+    <meta name="description" content="말 없는 3D 인공생명체 — 무광 클레이 생명체가 사진 속 물건을 삼키며 진화하는 장난감" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cellipse cx='32' cy='36' rx='26' ry='16' fill='%239AA6B8'/%3E%3Ccircle cx='25' cy='34' r='2.8' fill='%23262220'/%3E%3Ccircle cx='39' cy='34' r='2.8' fill='%23262220'/%3E%3C/svg%3E" />
+    <title>말 없는 3D 펫 · v7 클레이</title>
   </head>
   <body>
     <canvas id="scene" aria-label="3D 장면 — 손가락으로 돌리고 확대할 수 있어요"></canvas>
 
     <video id="gaze-preview" class="hidden" autoplay playsinline muted aria-hidden="true"></video>
-    <!-- v5 gaze selfie pip: a tiny live selfie dot pinned next to the 👁 button while tracking -->
     <div id="gaze-pip" class="hidden" aria-hidden="true"><i></i></div>
 
     <div id="battle-hp" aria-hidden="true">
@@ -21,13 +20,21 @@
     </div>
 
     <div id="ui">
-      <!-- v6 on-device AI status badge: progress bar / result / `AI offline · fallback` (never silent) -->
+      <!-- top-left: creature switcher (4 matte-clay dots) -->
+      <div id="kind-pill" class="kind-pill" role="group" aria-label="클레이 생명체 고르기">
+        <button class="kind-dot" data-kind="0" aria-label="파란 넙적이" title="파란 넙적이" style="--c:#9AA6B8"><i></i></button>
+        <button class="kind-dot" data-kind="1" aria-label="초록 각돌" title="초록 각돌" style="--c:#A3AF97"><i></i></button>
+        <button class="kind-dot" data-kind="2" aria-label="노란 마디" title="노란 마디" style="--c:#E0C58A"><i></i></button>
+        <button class="kind-dot" data-kind="3" aria-label="크림 씨앗" title="크림 씨앗" style="--c:#EAE1D4"><i></i></button>
+      </div>
+
       <div id="ai-badge" class="ai-badge hidden" role="status" aria-live="polite" data-phase="idle">
         <i class="ai-dot" aria-hidden="true"></i>
         <span class="ai-text">AI</span>
         <span class="ai-bar" aria-hidden="true"><b></b></span>
       </div>
-      <!-- v5 top-right compact pill cluster: eye-track · sound · mic in ONE frosted pill (pixel toggle removed: v6 is natively semi-dot) -->
+
+      <!-- top-right pill: gaze · sound · mic -->
       <div class="corner top-right">
         <div id="top-pill" class="top-pill">
           <button id="btn-gaze" class="ibtn" aria-label="전면 카메라로 나를 보기" title="눈으로 나를 따라오기" aria-pressed="false">
@@ -55,7 +62,7 @@
             <path d="M12 8.5v4l2.6 1.6" />
           </svg>
         </button>
-        <button id="btn-generation" class="ibtn hidden" aria-label="다음 세대 시작" title="다음 세대">
+        <button id="btn-generation" class="ibtn hidden" aria-label="새 클레이로 시작" title="새 생명체">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 3.5c3.6 0 6 4.2 6 8.6 0 4-2.4 6.9-6 6.9s-6-2.9-6-6.9c0-4.4 2.4-8.6 6-8.6z" />
             <path d="M9 10.5l1.4 1.4L13 9.2" />
@@ -64,7 +71,17 @@
         </button>
       </div>
 
-      <!-- v5 bottom floating capsule dock: evolve (progress ring) · camera · battle -->
+      <!-- tiny emotion preview strip (6 expressions) -->
+      <div id="expr-pill" class="expr-pill" role="group" aria-label="표정 미리보기">
+        <i data-expr="calm" title="평온"></i>
+        <i data-expr="happy" title="기쁨"></i>
+        <i data-expr="curious" title="호기심"></i>
+        <i data-expr="sleepy" title="졸림"></i>
+        <i data-expr="sulky" title="삐짐"></i>
+        <i data-expr="angry" title="화남"></i>
+      </div>
+
+      <!-- bottom floating capsule dock: evolve (ring) · scan · battle -->
       <div class="dock bottom">
         <button id="btn-evolve" class="ibtn big dock-btn" aria-label="진화하기" title="진화">
           <svg viewBox="0 0 24 24" width="25" height="25" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -77,7 +94,7 @@
             <circle class="ring-fill" cx="24" cy="24" r="21" />
           </svg>
         </button>
-        <button id="btn-camera" class="ibtn cam dock-btn" aria-label="카메라로 세상 보기" title="세상 보기">
+        <button id="btn-camera" class="ibtn cam dock-btn" aria-label="2~3장 찍어 3D 물건 만들기" title="2~3뷰 3D 스캔">
           <svg viewBox="0 0 24 24" width="27" height="27" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.6l1.1-1.6h5.6L15.9 6h1.6A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-8z" />
             <circle cx="12" cy="12.5" r="3.2" />
@@ -96,37 +113,41 @@
       </div>
     </div>
 
-    <div id="camera-overlay" class="hidden" data-mode="empty" aria-label="카메라로 세상 보기">
+    <!-- v7 2~3 shot multi-view scan overlay -->
+    <div id="camera-overlay" class="hidden" data-mode="empty" aria-label="2~3장 찍어 3D 물건 만들기">
       <canvas id="camera-canvas"></canvas>
-      <div id="camera-pet" class="camera-pet hidden" aria-hidden="true"><i class="cp-eye l"></i><i class="cp-eye r"></i></div>
       <button id="camera-close" class="overlay-btn overlay-x" aria-label="닫기">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M6 6l12 12" /><path d="M18 6L6 18" /></svg>
       </button>
-      <button id="camera-mic" class="overlay-btn overlay-mic" aria-label="말 걸기" title="말 걸기">
-        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="9" y="3" width="6" height="11" rx="3" />
-          <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0" />
-          <path d="M12 18v3" />
-        </svg>
-      </button>
-      <button id="btn-upload" class="upload-btn" aria-label="사진 선택">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
-          <circle cx="9" cy="10" r="1.6" />
-          <path d="M4.5 17l4.6-4.4 3.4 3.2 2.2-2 4.8 4.2" />
-        </svg>
-        <span>사진 선택</span>
-      </button>
-      <canvas id="lasso-fly" class="hidden"></canvas>
+      <div id="scan-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+      <div id="scan-status" aria-hidden="true"></div>
       <div id="camera-ai" class="cam-ai hidden" aria-hidden="true"><i></i><span></span><b></b></div>
+      <div class="scan-bar">
+        <button id="btn-upload" class="scan-btn side" aria-label="사진 선택">
+          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
+            <circle cx="9" cy="10" r="1.6" />
+            <path d="M4.5 17l4.6-4.4 3.4 3.2 2.2-2 4.8 4.2" />
+          </svg>
+        </button>
+        <button id="scan-shutter" class="scan-shutter" aria-label="촬영"><i></i></button>
+        <button id="scan-ok" class="scan-btn side ok" aria-label="완료">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.6 4.6L19 7.5" /></svg>
+        </button>
+        <button id="scan-demo" class="scan-btn side demo" aria-label="예시 3뷰로 만들기">
+          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2.8l2 5.2 5.2 2-5.2 2-2 5.2-2-5.2-5.2-2 5.2-2 2-5.2z" />
+            <path d="M19 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8z" />
+          </svg>
+        </button>
+      </div>
     </div>
 
-    <input id="photo-input" type="file" accept="image/*" hidden />
+    <input id="photo-input" type="file" accept="image/*" multiple hidden />
 
-    <!-- v4: minimal WebGL-unavailable fallback (no blank white screen) -->
     <div id="webgl-fallback" class="hidden" role="alert" aria-live="polite">
       <div class="wf-card">
-        <div class="wf-seed" aria-hidden="true"><i></i><i></i></div>
+        <div class="wf-beads" aria-hidden="true"><i></i><i></i></div>
         <h1>3D를 열 수 없어요</h1>
         <p>이 브라우저에서는 3D(WebGL) 화면을 띄울 수 없어요.<br />하드웨어 가속을 켜거나 다른 브라우저에서 다시 열어 주세요.</p>
         <button id="webgl-reload" type="button">다시 불러오기</button>

@@ -1,54 +1,44 @@
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
-/* ================================================================== v6 native semi-dot toon material kit
-   The whole toy is shaded as a 3-step cel/pixel work from the very first frame (there is no soft-clay
-   mode and no post filter toggle any more):
-     · toonRamp()  — an 8-texel DataTexture with NearestFilter read by three's MeshToonMaterial
-                     (gradientMap.r).  Values are a scalar irradiance multiplier split into 3 visible
-                     bands:  shade 0.62  ·  mid 0.80  ·  lit 1.0
-     · toonMat()   — MeshToonMaterial with that ramp, the one material every toy mesh uses
-     · toonTex()   — CANVAS TEXTURE helper: NearestFilter, no mips (crisp pixel texels)
-   Shading brightness is tuned in app.js lights so a lit surface renders at its own palette colour. */
+/* ================================================================== v7 museum matte-clay material kit
+   Back to the sculpted matte-clay family of `downloads/3d-pet-team-concepts/andrew-4body.png`:
+     · ONE physically-based matte material (MeshStandardMaterial, roughness ~0.95, metalness 0)
+       lit by a soft studio environment (RoomEnvironment PMREM) + a warm key light.
+     · NO toon ramp, NO pixel snap, NO dark outlines, NO stripes.
+   The tactile "hand-pressed clay" micro grain is sculpted directly into the geometry
+   (tiny low-frequency vertex noise) instead of a bump map, so it needs no UVs and never stripes. */
 
-let _ramp = null;
+export const BG_COLOR = '#F5EFE6';
+export const CLAY_TONE = '#C9C2B8';      // warm grey-beige of the shelter sculptures
+export const EYE_INK = '#262220';        // matte dark bead eyes
 
-/** 8×1 banded toon ramp (NearestFilter DataTexture). three reads gradientMap.r only. */
-export function toonRamp() {
-  if (_ramp) return _ramp;
-  const N = 8;
-  const data = new Uint8Array(N * 4);
-  // coord.x = NdotL*0.5+0.5 → texel index floor(coord*8):
-  //   0..4  (NdotL < 0.25)          → shade band
-  //   5     (0.25 … 0.50)           → mid band
-  //   6..7  (NdotL > 0.50)          → lit band
-  const vals = [0.74, 0.74, 0.74, 0.74, 0.74, 0.87, 1.0, 1.0];
-  for (let i = 0; i < N; i++) {
-    const v = Math.round(vals[i] * 255);
-    data[i * 4] = v; data[i * 4 + 1] = v; data[i * 4 + 2] = v; data[i * 4 + 3] = 255;
-  }
-  const tex = new THREE.DataTexture(data, N, 1, THREE.RGBAFormat);
-  tex.minFilter = THREE.NearestFilter;
-  tex.magFilter = THREE.NearestFilter;
-  tex.generateMipmaps = false;
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.colorSpace = THREE.NoColorSpace;
-  tex.needsUpdate = true;
-  _ramp = tex;
-  return tex;
+/** create the studio environment + background (call once after the renderer exists) */
+export function setupStudio(renderer, scene) {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  const env = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environment = env;
+  scene.environmentIntensity = 0.42;
+  scene.background = new THREE.Color(BG_COLOR);
+  pmrem.dispose();
+  return env;
 }
 
-/** the single material factory for every toon-shaded mesh in the toy */
-export function toonMat(opts = {}) {
-  const m = new THREE.MeshToonMaterial({
+/** the single matte-clay material factory */
+export function matteMat(opts = {}) {
+  const m = new THREE.MeshStandardMaterial({
     color: opts.color ?? '#ffffff',
+    roughness: opts.roughness ?? 0.95,
+    metalness: 0,
     vertexColors: !!opts.vertexColors,
-    map: opts.map || null,
     transparent: !!opts.transparent,
     opacity: opts.opacity ?? 1,
     side: opts.side ?? THREE.FrontSide,
-    gradientMap: toonRamp(),
+    map: opts.map || null,
+    flatShading: false,
   });
+  m.envMapIntensity = opts.envIntensity ?? 0.55;
   if (opts.depthWrite === false) m.depthWrite = false;
   if (opts.emissive) {
     m.emissive = new THREE.Color(opts.emissive);
@@ -56,31 +46,42 @@ export function toonMat(opts = {}) {
   }
   if (opts.polygonOffset) {
     m.polygonOffset = true;
-    m.polygonOffsetFactor = opts.polygonOffsetFactor ?? -1;
-    m.polygonOffsetUnits = opts.polygonOffsetUnits ?? -1;
+    m.polygonOffsetFactor = opts.polygonOffsetFactor ?? -2;
+    m.polygonOffsetUnits = opts.polygonOffsetUnits ?? -2;
   }
   return m;
 }
 
-/** crisp pixel texture: CanvasTexture with NearestFilter on both axes, no mipmaps */
-export function toonTex(canvas, { repeat = null, colorSpace = THREE.SRGBColorSpace } = {}) {
-  if (!canvas) return null;
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestFilter;
-  tex.generateMipmaps = false;
-  tex.colorSpace = colorSpace;
-  tex.anisotropy = 1;
-  if (repeat) {
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(repeat[0], repeat[1]);
-  }
-  tex.needsUpdate = true;
-  return tex;
+/* ---------------------------------------------------------------- soft contact-shadow blob
+   A radial gradient plane placed just above the floor under a creature: gives the soft anchored
+   shadow of the reference sheet even where the shadow map is faint. */
+let _shadowTex = null;
+export function contactShadowTexture() {
+  if (_shadowTex) return _shadowTex;
+  const cv = document.createElement('canvas');
+  cv.width = 128; cv.height = 128;
+  const ctx = cv.getContext('2d');
+  const g = ctx.createRadialGradient(64, 64, 2, 64, 64, 62);
+  g.addColorStop(0, 'rgba(70,52,38,0.55)');
+  g.addColorStop(0.45, 'rgba(70,52,38,0.30)');
+  g.addColorStop(1, 'rgba(70,52,38,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  _shadowTex = new THREE.CanvasTexture(cv);
+  _shadowTex.colorSpace = THREE.SRGBColorSpace;
+  return _shadowTex;
 }
 
-export const CLAY = {
-  roughness: 0.92,
-  bumpScale: 0.0055,
-};
+export function makeContactShadow(radius = 0.5) {
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(radius * 2, radius * 2),
+    new THREE.MeshBasicMaterial({
+      map: contactShadowTexture(), transparent: true, depthWrite: false, opacity: 0.65,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+    })
+  );
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.y = 0.006;
+  mesh.renderOrder = 1;
+  return mesh;
+}

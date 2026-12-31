@@ -1,0 +1,498 @@
+import * as THREE from 'three';
+import { clamp } from './utils.js';
+
+/* ================================================================== v7 multi-view Visual Hull 3D reconstruction
+   "2,3장 찍기 가자" — ZERO server cost, a REAL voxel/visual-hull object mesh instead of a puffed 2D balloon.
+
+   How it works (all on-device, plain JS):
+     1. every shot is reduced to a binary silhouette (+ photo colours) by the existing lasso analysis /
+        on-device AI matte (camera.js + cutout.js)
+     2. each view is normalized into a shared 128×128 canonical raster: the FRONT shot's object height
+        = 1.0 world unit = 64 px; every other view uses the same scale and its own silhouette centre
+     3. a 28³ voxel grid is intersected against the extruded silhouettes:
+          front  : (X, Y)          side (camera at +X) : (−Z, Y)        back : (−X, Y)
+        a voxel survives only if EVERY provided view says "solid" there  → the visual hull
+     4. with only ONE photo the depth is not scanned — we carve a symmetric "puffed" extrusion
+        (half-depth from the silhouette's distance transform), and the UI badge says so explicitly
+     5. the largest 6-connected voxel island is turned into a watertight quad mesh, Laplacian-smoothed,
+        and vertex-coloured by projecting each photo onto the faces it actually saw
+
+   HONEST LIMITS (also stated in the UI badge / code): the visual hull cannot see CONCAVE interiors,
+   under-cuts or hidden back faces; a 2-view hull is symmetric in the un-shot direction; each view's
+   centring is estimated from its own silhouette bounding box, so the scale between shots is a guess
+   (objects should be photographed at similar distance). */
+
+export const CANON_RES = 128;
+export const CANON_PX = 64; // pixels per world unit (object height = 1)
+
+/** pack one analysis (maskCanvas + cropCanvas from photo.js) into a raw view */
+export function viewFromAnalysis(analysis, axis) {
+  if (!analysis || !analysis.maskCanvas || !analysis.cropCanvas) return null;
+  const mcv = analysis.maskCanvas, ccv = analysis.cropCanvas;
+  const w = mcv.width, h = mcv.height;
+  const mctx = mcv.getContext('2d', { willReadFrequently: true });
+  const cctx = ccv.getContext('2d', { willReadFrequently: true });
+  const mimg = mctx.getImageData(0, 0, w, h).data;
+  const cimg = cctx.getImageData(0, 0, Math.min(w, ccv.width), Math.min(h, ccv.height)).data;
+  const cw = Math.min(w, ccv.width), ch = Math.min(h, ccv.height);
+  const mask = new Uint8Array(w * h);
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      mask[i] = mimg[i * 4] > 127 ? 1 : 0;
+      if (x < cw && y < ch) {
+        const k = (y * cw + x) * 4;
+        rgba[i * 4] = cimg[k]; rgba[i * 4 + 1] = cimg[k + 1]; rgba[i * 4 + 2] = cimg[k + 2]; rgba[i * 4 + 3] = 255;
+      }
+    }
+  }
+  return { axis, w, h, mask, rgba };
+}
+
+/** normalize a raw view into the shared canonical raster (centred on its silhouette bbox) */
+export function normalizeView(view, sharedScale = null) {
+  if (view.normalized) return view;
+  const { w, h, mask, rgba } = view;
+  let minX = w, maxX = -1, minY = h, maxY = -1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (!mask[y * w + x]) continue;
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+    }
+  }
+  if (maxX < 0) return null;
+  const bh = maxY - minY + 1, bw = maxX - minX + 1;
+  if (bh < 8 || bw < 8) return null;
+  const scale = sharedScale || (CANON_PX / bh); // canonical px per source px
+  const cx = (minX + maxX + 1) / 2, cy = (minY + maxY + 1) / 2;
+  const R = CANON_RES;
+  const nm = new Uint8Array(R * R);
+  const nrgb = new Float32Array(R * R * 3);
+  for (let oy = 0; oy < R; oy++) {
+    for (let ox = 0; ox < R; ox++) {
+      const sx = Math.round(cx + (ox + 0.5 - R / 2) / scale - 0.5);
+      const sy = Math.round(cy + (oy + 0.5 - R / 2) / scale - 0.5);
+      if (sx < 0 || sy < 0 || sx >= w || sy >= h) continue;
+      const i = sy * w + sx;
+      if (!mask[i]) continue;
+      const o = oy * R + ox;
+      nm[o] = 1;
+      nrgb[o * 3] = rgba[i * 4]; nrgb[o * 3 + 1] = rgba[i * 4 + 1]; nrgb[o * 3 + 2] = rgba[i * 4 + 2];
+    }
+  }
+  // drop empty normalized views (bad mask)
+  let cnt = 0;
+  for (let i = 0; i < R * R; i++) cnt += nm[i];
+  if (cnt < 40) return null;
+  return { axis: view.axis, normalized: true, mask: nm, rgb: nrgb, scale, extentX: (bw * scale) / CANON_PX, aspect: bw / bh };
+}
+
+function sampleCanon(view, u, v) {
+  // u right, v up (world units, height of front object = 1)
+  const ox = Math.floor(CANON_RES / 2 + u * CANON_PX);
+  const oy = Math.floor(CANON_RES / 2 - v * CANON_PX);
+  if (ox < 0 || oy < 0 || ox >= CANON_RES || oy >= CANON_RES) return 0;
+  return view.mask[oy * CANON_RES + ox];
+}
+
+function sampleColor(view, u, v) {
+  const ox = Math.floor(CANON_RES / 2 + u * CANON_PX);
+  const oy = Math.floor(CANON_RES / 2 - v * CANON_PX);
+  if (ox < 0 || oy < 0 || ox >= CANON_RES || oy >= CANON_RES) return null;
+  const o = oy * CANON_RES + ox;
+  if (!view.mask[o]) return null;
+  return [view.rgb[o * 3], view.rgb[o * 3 + 1], view.rgb[o * 3 + 2]];
+}
+
+/* single-view distance transform (chamfer 3-4 approximation) → world distance to the silhouette edge */
+function distanceTransform(mask, R) {
+  const INF = 1e9;
+  const d = new Float32Array(R * R);
+  for (let i = 0; i < R * R; i++) d[i] = mask[i] ? INF : 0;
+  const a = 1, b = Math.SQRT2;
+  for (let y = 0; y < R; y++) for (let x = 0; x < R; x++) {
+    const i = y * R + x;
+    if (!d[i]) continue;
+    if (x > 0) d[i] = Math.min(d[i], d[i - 1] + a);
+    if (y > 0) d[i] = Math.min(d[i], d[i - R] + a);
+    if (x > 0 && y > 0) d[i] = Math.min(d[i], d[i - R - 1] + b);
+    if (x < R - 1 && y > 0) d[i] = Math.min(d[i], d[i - R + 1] + b);
+  }
+  for (let y = R - 1; y >= 0; y--) for (let x = R - 1; x >= 0; x--) {
+    const i = y * R + x;
+    if (!d[i]) continue;
+    if (x < R - 1) d[i] = Math.min(d[i], d[i + 1] + a);
+    if (y < R - 1) d[i] = Math.min(d[i], d[i + R] + a);
+    if (x < R - 1 && y < R - 1) d[i] = Math.min(d[i], d[i + R + 1] + b);
+    if (x > 0 && y < R - 1) d[i] = Math.min(d[i], d[i + R - 1] + b);
+  }
+  // edge pixels are ~1px from outside (d==0 outside) → convert to world units & inset by half a pixel
+  for (let i = 0; i < R * R; i++) d[i] = Math.max(0, d[i] - 0.5) / CANON_PX;
+  return d;
+}
+
+const FACE_DEFS = [
+  // dir, 4 corner offsets (CCW seen from outside, normal = dir)
+  { d: [1, 0, 0], c: [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]] },
+  { d: [-1, 0, 0], c: [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]] },
+  { d: [0, 1, 0], c: [[0, 1, 0], [0, 1, 1], [1, 1, 1], [1, 1, 0]] },
+  { d: [0, -1, 0], c: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]] },
+  { d: [0, 0, 1], c: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]] },
+  { d: [0, 0, -1], c: [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]] },
+];
+
+/**
+ * Reconstruct a watertight matte 3D mesh from 1–3 normalized silhouette views.
+ * @param {Array} rawViews  views from viewFromAnalysis() / normalizeView() / demoViews()
+ * @param {object} opts     { res=28, height=0.66, smoothIters=2 }
+ */
+export function reconstructFromViews(rawViews, opts = {}) {
+  const list = (rawViews || []).filter(Boolean);
+  if (!list.length) return null;
+  const frontRaw = list.find((v) => v.axis === 'front') || list[0];
+  const front = normalizeView(frontRaw);
+  if (!front) return null;
+  // make sure the primary view is tagged front for the mask math
+  front.axis = 'front';
+  const others = list.filter((v) => v !== frontRaw).map((v) => normalizeView(v, front.scale)).filter(Boolean);
+  // order: front, side, back
+  const order = { front: 0, side: 1, back: 2 };
+  const views = [front, ...others].sort((a, b) => (order[a.axis] ?? 9) - (order[b.axis] ?? 9));
+  const hasSide = views.some((v) => v.axis === 'side');
+  const hasBack = views.some((v) => v.axis === 'back');
+  const nViews = (hasSide ? 1 : 0) + (hasBack ? 1 : 0) + 1;
+  const method = !hasSide && !hasBack ? 'single' : hasBack ? 'hull3' : 'hull2';
+
+  const N = opts.res ?? (method === 'hull3' ? 30 : 28);
+  const solid = new Uint8Array(N * N * N);
+  const idx = (i, j, k) => (k * N + j) * N + i;
+
+  let dFront = null;
+  let singleR = 0.34;
+  if (method === 'single') {
+    dFront = distanceTransform(front.mask, CANON_RES);
+    singleR = clamp(0.30 * (front.extentX ?? 1) + 0.13, 0.18, 0.46);
+  }
+
+  for (let k = 0; k < N; k++) {
+    for (let j = 0; j < N; j++) {
+      for (let i = 0; i < N; i++) {
+        const X = (i + 0.5) / N - 0.5, Y = (j + 0.5) / N - 0.5, Z = (k + 0.5) / N - 0.5;
+        if (!sampleCanon(front, X, Y)) continue;
+        if (method === 'single') {
+          const ox = Math.floor(CANON_RES / 2 + X * CANON_PX), oy = Math.floor(CANON_RES / 2 - Y * CANON_PX);
+          const dpp = dFront[oy * CANON_RES + ox];
+          if (dpp <= 0.001) continue;
+          const zmax = Math.sqrt(Math.max(0, 2 * singleR * dpp - dpp * dpp));
+          if (Math.abs(Z) > zmax) continue;
+        } else {
+          let ok = true;
+          for (const v of views) {
+            if (v === front) continue;
+            if (v.axis === 'side' && !sampleCanon(v, -Z, Y)) { ok = false; break; }
+            if (v.axis === 'back' && !sampleCanon(v, -X, Y)) { ok = false; break; }
+          }
+          if (!ok) continue;
+        }
+        solid[idx(i, j, k)] = 1;
+      }
+    }
+  }
+
+  // keep only the largest 6-connected island (drops stray speckles)
+  const visited = new Uint8Array(N * N * N);
+  let best = [], voxelCount = 0;
+  const stack = [];
+  for (let s = 0; s < N * N * N; s++) {
+    if (!solid[s] || visited[s]) continue;
+    const comp = [];
+    stack.length = 0; stack.push(s); visited[s] = 1;
+    while (stack.length) {
+      const cur = stack.pop(); comp.push(cur);
+      const ci = cur % N, cj = Math.floor(cur / N) % N, ck = Math.floor(cur / (N * N));
+      if (ci > 0 && solid[cur - 1] && !visited[cur - 1]) { visited[cur - 1] = 1; stack.push(cur - 1); }
+      if (ci < N - 1 && solid[cur + 1] && !visited[cur + 1]) { visited[cur + 1] = 1; stack.push(cur + 1); }
+      if (cj > 0 && solid[cur - N] && !visited[cur - N]) { visited[cur - N] = 1; stack.push(cur - N); }
+      if (cj < N - 1 && solid[cur + N] && !visited[cur + N]) { visited[cur + N] = 1; stack.push(cur + N); }
+      if (ck > 0 && solid[cur - N * N] && !visited[cur - N * N]) { visited[cur - N * N] = 1; stack.push(cur - N * N); }
+      if (ck < N - 1 && solid[cur + N * N] && !visited[cur + N * N]) { visited[cur + N * N] = 1; stack.push(cur + N * N); }
+    }
+    if (comp.length > best.length) best = comp;
+  }
+  if (!best.length) return null;
+  for (let s = 0; s < N * N * N; s++) solid[s] = 0;
+  for (const s of best) solid[s] = 1;
+  voxelCount = best.length;
+
+  // ---- surface extraction (exposed voxel faces, welded corners)
+  const cornerMap = new Map();
+  const pos = [];
+  const tri = [];
+  const corner = (ci, cj, ck) => {
+    const key = (ck * (N + 1) + cj) * (N + 1) + ci;
+    let id = cornerMap.get(key);
+    if (id == null) {
+      id = pos.length / 3;
+      cornerMap.set(key, id);
+      pos.push(ci / N - 0.5, cj / N - 0.5, ck / N - 0.5);
+    }
+    return id;
+  };
+  for (let k = 0; k < N; k++) for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    if (!solid[idx(i, j, k)]) continue;
+    for (const f of FACE_DEFS) {
+      const ni = i + f.d[0], nj = j + f.d[1], nk = k + f.d[2];
+      if (ni >= 0 && nj >= 0 && nk >= 0 && ni < N && nj < N && nk < N && solid[idx(ni, nj, nk)]) continue;
+      const q = f.c.map(([a, b, c]) => corner(i + a, j + b, k + c));
+      tri.push(q[0], q[1], q[2], q[0], q[2], q[3]);
+    }
+  }
+  if (!tri.length) return null;
+
+  // ---- Laplacian smoothing (a few iterations) → soft clay-like hull
+  const iters = opts.smoothIters ?? 2;
+  const nV = pos.length / 3;
+  const adj = Array.from({ length: nV }, () => new Set());
+  for (let t = 0; t < tri.length; t += 3) {
+    const a = tri[t], b = tri[t + 1], c = tri[t + 2];
+    adj[a].add(b); adj[a].add(c); adj[b].add(a); adj[b].add(c); adj[c].add(a); adj[c].add(b);
+  }
+  const px = new Float32Array(pos);
+  for (let it = 0; it < iters; it++) {
+    const nx = new Float32Array(px);
+    for (let v = 0; v < nV; v++) {
+      const nb = adj[v];
+      if (!nb.size) continue;
+      let sx = 0, sy = 0, sz = 0;
+      for (const u of nb) { sx += px[u * 3]; sy += px[u * 3 + 1]; sz += px[u * 3 + 2]; }
+      const k = 0.55 / nb.size;
+      nx[v * 3] = px[v * 3] + (sx * k - px[v * 3] * 0.55);
+      nx[v * 3 + 1] = px[v * 3 + 1] + (sy * k - px[v * 3 + 1] * 0.55);
+      nx[v * 3 + 2] = px[v * 3 + 2] + (sz * k - px[v * 3 + 2] * 0.55);
+    }
+    px.set(nx);
+  }
+
+  // ---- vertex normals
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(px, 3));
+  geo.setIndex(tri);
+  geo.computeVertexNormals();
+  const nrm = geo.attributes.normal;
+
+  // ---- average photo colour (fallback + matte cohesion)
+  let avgR = 0, avgG = 0, avgB = 0, avgN = 0;
+  for (let o = 0; o < CANON_RES * CANON_RES; o++) {
+    if (!front.mask[o]) continue;
+    avgR += front.rgb[o * 3]; avgG += front.rgb[o * 3 + 1]; avgB += front.rgb[o * 3 + 2]; avgN++;
+  }
+  if (avgN) { avgR /= avgN; avgG /= avgN; avgB /= avgN; } else { avgR = avgG = avgB = 180; }
+  const avg = new THREE.Color();
+  avg.setRGB(avgR / 255, avgG / 255, avgB / 255, THREE.SRGBColorSpace);
+
+  // ---- vertex colours projected from the views that actually saw each face
+  const side = views.find((v) => v.axis === 'side') || null;
+  const back = views.find((v) => v.axis === 'back') || null;
+  const col = new Float32Array(nV * 3);
+  const c3 = new THREE.Color();
+  const acc = [0, 0, 0];
+  const add = (rgb, w) => { if (!rgb || w <= 0) return; acc[0] += rgb[0] * w; acc[1] += rgb[1] * w; acc[2] += rgb[2] * w; wsum += w; };
+  let wsum = 0;
+  for (let v = 0; v < nV; v++) {
+    const X = px[v * 3], Y = px[v * 3 + 1], Z = px[v * 3 + 2];
+    const nx = nrm.getX(v), ny = nrm.getY(v), nz = nrm.getZ(v);
+    acc[0] = acc[1] = acc[2] = 0; wsum = 0;
+    if (nz > 0.02) add(sampleColor(front, X, Y), Math.pow(nz, 1.4));
+    if (back && nz < -0.02) add(sampleColor(back, -X, Y), Math.pow(-nz, 1.4));
+    if (side) {
+      if (nx > 0.02) add(sampleColor(side, -Z, Y), Math.pow(nx, 1.4));
+      else if (nx < -0.02) add(sampleColor(side, Z, Y), Math.pow(-nx, 1.4) * 0.8); // mirrored guess for the far side
+    }
+    if (nz < -0.02 && !back) add(sampleColor(front, X, Y), Math.pow(-nz, 1.4) * 0.85); // colour bleed to the unseen back
+    let r, g, b;
+    if (wsum > 0.001) { r = acc[0] / wsum; g = acc[1] / wsum; b = acc[2] / wsum; }
+    else { r = avgR; g = avgG; b = avgB; }
+    // gentle matte cohesion: 20% toward the object average
+    r = r * 0.8 + avgR * 0.2; g = g * 0.8 + avgG * 0.2; b = b * 0.8 + avgB * 0.2;
+    c3.setRGB(clamp(r, 0, 255) / 255, clamp(g, 0, 255) / 255, clamp(b, 0, 255) / 255, THREE.SRGBColorSpace);
+    col[v * 3] = c3.r; col[v * 3 + 1] = c3.g; col[v * 3 + 2] = c3.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+
+  // ---- normalize size & centre: world height = opts.height
+  geo.computeBoundingBox();
+  const bb = geo.boundingBox;
+  const center = new THREE.Vector3(); bb.getCenter(center);
+  const size = new THREE.Vector3(); bb.getSize(size);
+  const targetH = opts.height ?? 0.66;
+  const s = targetH / Math.max(1e-4, size.y);
+  geo.translate(-center.x, -center.y, -center.z);
+  geo.scale(s, s, s);
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  const outSize = size.clone().multiplyScalar(s);
+  const maxDim = Math.max(outSize.x, outSize.y, outSize.z);
+
+  return {
+    geometry: geo,
+    method, nViews, voxelCount, gridN: N,
+    size: { x: outSize.x, y: outSize.y, z: outSize.z },
+    colliderR: clamp(maxDim * 0.44, 0.18, 0.46),
+    averageColor: '#' + avg.getHexString(),
+    viewsUsed: views.map((v) => v.axis),
+    honest: method === 'single'
+      ? '1뷰 대칭 추정(깊이 스캔 아님)' : method === 'hull2'
+        ? '2뷰 실루엣 교차(숨은 오목면 추정 불가)' : '3뷰 실루엣 교차(숨은 오목면 추정 불가)',
+  };
+}
+
+/* ================================================================== demo multi-view presets (no camera needed)
+   Used by the 1-tap demo button in the scan overlay AND by headless verification: analytic silhouettes
+   drawn into the canonical raster (already normalized, height = 1). */
+function canonView(axis, inside, colorFn) {
+  const R = CANON_RES;
+  const mask = new Uint8Array(R * R);
+  const rgb = new Float32Array(R * R * 3);
+  for (let oy = 0; oy < R; oy++) {
+    for (let ox = 0; ox < R; ox++) {
+      const u = (ox + 0.5 - R / 2) / CANON_PX;
+      const v = (R / 2 - (oy + 0.5)) / CANON_PX;
+      const c = inside(u, v);
+      if (!c) continue;
+      const o = oy * R + ox;
+      mask[o] = 1;
+      const rgbv = colorFn(u, v, c);
+      rgb[o * 3] = rgbv[0]; rgb[o * 3 + 1] = rgbv[1]; rgb[o * 3 + 2] = rgbv[2];
+    }
+  }
+  return { axis, normalized: true, mask, rgb, scale: 1, extentX: 1 };
+}
+
+const shade = (base, l) => [clamp(base[0] * l, 0, 255), clamp(base[1] * l, 0, 255), clamp(base[2] * l, 0, 255)];
+
+export const DEMO_PRESETS = ['bottle', 'box', 'mug'];
+
+export function makeDemoViews(preset = 'mug') {
+  if (preset === 'bottle') {
+    const prof = (v) => {
+      const y = v + 0.5; // 0..1 bottom→top
+      if (y < 0.06) return 0.28;
+      if (y < 0.62) return 0.30 - 0.04 * Math.abs(y - 0.32) / 0.3;
+      if (y < 0.82) return 0.30 - 0.2 * Math.pow((y - 0.62) / 0.2, 0.7);
+      return 0.12;
+    };
+    const base = [116, 158, 214];
+    const mk = (axis) => canonView(axis,
+      (u, v) => (Math.abs(v) <= 0.5 && Math.abs(u) < prof(v) ? 1 : 0),
+      (u, v) => {
+        const lit = 0.72 + 0.38 * (0.5 - u * 0.9) + 0.14 * Math.max(0, v * 2 + 0.3);
+        const band = v < -0.24 ? [236, 240, 246] : v > 0.32 ? [62, 86, 140] : base;
+        return shade(band, lit);
+      });
+    return [mk('front'), mk('side'), mk('back')];
+  }
+  if (preset === 'box') {
+    const hw = 0.34, hd = 0.22, hh = 0.44;
+    const base = [214, 168, 110];
+    const front = canonView('front',
+      (u, v) => (Math.abs(u) <= hw && Math.abs(v) <= hh ? 1 : 0),
+      (u, v) => shade(base, 0.74 + 0.32 * (0.5 - u * 0.8) + 0.12 * v));
+    const side = canonView('side',
+      (u, v) => (Math.abs(u) <= hd && Math.abs(v) <= hh ? 1 : 0),
+      (u, v) => shade(base, 0.66 + 0.26 * (0.5 - u * 0.8) + 0.1 * v));
+    const back = canonView('back',
+      (u, v) => (Math.abs(u) <= hw && Math.abs(v) <= hh ? 1 : 0),
+      (u, v) => shade([196, 148, 92], 0.72 + 0.25 * (0.5 - u * 0.8) + 0.1 * v));
+    return [front, side, back];
+  }
+  // ---- mug: tapered cup body + C handle on +x (front/back views); the hull cannot carve the handle hole
+  //      from axis views alone (honest visual-hull limit), so the demo cycle leads with 'bottle' & 'box'
+  const bodyBase = [92, 118, 166];
+  const handleBase = [84, 108, 156];
+  const bodyAt = (v) => 0.29 + 0.03 * v; // slight taper
+  const inBody = (u, v) => Math.abs(v) <= 0.33 && Math.abs(u) <= bodyAt(v) * Math.sqrt(1 - Math.pow(Math.max(0, Math.abs(v) - 0.25) / 0.09, 2) * 0.35);
+  const inHandle = (u, v) => {
+    const hx = u - 0.42, hy = v - 0.02;
+    const d = Math.hypot(hx * 0.9, hy);
+    return hx > -0.04 && d <= 0.19 && d >= 0.095 && Math.abs(v) <= 0.28;
+  };
+  const front = canonView('front',
+    (u, v) => (inBody(u, v) || inHandle(u, v) ? (inBody(u, v) ? 1 : 2) : 0),
+    (u, v, c) => {
+      if (c === 2) return shade(handleBase, 0.72 + 0.3 * (0.5 - u * 0.6));
+      const rimTop = v > 0.30 ? 1.14 : 1;
+      return shade(bodyBase, (0.7 + 0.34 * (0.5 - u * 0.85) + 0.14 * v) * rimTop);
+    });
+  const side = canonView('side',
+    (u, v) => (inBody(u, v) ? 1 : 0),
+    (u, v) => shade(bodyBase, 0.68 + 0.3 * (0.5 - u * 0.8) + 0.14 * v));
+  // back view: the handle is still visible sticking out on the far side (mirrored, as a real back photo would show)
+  const back = canonView('back',
+    (u, v) => (inBody(u, v) || inHandle(-u, v) ? (inBody(u, v) ? 1 : 2) : 0),
+    (u, v, c) => (c === 2 ? shade(handleBase, 0.68 + 0.28 * (0.5 + u * 0.6)) : shade([84, 106, 150], 0.68 + 0.26 * (0.5 + u * 0.8) + 0.12 * v)));
+  return [front, side, back];
+}
+
+/** 2-view demo (front + side only) for exercising the 2-shot path */
+export function makeDemoTwoView(preset = 'mug') {
+  const v = makeDemoViews(preset);
+  return [v[0], v[1]];
+}
+
+/* ================================================================== save / restore canonical views
+   A reconstructed object saved in localStorage keeps its 3 small 128×128 canonical view rasters as PNG
+   data-URLs so the visual hull can be rebuilt exactly after a reload (no server, a few KB per view). */
+export function packViews(views) {
+  const out = [];
+  for (const v of views || []) {
+    const nv = v.normalized ? v : normalizeView(v);
+    if (!nv) continue;
+    const R = CANON_RES;
+    const cv = document.createElement('canvas');
+    cv.width = R; cv.height = R;
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    const img = ctx.createImageData(R, R);
+    for (let o = 0; o < R * R; o++) {
+      if (!nv.mask[o]) continue;
+      img.data[o * 4] = clamp(nv.rgb[o * 3], 0, 255);
+      img.data[o * 4 + 1] = clamp(nv.rgb[o * 3 + 1], 0, 255);
+      img.data[o * 4 + 2] = clamp(nv.rgb[o * 3 + 2], 0, 255);
+      img.data[o * 4 + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+    out.push({ axis: nv.axis, url: cv.toDataURL('image/png') });
+  }
+  return out;
+}
+
+export async function unpackViews(packed) {
+  const out = [];
+  for (const p of packed || []) {
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const im = new Image();
+        im.onload = () => resolve(im);
+        im.onerror = () => reject(new Error('view decode failed'));
+        im.src = p.url;
+      });
+      const R = CANON_RES;
+      const cv = document.createElement('canvas');
+      cv.width = R; cv.height = R;
+      const ctx = cv.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, R, R);
+      const d = ctx.getImageData(0, 0, R, R).data;
+      const mask = new Uint8Array(R * R);
+      const rgb = new Float32Array(R * R * 3);
+      for (let o = 0; o < R * R; o++) {
+        if (d[o * 4 + 3] > 127) {
+          mask[o] = 1;
+          rgb[o * 3] = d[o * 4]; rgb[o * 3 + 1] = d[o * 4 + 1]; rgb[o * 3 + 2] = d[o * 4 + 2];
+        }
+      }
+      out.push({ axis: p.axis, normalized: true, mask, rgb, scale: 1 });
+    } catch (e) { /* skip broken view */ }
+  }
+  return out;
+}

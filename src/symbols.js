@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { clamp, easeOutBack, TAU, registerCanvasRedraw } from './utils.js';
-import { COLOR_ONLY_LAYER } from './semidot.js';
 
 /* ================================================================== v6 wordless pixel symbols
    Tiny dot-grid glyphs that pop above the pet (never words):
@@ -12,12 +11,12 @@ import { COLOR_ONLY_LAYER } from './semidot.js';
    sprites live on the color-only layer so they are rendered in the color pass and never outlined. */
 
 const PALETTE = {
-  O: '#4A3B32', // dark brown outline
+  O: '#7B6957', // soft taupe line
   W: '#FBF3E4', // cream fill
-  Y: '#FFC24B', // amber-yellow
-  A: '#FF9E3D', // orange
+  Y: '#EFBC66', // soft amber
+  A: '#DE9A4C', // soft orange
   K: '#8E7F73', // soft taupe
-  R: '#E45149',
+  R: '#D97862',
 };
 
 const GRIDS = {
@@ -103,7 +102,6 @@ export class Symbols {
       s = new THREE.Sprite(mat);
       s.center.set(0.5, 0.5);
       s.renderOrder = 7;
-      s.layers.set(COLOR_ONLY_LAYER);
       this.scene.add(s);
     }
     s.material.map = map;

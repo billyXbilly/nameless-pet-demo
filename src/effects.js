@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { TAU, makeCanvasTexture, registerCanvasRedraw } from './utils.js';
-import { COLOR_ONLY_LAYER } from './semidot.js';
 
 function starTexture() {
   return makeCanvasTexture(64, 64, (ctx, w, h) => {
@@ -21,15 +20,24 @@ function starTexture() {
   });
 }
 
-/* v6 dust puff: a hard square dot (NearestFiltered star points stay for sparkles) */
+/* soft round clay-dust puff (radial gradient, linear filtered — no square pixels) */
 function dustColorTexture() {
   const cv = document.createElement('canvas');
-  cv.width = 8; cv.height = 8;
+  cv.width = 32; cv.height = 32;
   const ctx = cv.getContext('2d');
-  const paint = () => { ctx.clearRect(0, 0, 8, 8); ctx.fillStyle = '#ffffff'; ctx.fillRect(1, 1, 6, 6); };
+  const paint = () => {
+    ctx.clearRect(0, 0, 32, 32);
+    const g = ctx.createRadialGradient(16, 16, 1, 16, 16, 15);
+    g.addColorStop(0, 'rgba(255,255,255,0.95)');
+    g.addColorStop(0.55, 'rgba(255,255,255,0.75)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 32, 32);
+  };
   paint();
   const tex = new THREE.CanvasTexture(cv);
-  tex.magFilter = THREE.NearestFilter; tex.minFilter = THREE.NearestFilter; tex.generateMipmaps = false;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter;
   registerCanvasRedraw(() => { paint(); tex.needsUpdate = true; });
   return tex;
 }
@@ -73,7 +81,6 @@ export class Effects {
     });
     this.points = new THREE.Points(geo, mat);
     this.points.frustumCulled = false;
-    this.points.layers.set(COLOR_ONLY_LAYER);
     scene.add(this.points);
 
     /* ---- v6 dust puffs (opaque square dots, normal blending) ---- */
@@ -108,14 +115,13 @@ export class Effects {
         uniform sampler2D map; varying vec3 vColor; varying float vAlpha;
         void main() {
           vec4 t = texture2D(map, gl_PointCoord);
-          if (t.a < 0.5) discard;
+          if (t.a < 0.02) discard;
           // palette hex → linear in THREE.Color → back to display sRGB for the colour pass
-          gl_FragColor = vec4(pow(vColor, vec3(0.4545)), vAlpha);
+          gl_FragColor = vec4(pow(vColor, vec3(0.4545)), t.a * vAlpha);
         }`,
     });
     this.dustPoints = new THREE.Points(dgeo, dmat);
     this.dustPoints.frustumCulled = false;
-    this.dustPoints.layers.set(COLOR_ONLY_LAYER);
     scene.add(this.dustPoints);
 
     // pulsing rings
@@ -127,7 +133,6 @@ export class Effects {
       );
       mesh.rotation.x = -Math.PI / 2;
       mesh.visible = false;
-      mesh.layers.set(COLOR_ONLY_LAYER);
       scene.add(mesh);
       this.rings.push({ mesh, t: 1, dur: 1, from: 0.3, to: 2.5 });
     }
