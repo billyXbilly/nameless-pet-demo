@@ -13,6 +13,8 @@ import { baseGenome, deriveGenome, buildCreature } from './genome.js';
 import { CameraCapture } from './camera.js';
 import { GazeCamera } from './gaze.js';
 import { VoiceController } from './voice.js';
+import { PixelFX } from './pixelfx.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 /* ------------------------------------------------------------------ renderer / scene (infinite white studio) */
 const canvas = document.getElementById('scene');
@@ -59,6 +61,22 @@ controls.maxPolarAngle = 1.5;
 controls.rotateSpeed = 0.85;
 controls.zoomSpeed = 0.9;
 
+// v5 soft studio lighting: RoomEnvironment IBL (via PMREM) so the clay seed AND the inside walls
+// of the U-cradle read as bright, soft, evenly lit matte clay — never harsh dark gray shadow
+let pmremOk = true;
+try {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  const roomEnvScene = new RoomEnvironment();
+  scene.environment = pmrem.fromScene(roomEnvScene, 0.04).texture;
+  scene.environmentIntensity = 0.62;
+  pmrem.dispose();
+} catch (err) {
+  // extremely old GPUs: the hemisphere + directional lights alone still give a soft look
+  pmremOk = false;
+  console.warn('[nameless-pet] RoomEnvironment unavailable, falling back to plain lights');
+}
+
 /* ------------------------------------------------------------------ white floor with shadow only */
 const floor = new THREE.Mesh(
   new THREE.CircleGeometry(18, 72),
@@ -68,9 +86,9 @@ floor.rotation.x = -Math.PI / 2;
 floor.receiveShadow = true;
 scene.add(floor);
 
-const hemi = new THREE.HemisphereLight('#ffffff', '#f0f0f0', 1.13);
+const hemi = new THREE.HemisphereLight('#ffffff', '#efe9df', 1.02);
 scene.add(hemi);
-const sun = new THREE.DirectionalLight('#fffaf2', 2.25);
+const sun = new THREE.DirectionalLight('#fffaf2', 1.9);
 sun.position.set(4.2, 8.5, 4.5);
 sun.castShadow = true;
 sun.shadow.mapSize.set(1024, 1024);
@@ -80,17 +98,25 @@ sun.shadow.camera.near = 1; sun.shadow.camera.far = 24;
 sun.shadow.bias = -0.0006;
 sun.shadow.normalBias = 0.055;
 scene.add(sun);
-const fill = new THREE.DirectionalLight('#ffffff', 0.36);
+const fill = new THREE.DirectionalLight('#ffffff', 0.34);
 fill.position.set(-5, 3.5, -4);
 scene.add(fill);
+// soft frontal key so the face side of the clay seed never falls into shadow
+const key = new THREE.DirectionalLight('#fff6e8', 0.55);
+key.position.set(-1.2, 3.2, 6.2);
+scene.add(key);
 
 const roomGroup = new THREE.Group();
 scene.add(roomGroup);
 
-/* v4: one minimal matte-gray U-shaped cradle rest on the floor beside the seed (room prop only —
+/* v4: one minimal matte warm-gray U-shaped cradle rest on the floor beside the seed (room prop only —
    NOT a structure-spawn button; every structure built from fed objects still comes only from those objects) */
 const restCradle = buildRestCradle(roomGroup, {});
 let cradleRockT = 0;
+
+/* v5 Semi-Pixel 3D (Never's End style) — OFF (Soft Clay) by default, toggled from the top pill */
+const pixelfx = new PixelFX({ renderer, scene, camera });
+window.__namelessPixel = pixelfx;
 
 /* ------------------------------------------------------------------ systems */
 const audio = new ToyAudio();
@@ -155,6 +181,7 @@ const pet = new Pet({
 });
 pet.buildGenome(baseGenome((Date.now() % 100000) + 3), 1);
 pet.getCameraPos = () => camera.position.clone();
+pixelfx.collect(scene); // v5: register every clay mesh (toon twin + outline) present at boot
 
 function rebuildStructures(opts = {}) {
   if (structureList.length) {
@@ -176,6 +203,7 @@ function rebuildStructures(opts = {}) {
       }
     };
   }
+  pixelfx.collect(roomGroup);
   const rampStruct = structureList.find((s) => s.ramp);
   physics.ramp = rampStruct ? rampStruct.ramp : null;
   builtObservedKey = observedKey();
@@ -290,6 +318,38 @@ function startOnboarding() {
 function stopOnboarding() {
   if (cameraBtn) cameraBtn.classList.remove('onboard');
   pet.stopOnboarding();
+}
+
+/* ------------------------------------------------------------------ v5 wordless begging (screen press)
+   The pet scurries up and presses its face on the glass when it wants something. Three triggers:
+   empty room at start, salient object in the open viewfinder, ~25s idle without a new object.
+   Stops instantly on tap / fed / camera closed. */
+let begArmed = true;      // one beg per trigger window
+let begCooldown = 0;      // seconds until begging may trigger again
+
+function tryBeg(reason) {
+  if (!begArmed || begCooldown > 0 || battle.active) return;
+  if (pet.state === 'beg' || pet.state === 'evolveCharge' || pet.state === 'sleep') return;
+  begArmed = false;
+  begCooldown = 40; // long cooldown so it never becomes spam
+  pet.startBegging(reason);
+}
+function stopBeg(reason) {
+  if (pet.state === 'beg') pet.stopBegging();
+}
+
+function updateBegging(dt) {
+  if (begCooldown > 0) begCooldown = Math.max(0, begCooldown - dt);
+  if (pet.state === 'beg') {
+    // camera closed / object fed → stop immediately
+    if (cameraCapture.isOpen() === false && pet.phase?.reason === 'viewfinder') stopBeg();
+    return;
+  }
+  if (battle.active || begCooldown > 0) return;
+  // trigger 1 & 3: empty room (start or long idle) → a gentle beg for an object
+  if (physics.bodies.length === 0 && elapsed > 12 && begArmed) tryBeg('idle');
+  // trigger 2: the viewfinder is open and spots something vivid
+  if (cameraCapture.isOpen() && cameraCapture.salience?.salient) tryBeg('viewfinder');
 }
 
 /* ------------------------------------------------------------------ spawning objects */
@@ -514,7 +574,6 @@ const cameraCapture = new CameraCapture({
 });
 
 /* ------------------------------------------------------------------ voice (Web Speech API, body-only answers) */
-const micBtn = document.getElementById('btn-mic');
 const camMicBtn = document.getElementById('camera-mic');
 
 function pickTargetSpec() {
@@ -568,8 +627,6 @@ function toggleMic() {
   audio.unlock();
   voice.toggle();
 }
-micBtn.addEventListener('click', toggleMic);
-camMicBtn.addEventListener('click', toggleMic);
 
 /* ------------------------------------------------------------------ v3 gaze (pointer + front camera), greeting wave & textless HP bars */
 const gazeBtn = document.getElementById('btn-gaze');
@@ -609,8 +666,12 @@ function syncGazeUI() {
   if (!gazeBtn) return;
   gazeBtn.classList.toggle('active', gazeCam.active);
   gazeBtn.classList.toggle('unsupported', !!gazeCam.error && !gazeCam.active);
+  // v5: tiny pulsing live dot + selfie pip while tracking is really on
+  gazeBtn.classList.toggle('tracking', gazeCam.active);
   gazeBtn.setAttribute('aria-pressed', gazeCam.active ? 'true' : 'false');
   if (gazePreview) gazePreview.classList.toggle('hidden', !gazeCam.active);
+  const pip = document.getElementById('gaze-pip');
+  if (pip) pip.classList.toggle('hidden', !gazeCam.active);
   updateUI();
 }
 if (gazeBtn) {
@@ -632,8 +693,18 @@ function updateGaze(dt) {
   let src = 'none', gx = 0, gy = 0;
   if (cg.active && cg.present) {
     src = 'camera'; gx = cg.x; gy = cg.y;
-    if (!gaze.camPresent) { gaze.camPresent = true; pet.greetCooldown = 0; pet.greetWave('camera'); }
+    if (!gaze.camPresent) {
+      gaze.camPresent = true; pet.greetCooldown = 0; pet.greetWave('camera');
+      // v5: face (re-)entered view → unmistakable fresh "!" + cute hop, and the pip goes live-green
+      pet.squashVel -= 2.4;
+      const pip = document.getElementById('gaze-pip');
+      if (pip) pip.classList.add('live');
+    }
   } else {
+    if (gaze.camPresent) {
+      const pip = document.getElementById('gaze-pip');
+      if (pip) pip.classList.remove('live');
+    }
     gaze.camPresent = false;
     if (cameraCapture.isOpen()) {
       const sal = cameraCapture.salience;
@@ -681,10 +752,15 @@ const soundBtn = document.getElementById('btn-sound');
 const ghostBtn = document.getElementById('btn-history');
 const eggBtn = document.getElementById('btn-generation');
 const cameraBtn = document.getElementById('btn-camera');
+const micBtn = document.getElementById('btn-mic');
+const pixelBtn = document.getElementById('btn-pixel');
+
+// v5: the mic lives in the top pill — bind both mic buttons here (single declaration point)
+for (const b of [micBtn, camMicBtn]) b.addEventListener('click', toggleMic);
 
 const ICONS = {
-  soundOn: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.2L12 18.5v-13L7.2 9.5H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6"/><path d="M18 6.5a7.6 7.6 0 0 1 0 11"/></svg>',
-  soundOff: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.2L12 18.5v-13L7.2 9.5H4z"/><path d="M16 9.5l5 5"/><path d="M21 9.5l-5 5"/></svg>',
+  soundOn: '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.2L12 18.5v-13L7.2 9.5H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6"/><path d="M18 6.5a7.6 7.6 0 0 1 0 11"/></svg>',
+  soundOff: '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.2L12 18.5v-13L7.2 9.5H4z"/><path d="M16 9.5l5 5"/><path d="M21 9.5l-5 5"/></svg>',
 };
 
 soundBtn.innerHTML = ICONS.soundOn;
@@ -696,10 +772,21 @@ soundBtn.addEventListener('click', () => {
   if (on) audio.play('pop');
 });
 
+/* v5 Semi-Pixel 3D toggle (Never's End style) — instant swap, no reload, no re-allocation */
+function setPixelMode(on) {
+  audio.unlock();
+  pixelfx.setEnabled(!!on);
+  pixelBtn.classList.toggle('active', !!on);
+  pixelBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  if (on) audio.play('chime'); else audio.play('pop');
+}
+pixelBtn.addEventListener('click', () => setPixelMode(!pixelfx.isEnabled()));
+
 cameraBtn.addEventListener('click', () => {
   audio.unlock();
   if (battle.active) return;
   stopOnboarding();
+  stopBeg(); // tapping the camera answers the beg
   cameraCapture.openOverlay();
 });
 
@@ -716,27 +803,139 @@ battleBtn.addEventListener('click', () => {
 ghostBtn.addEventListener('click', toggleGhost);
 eggBtn.addEventListener('click', nextGeneration);
 
-// tap / stroke the pet → happy squish reaction (touch fallback too); dragging still orbits the camera
+// tap / stroke the pet → happy squish reaction; v5: tap a dropped object to bounce it (the pet
+// turns & looks), drag an object to toss/slide it toward the pet (it hops over to inspect). Dragging
+// empty floor still orbits the camera.
 let tapDown = null;
-canvas.addEventListener('pointerdown', (e) => {
-  audio.unlock();
-  pet.wake();
-  tapDown = { x: e.clientX, y: e.clientY, t: performance.now() };
-}, { passive: true });
-canvas.addEventListener('pointerup', (e) => {
-  if (!tapDown) return;
-  const moved = Math.hypot(e.clientX - tapDown.x, e.clientY - tapDown.y);
-  const dtMs = performance.now() - tapDown.t;
-  tapDown = null;
-  if (moved > 10 || dtMs > 450 || battle.active) return;
+let dragBody = null;
+let dragHoverT = 0;
+
+function pickBodyAt(clientX, clientY) {
+  let best = null, bestD = 0.62; // generous finger radius in NDC-ish units
+  for (const b of physics.bodies) {
+    if (b.consumed || b.absorbed) continue;
+    const p = new THREE.Vector3(b.pos.x, b.pos.y, b.pos.z).project(camera);
+    if (p.z >= 1) continue;
+    const sx = (p.x * 0.5 + 0.5) * window.innerWidth;
+    const sy = (-p.y * 0.5 + 0.5) * window.innerHeight;
+    const d = Math.hypot(clientX - sx, clientY - sy);
+    if (d < bestD) { bestD = d; best = b; }
+  }
+  return best;
+}
+
+function petAt(clientX, clientY) {
   try {
     const p = new THREE.Vector3(pet.pos.x, pet.baseY + pet.hopY + pet.bodyCenterY, pet.pos.z);
     p.project(camera);
+    if (p.z >= 1) return false;
     const sx = (p.x * 0.5 + 0.5) * window.innerWidth;
     const sy = (-p.y * 0.5 + 0.5) * window.innerHeight;
     const radius = Math.max(72, window.innerHeight * 0.17);
-    if (p.z < 1 && Math.hypot(e.clientX - sx, e.clientY - sy) < radius) pet.reactTouch();
+    return Math.hypot(clientX - sx, clientY - sy) < radius;
+  } catch (err) { return false; }
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  audio.unlock();
+  pet.wake();
+  tapDown = { x: e.clientX, y: e.clientY, t: performance.now(), moved: false };
+  if (battle.active) return;
+  // object grab wins over camera orbit
+  const b = pickBodyAt(e.clientX, e.clientY);
+  if (b && !petAt(e.clientX, e.clientY)) {
+    dragBody = b;
+    b.sleeping = true;
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+  }
+}, { passive: true });
+
+canvas.addEventListener('pointermove', (e) => {
+  if (!dragBody) return;
+  if (tapDown) tapDown.moved = true;
+  // drag along the floor plane: unproject the pointer to y = dragBody rest height
+  try {
+    const ndc = new THREE.Vector3((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1, 0.5);
+    ndc.unproject(camera);
+    const dir = ndc.sub(camera.position).normalize();
+    const t = (dragBody.r + 0.02 - camera.position.y) / dir.y;
+    if (t > 0 && t < 40) {
+      const target = camera.position.clone().addScaledVector(dir, t);
+      const lim = 4.6;
+      target.x = clamp(target.x, -lim, lim);
+      target.z = clamp(target.z, -lim, lim);
+      const dToPet = Math.hypot(target.x - pet.pos.x, target.z - pet.pos.z);
+      if (dToPet < pet.colliderR + dragBody.r + 0.05) {
+        // keep the dragged object just outside the pet's body (no clipping through the pet)
+        const nx = (target.x - pet.pos.x) / (dToPet || 1), nz = (target.z - pet.pos.z) / (dToPet || 1);
+        target.x = pet.pos.x + nx * (pet.colliderR + dragBody.r + 0.06);
+        target.z = pet.pos.z + nz * (pet.colliderR + dragBody.r + 0.06);
+      }
+      dragBody.vel.set(0, 0, 0);
+      dragBody.pos.set(target.x, dragBody.r + 0.02, target.z);
+      dragBody.group.position.copy(dragBody.pos);
+      dragHoverT += 0.016;
+      // the pet notices the incoming object immediately
+      if (dragHoverT > 0.25) {
+        dragHoverT = 0;
+        pet.lookAtPoint(target.x, 0.3, target.z);
+      }
+    }
   } catch (err) { /* ignore */ }
+}, { passive: true });
+
+function releaseDrag(tossV) {
+  const b = dragBody;
+  dragBody = null;
+  dragHoverT = 0;
+  if (!b) return;
+  b.sleeping = false;
+  b.sleepTimer = 0;
+  if (tossV) {
+    physics.applyImpulse(b, tossV.clone().multiplyScalar(Math.min(1.6, b.mass * 0.55)));
+    audio.play('whoosh', { strength: 0.5 });
+    // the pet hops over to inspect the tossed object
+    pet.inspectBody(b);
+  }
+}
+
+canvas.addEventListener('pointerup', (e) => {
+  const wasDrag = !!dragBody;
+  const tap = tapDown;
+  tapDown = null;
+  if (wasDrag) {
+    // throw velocity from the last pointer movement (screen-space → world heuristic)
+    let toss = null;
+    if (tap && tap.moved) {
+      const v = new THREE.Vector3(((e.movementX || 0) / window.innerWidth) * 9, 0, ((e.movementY || 0) / window.innerHeight) * 6);
+      if (v.lengthSq() > 0.02) toss = v;
+    }
+    releaseDrag(toss);
+    return;
+  }
+  if (!tap || battle.active) return;
+  const moved = Math.hypot(e.clientX - tap.x, e.clientY - tap.y);
+  const dtMs = performance.now() - tap.t;
+  if (moved > 10 || dtMs > 450) return;
+  if (petAt(e.clientX, e.clientY)) {
+    // v5 pet poke: squash-and-stretch bounce + soft pop + a shy little tilt
+    pet.poke();
+    stopBeg(); // a tap on the pet answers the beg
+    return;
+  }
+  const b = pickBodyAt(e.clientX, e.clientY);
+  if (b) {
+    // v5 object touch: a small bounce + the pet turns & looks at it
+    physics.applyImpulse(b, new THREE.Vector3((Math.random() - 0.5) * 0.6, 1.1, (Math.random() - 0.5) * 0.6));
+    audio.play('boing', { pitch: 1.1 + Math.random() * 0.3 });
+    effects.burst(new THREE.Vector3(b.pos.x, b.pos.y + b.r, b.pos.z), { count: 3, colors: ['#fff2cf', b.spec.colors?.[0] || '#fff'], speed: 0.5, up: 0.7, size: 0.26, life: 0.4, spread: 0.12 });
+    pet.lookAtPoint(b.pos.x, b.pos.y, b.pos.z);
+    pet.turnToward(b.pos.x, b.pos.z);
+  }
+});
+canvas.addEventListener('pointercancel', () => {
+  tapDown = null;
+  releaseDrag(null);
 });
 canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); glLostCount++; }, false);
 canvas.addEventListener('webglcontextrestored', () => {
@@ -768,6 +967,16 @@ function updateUI() {
   evolveBtn.classList.toggle('dim', pet.state !== 'evolveReady');
   document.body.classList.toggle('in-battle', battle.active);
   document.body.classList.toggle('camera-open', cameraCapture.isOpen());
+  // v5 evolve progress ring: 0→3 collected objects as a subtle arc (no numbers); full at ready
+  const collected = Math.min(3, observedBodies().length);
+  const dash = 131.9;
+  const fillRing = document.querySelector('#btn-evolve .ring-fill');
+  if (fillRing) {
+    const seg = collected >= 3 ? dash : (dash / 3) * collected * 0.94;
+    fillRing.style.strokeDashoffset = String(dash - seg);
+    if (pet.state === 'evolveReady') fillRing.style.stroke = 'rgba(255, 150, 40, 1)';
+    else fillRing.style.stroke = '';
+  }
 }
 
 /* ------------------------------------------------------------------ resize */
@@ -777,6 +986,7 @@ function onResize() {
   camera.updateProjectionMatrix();
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(w, h);
+  pixelfx.setViewport(w, h, renderer.getPixelRatio());
   CAM_HOME = makeHomeCam();
   if (!battle.active) animateCamera(CAM_HOME.pos, CAM_HOME.target, 0.35);
 }
@@ -1170,6 +1380,7 @@ function frame(now) {
   } else {
     physics.update(dt);
     updateAbsorbFx(dt);
+    updateBegging(dt);
     for (const b of physics.bodies) {
       if (b.scaleT < 1) {
         b.scaleT = Math.min(1, b.scaleT + dt / 0.22);
@@ -1216,17 +1427,18 @@ function frame(now) {
 
   controls.update();
 
+  pixelfx.collect(scene); // v5: pick up any newly spawned/attached clay meshes (no-op when seen)
   if (shakeAmt > 0.0006) {
     const tt = now * 0.001;
     const sx = (Math.sin(tt * 93.1) + Math.sin(tt * 57.7)) * 0.5 * shakeAmt;
     const sy = (Math.sin(tt * 81.3 + 1.7) + Math.sin(tt * 43.9)) * 0.5 * shakeAmt;
     const sz = Math.sin(tt * 67.1 + 0.6) * 0.4 * shakeAmt;
     camera.position.x += sx; camera.position.y += sy; camera.position.z += sz;
-    renderer.render(scene, camera);
+    pixelfx.render();
     camera.position.x -= sx; camera.position.y -= sy; camera.position.z -= sz;
     shakeAmt *= Math.exp(-7.5 * dt);
   } else {
-    renderer.render(scene, camera);
+    pixelfx.render();
   }
 }
 
@@ -1266,6 +1478,7 @@ window.__namelessPet = {
         bodyCenterY: +pet.creature.bodyCenterY.toFixed(3), height: +pet.creature.height.toFixed(3),
         bodyVerts: pet.creature.bodyMesh.geometry.attributes.position.count,
         tintFade: +pet.tintFade.toFixed(2), flatShading: pet.creature.bodyMat.flatShading,
+        widthHeightRatio: (() => { const g = pet.creature.bodyMesh.geometry; g.computeBoundingBox(); const s = new THREE.Vector3(); g.boundingBox.getSize(s); return +(s.x / s.y).toFixed(3); })(),
       } : null,
       onboarding: pet.onboarding ? { active: true, t: +pet.onboarding.t.toFixed(2), dur: pet.onboarding.dur, waves: pet.onboarding.waves } : { active: false },
       onboardBtnClass: !!(cameraBtn && cameraBtn.classList.contains('onboard')),
@@ -1281,7 +1494,7 @@ window.__namelessPet = {
       offline: offlineReport,
       face: pet.creature && pet.creature.face && pet.creature.face.p ? {
         expr: pet.creature.face.p.expr, lookX: +pet.creature.face.p.lookX.toFixed(2), lookY: +pet.creature.face.p.lookY.toFixed(2),
-        eyeOpen: +pet.creature.face.p.eyeOpen.toFixed(2), draws: pet.creature.face.drawCount,
+        lookGain: +pet.creature.face.p.lookGain.toFixed(2), eyeOpen: +pet.creature.face.p.eyeOpen.toFixed(2), draws: pet.creature.face.drawCount,
       } : null,
       greet: pet.greet ? { active: true, t: +pet.greet.t.toFixed(2), reason: pet.greet.reason } : { active: false, log: pet.greetLog.slice(-4) },
       greetLog: pet.greetLog.slice(-6),
@@ -1293,6 +1506,8 @@ window.__namelessPet = {
       hp: battle.active ? battle.getHp() : null,
       glLost: glLostCount,
       sound: audio.enabled,
+      pixelMode: pixelfx.getInfo(),
+      beg: pet.state === 'beg' ? { active: true, t: +pet.stateT.toFixed(2), reason: pet.phase?.reason || null, stage: pet.phase?.stage || null } : { active: false },
       fps: +fpsAvg.toFixed(1),
       cam: camera.position.toArray().map((v) => +v.toFixed(2)),
       petPos: { x: +pet.pos.x.toFixed(2), z: +pet.pos.z.toFixed(2) },
@@ -1317,6 +1532,7 @@ window.__namelessPet = {
 
 /* ------------------------------------------------------------------ boot */
 (async function boot() {
+  pixelfx.setViewport(window.innerWidth, window.innerHeight, renderer.getPixelRatio());
   updateMicUI();
   let restored = false;
   try { restored = await restoreSaved(); } catch (e) { console.warn('restore failed', e); }

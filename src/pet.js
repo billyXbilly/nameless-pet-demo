@@ -188,6 +188,59 @@ export class Pet {
     return this.reactVoice('touch', {});
   }
 
+  /* ------------------------------------------------ v5 direct touch helpers (dock/object interplay) */
+  // playful poke: squash-and-stretch bounce + soft pop + a shy tilt (called from app.js canvas tap)
+  poke() {
+    if (this.state === 'evolveCharge') return false;
+    if (this.state === 'sleep') this._setState('wake', 0.7);
+    this.squashVel -= 2.6;
+    this._pokeTilt = 0.24 * (Math.random() < 0.5 ? -1 : 1);
+    this.audio.play('pop');
+    this._blinkT = 0.16; // a shy little blink
+    this.effects.burst(this._center(), { count: 4, colors: ['#fff1c4', '#fff'], speed: 0.7, up: 0.9, size: 0.3, life: 0.5 });
+    return true;
+  }
+
+  // eyes + body drift toward a world point (object touched / dragged)
+  lookAtPoint(x, y, z) {
+    this.lookTarget.set(x, y, z);
+  }
+
+  turnToward(x, z) {
+    if (['evolveCharge', 'sleep'].includes(this.state)) return;
+    this._faceDir(x - this.pos.x, z - this.pos.z, 0.016, 7);
+  }
+
+  // tossed/slid object → hop over and inspect it (reuses the inspect pipeline)
+  inspectBody(body) {
+    if (!body || this.state === 'evolveCharge' || this.state === 'sleep' === false) { /* allow from sleep */ }
+    if (!body) return false;
+    if (this.state === 'evolveCharge') return false;
+    if (this.state === 'sleep') this._setState('wake', 0.6);
+    this.queue.push({ body });
+    if (['idle', 'evolveReady', 'lonely', 'wander', 'confused', 'fuss', 'beg'].includes(this.state)) this._startNextTask();
+    return true;
+  }
+
+  /* ------------------------------------------------ v5 screen-press begging (wordless 조르기)
+     The armless clay seed scurries right up to the camera plane and gently presses its face
+     against the glass — soft front squash, wider curious dot eyes, tiny wiggle, "!" pop.
+     Triggers (in app.js): empty room at start / salient object in the viewfinder / ~25s idle.
+     Stops the moment it is tapped, fed, or the camera closes. */
+  startBegging(reason = 'idle') {
+    if (['evolveCharge', 'beg'].includes(this.state)) return false;
+    if (this.state === 'sleep') this._setState('wake', 0.7);
+    this._setState('beg');
+    this.phase = { reason, stage: 'go', pressed: false };
+    return true;
+  }
+
+  stopBegging() {
+    if (this.state !== 'beg') return;
+    this._setState('delight', 0.6); // hops happily back toward home
+    this._moveHome = true;
+  }
+
   /* ------------------------------------------------ model ------------------------------------------------ */
   buildGenome(genome, seed = 1) {
     this.genome = genome || baseGenome(seed);
@@ -246,7 +299,7 @@ export class Pet {
   /* ------------------------------------------------ events from main ------------------------------------------------ */
   onBodyDropped(body) {
     this.queue.push({ body });
-    if (['idle', 'evolveReady', 'lonely', 'sleep', 'wander', 'confused', 'fuss'].includes(this.state)) {
+    if (['idle', 'evolveReady', 'lonely', 'sleep', 'wander', 'confused', 'fuss', 'beg'].includes(this.state)) {
       if (this.state === 'evolveReady') { this.ready = false; this.hooks.onReadyChange && this.hooks.onReadyChange(false); }
       if (this.state === 'sleep') { this._setState('wake', 0.85); }
       else if (this.state !== 'wake') { this._startNextTask(); }
@@ -541,6 +594,7 @@ export class Pet {
         if (this.stateT >= this.stateDur) { this.spinY = 0; this._setState('idle'); }
         break;
       case 'lonely': this._updateLonely(dt); break;
+      case 'beg': this._updateBeg(dt); break;
       case 'sleep': this._updateSleep(dt); break;
       case 'wake':
         this._stopHop(dt);
@@ -554,16 +608,31 @@ export class Pet {
     }
 
     // v3 live gaze: pointer / front-camera tracking drives the eyes whenever the pet isn't busy with something specific
+    this._gazeBusyNow = false;
     if (this.greet && this.camPos && this.greet.reason !== 'onboard') {
       this.lookTarget.copy(this.camPos);
     } else if (this.gazeActive && this.gazeTarget) {
-      const gazeBusy = ['notice', 'scared', 'approach', 'inspect', 'fuss', 'buildWatch', 'idea', 'evolveCharge', 'play', 'delight', 'evolved'].includes(this.state);
+      const gazeBusy = ['notice', 'scared', 'approach', 'inspect', 'fuss', 'buildWatch', 'idea', 'evolveCharge', 'play', 'delight', 'evolved', 'beg'].includes(this.state);
+      this._gazeBusyNow = gazeBusy;
       const vSulk = this.voice && this.voice.kind === 'sulk';
       if (!gazeBusy && !vSulk) this.lookTarget.copy(this.gazeTarget);
-      // while being watched (pointer / front camera), softly turn the body toward the viewer so the face — and the following pupils — are visible
-      if (!gazeBusy && !vSulk && this.camPos && ['idle', 'evolveReady', 'confused', 'proud', 'wake'].includes(this.state)) {
-        this._faceDir(this.camPos.x - this.pos.x, this.camPos.z - this.pos.z, dt, 3.4);
+      // v5 "it is REALLY looking at me": the WHOLE BODY follows the viewer — a lively yaw turn
+      // (faster than v4.1) plus a subtle pitch/tilt toward the gaze height, on top of the dot-eye shift
+      if (!gazeBusy && !vSulk && this.camPos && ['idle', 'evolveReady', 'confused', 'proud', 'wake', 'lonely'].includes(this.state)) {
+        this._faceDir(this.camPos.x - this.pos.x, this.camPos.z - this.pos.z, dt, 4.6);
+        // gaze offset (−1..1) → gentle whole-body lean toward whoever it is looking at
+        const gx = this.gazeTarget.x - this.pos.x;
+        const gz = this.gazeTarget.z - this.pos.z;
+        const gd = Math.hypot(gx, gz) || 1;
+        const side = (gx / gd) * Math.cos(this.yaw) - (gz / gd) * Math.sin(this.yaw); // −1..1 lateral
+        this.gazeLean = damp(this.gazeLean ?? 0, clamp(side, -1, 1) * 0.16, 5, dt); // ±0.16 rad tilt
+        // the eyes lead the body: a stronger horizontal bias toward the gaze offset
+        this.gazeEyeBoost = clamp(Math.abs(this.gazeTarget.x) > 0.01 ? 1 : 0, 0, 1);
+      } else if (!gazeBusy) {
+        this.gazeLean = damp(this.gazeLean ?? 0, 0, 4, dt);
       }
+    } else if (this.gazeLean) {
+      this.gazeLean = damp(this.gazeLean, 0, 4, dt);
     }
 
     // v4 wordless onboarding: for the first ~10s with no objects, glance down at the camera button and wave
@@ -1149,6 +1218,44 @@ export class Pet {
     if (this.stateT > 7) this._setState('sleep');
   }
 
+  /* v5 screen-press begging: scurry close to the camera, press the face on the glass, wiggle.
+     Stays until stopped (tap / fed / camera closed) — then a happy hop back home. */
+  _updateBeg(dt) {
+    const p = this.phase || {};
+    const cam = this.camPos || new THREE.Vector3(0, 2.6, 5.2);
+    if (p.stage === 'go') {
+      // scurry to a spot just in front of the camera, slightly below its look axis
+      const dir = new THREE.Vector3(cam.x - this.pos.x, 0, cam.z - this.pos.z);
+      const dist = dir.length() || 1;
+      const stopDist = Math.max(1.15, dist - 3.1); // fill much of the screen but stay behind the near plane
+      const tx = cam.x - (dir.x / dist) * stopDist;
+      const tz = cam.z - (dir.z / dist) * stopDist;
+      const rem = this._moveToward(tx, tz, 2.6, dt);
+      this.lookTarget.set(cam.x, cam.y * 0.5, cam.z);
+      if (rem < 0.12 || this.stateT > 3.4) {
+        p.stage = 'press';
+        this._stopHop(dt);
+      }
+    } else {
+      this._stopHop(dt);
+      this._faceDir(cam.x - this.pos.x, cam.z - this.pos.z, dt, 8);
+      this.lookTarget.copy(cam);
+      if (!p.pressed) {
+        p.pressed = true;
+        this.squashVel -= 1.8; // first soft glass-press squish
+        this.audio.play('pop');
+      }
+      // gentle repeated press + tiny wiggle hops while begging
+      const press = Math.sin(this.stateT * 3.1);
+      if (press > 0.985) this.squashVel -= 0.9;
+    }
+    // hop back home when done
+    if (this._moveHome) {
+      const rem = this._moveToward(this.home.x, this.home.z, 1.9, dt);
+      if (rem < 0.1) { this._moveHome = false; this._setState('idle'); }
+    }
+  }
+
   _updateSleep(dt) {
     this._stopHop(dt);
     // stay asleep even with objects lying around — only a newly dropped object wakes the pet
@@ -1287,6 +1394,22 @@ export class Pet {
         eyeOpen = 0.6; smile = -0.4; blush = 0.15;
         scaleY = -0.03;
         break;
+      case 'beg': {
+        // v5 screen-press begging: face pressed softly on the glass — flattened front, wider cheeks,
+        // curious wide dot eyes, a tiny eager hop/wiggle. Still ONLY matte-black dots (no sparkles).
+        const pressT = this.phase && this.phase.stage === 'press' ? this.stateT : 0;
+        const pressK = this.phase && this.phase.stage === 'press' ? (0.5 + 0.5 * Math.sin(this.stateT * 3.1)) : 0;
+        syMult = 1 - 0.10 * pressK;          // slightly squashed against the glass
+        sxzMult = 1 + 0.075 * pressK;        // cheeks spread a touch wider
+        eyeWide = 1.22 + 0.06 * pressK;
+        eyeOpen = 1.05;
+        smile = 0.8;
+        blush = 0.55;
+        tremble = 0.16 + 0.10 * Math.sin(this.stateT * 5.3);
+        voiceHop = Math.abs(Math.sin(this.stateT * 2.5)) * 0.05; // tiny eager hops
+        tiltX = 0.10;
+        break;
+      }
       case 'sleep':
         lieTarget = 1;
         eyeOpen = 0;
@@ -1439,7 +1562,7 @@ export class Pet {
     this.root.rotation.y = this.yaw;
 
     this.squashG.position.y = -this.lie * (this.bodyCenterY - this.colliderR * 0.82);
-    this.pivotG.rotation.set(this.tiltX + this.lie * -1.32 + jr, this.spinY + voiceYaw, this.tiltZ + jr * 0.6);
+    this.pivotG.rotation.set(this.tiltX + this.lie * -1.32 + jr + (this.gazeLean || 0) * 0.0, this.spinY + voiceYaw, this.tiltZ + jr * 0.6 + (this.gazeLean || 0));
 
     // creature details
     const c = this.creature;
@@ -1451,15 +1574,19 @@ export class Pet {
       localTarget.normalize();
       const lookX = clamp(localTarget.x * 2.0, -1, 1);
       const lookY = clamp(localTarget.y * 2.0, -1, 1);
+      this._lookXY = { x: lookX, y: lookY, busy: this._gazeBusyNow };
 
       /* ---- v4.1 deadpan face: two matte-black dots in every calm state; ONLY anger / fight flips to the
          detailed high-intensity face. (Battle & KO are driven by battle.js.) ---- */
       let expr = 'deadpan';
       if (vL && (vL.kind === 'anger' || vL.kind === 'fight')) expr = 'angry';
       if (c.face) {
+        // v5: while actively gazing, the dots lead the body turn — bigger horizontal pupil travel
+        const boost = this.gazeActive && !this._gazeBusyNow ? 0.75 : 0.42;
         c.face.render({
           expr,
           lookX, lookY,
+          lookGain: boost,
           eyeOpen: st === 'sleep' ? 0 : clamp(this.eyeOpen, 0, 1.3),
           eyeWide: this.eyeWide,
           smile: this.mouthSmile,

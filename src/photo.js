@@ -127,7 +127,24 @@ function morph(fg, w, h, mode, r = 1) {
   return out;
 }
 
-export function analyzeLasso(srcCanvas, polygon) {
+/* ------------------------------------------------------------------ v5: AI-masked entry
+   Same pipeline as analyzeLasso, but the silhouette stages are replaced by the given binary
+   foreground mask (Uint8Array over this crop's pixel space). All metric/texture stages shared.
+   Implemented by re-entering analyzeLasso with { maskCanvas } — the mask swap happens inside. */
+function analyzeLassoWithMask(srcCanvas, polygon, aiMaskRef, w, h) {
+  const cv = document.createElement('canvas');
+  cv.width = w; cv.height = h;
+  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  const img = ctx.createImageData(w, h);
+  for (let i = 0; i < w * h; i++) {
+    const on = aiMaskRef[i] ? 255 : 0;
+    img.data[i * 4] = on; img.data[i * 4 + 1] = on; img.data[i * 4 + 2] = on; img.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return analyzeLasso(srcCanvas, polygon, { maskCanvas: cv, _fromMask: true });
+}
+
+export function analyzeLasso(srcCanvas, polygon, opts = {}) {
   const SW = srcCanvas.width, SH = srcCanvas.height;
   if (!polygon || polygon.length < 4) return null;
 
@@ -197,6 +214,29 @@ export function analyzeLasso(srcCanvas, polygon) {
     if (mdata[i * 4] > 127) { mask[i] = 1; maskCount++; }
   }
   if (maskCount < 48) return null;
+
+  // v5 Method A: a precomputed (AI) silhouette mask replaces the flood-fill stages when given.
+  // The mask canvas is sampled in this crop's pixel space, so map it through the same bbox/scale.
+  if (opts.maskCanvas && opts.maskCanvas.width > 4 && opts.maskCanvas.height > 4) {
+    try {
+      const am = document.createElement('canvas');
+      am.width = w; am.height = h;
+      const amctx = am.getContext('2d', { willReadFrequently: true });
+      amctx.imageSmoothingEnabled = false;
+      amctx.drawImage(opts.maskCanvas, 0, 0, w, h);
+      const ad = amctx.getImageData(0, 0, w, h).data;
+      let aiCount = 0;
+      const aiMask = new Uint8Array(n);
+      for (let i = 0; i < n; i++) {
+        // inside the loop AND subject on the AI matte — the loop stays the final word on framing
+        if (mask[i] && ad[i * 4] > 127) { aiMask[i] = 1; aiCount++; }
+      }
+      // accept the AI silhouette only when it kept a sane share of the loop interior
+      if (aiCount >= maskCount * 0.25 && aiCount <= maskCount) {
+        return analyzeLassoWithMask(srcCanvas, polygon, aiMask, w, h);
+      }
+    } catch (err) { /* fall through to the pure-canvas pipeline */ }
+  }
 
   // 4) background colour samples: the ring just OUTSIDE the loop (multi-sample clusters)
   const padScaled = Math.max(2, Math.round(padPx * scale));
@@ -303,7 +343,14 @@ export function analyzeLasso(srcCanvas, polygon) {
   for (let i = 0; i < n; i++) if (mask[i] && !bgMask[i]) { fg[i] = 1; fgCount++; }
 
   let usedFallback = false;
-  if (fgCount / maskCount < 0.045) {
+  if (opts._fromMask && opts.maskCanvas) {
+    // v5 Method A: the on-device AI matte (loop-clamped, pre-scaled to this crop) IS the silhouette —
+    // skip the colour flood-fill / halo / morphology stages entirely
+    const md = opts.maskCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+    fg = new Uint8Array(n);
+    fgCount = 0;
+    for (let i = 0; i < n; i++) if (md[i * 4] > 127) { fg[i] = 1; fgCount++; }
+  } else if (fgCount / maskCount < 0.045) {
     // the loop sits entirely on the object (or the bg estimate swallowed it): keep the loop interior
     usedFallback = true;
     fg = mask.slice();
@@ -607,6 +654,7 @@ export function analyzeLasso(srcCanvas, polygon) {
 
   return {
     fallback: usedFallback,
+    aiCutout: !!opts._fromMask,
     loopFrac: +loopFrac.toFixed(4),
     worldW: +worldW.toFixed(3),
     worldH: +worldH.toFixed(3),

@@ -18,9 +18,9 @@ import { seedPoint } from './seedShape.js';
    clenched grid teeth, a popping forehead vein and sweat drops.
 ================================================================== */
 
-export const FACE_W_RAD = 0.80;
-export const FACE_TH_MAX = 0.64;
-export const FACE_TH_MIN = -0.58;
+export const FACE_W_RAD = 0.86;
+export const FACE_TH_MAX = 0.52;
+export const FACE_TH_MIN = -0.66;
 
 const CW = 768;
 const CH = 585;
@@ -81,14 +81,15 @@ export class FaceTexture {
     this.texture.anisotropy = 8;
     this.texture.generateMipmaps = true;
 
-    // v4.1: two small, wide deadpan dots like the concept sheet (gap ≈ 0.24 of body width)
-    this.eyePhi = clamp((eye.gap ?? 0.232) * 1.12, 0.15, 0.30);
-    this.eyeTheta = 0.08;
-    this.eyeR = clamp((eye.r ?? 0.092) * 1.78, 0.145, 0.195);
+    // v5: the two matte-black dots sit in the classic cute mascot lower-face band (~44% of the body
+    // height from the bottom → theta ≈ −0.06 rad on the chubby seed), slightly larger, warmly spaced
+    this.eyePhi = clamp((eye.gap ?? 0.246) * 1.12, 0.16, 0.31);
+    this.eyeTheta = -0.06;
+    this.eyeR = clamp((eye.r ?? 0.104) * 1.72, 0.155, 0.205);
     this.mouthTheta = -0.155;
 
-    // deadpan dot radius in world units (≈ 8.5% of the body width, matching the sheet's ~19px dot)
-    this.dotWorldR = 0.0325 * clamp((eye.r ?? 0.092) / 0.092, 0.85, 1.15);
+    // deadpan dot radius in world units (≈ 9% of the body width — a touch bigger than v4.1)
+    this.dotWorldR = 0.0360 * clamp((eye.r ?? 0.104) / 0.104, 0.85, 1.15);
     this.body = body || null;
     this._metrics();
 
@@ -128,6 +129,7 @@ export class FaceTexture {
       expr: raw.expr || 'neutral',
       lookX: clamp(raw.lookX ?? 0, -1, 1),
       lookY: clamp(raw.lookY ?? 0, -1, 1),
+      lookGain: clamp(raw.lookGain ?? 0.42, 0.2, 0.9),
       eyeOpen: clamp(raw.eyeOpen ?? 1, 0, 1.3),
       eyeWide: clamp(raw.eyeWide ?? 1, 0.75, 1.4),
       smile: clamp(raw.smile ?? 0.6, -1.3, 1.5),
@@ -138,7 +140,7 @@ export class FaceTexture {
       t: raw.t ?? 0,
     };
     const q = (v, s) => Math.round(v / s) * s;
-    let sig = [p.expr, q(p.lookX, 0.04), q(p.lookY, 0.04), q(p.eyeOpen, 0.04), q(p.eyeWide, 0.04),
+    let sig = [p.expr, q(p.lookX, 0.04), q(p.lookY, 0.04), q(p.lookGain, 0.08), q(p.eyeOpen, 0.04), q(p.eyeWide, 0.04),
       q(p.smile, 0.08), q(p.mouthOpen, 0.06), q(p.blush, 0.08), q(p.tremble, 0.2), q(p.intensity, 0.1)].join('|');
     if (p.tremble > 0.2 || p.expr === 'angry' || p.expr === 'excited') sig += '|' + Math.floor(p.t * 15);
     if (!force && sig === this.lastSig) return false;
@@ -184,10 +186,11 @@ export class FaceTexture {
   _paintDeadpan(ctx, p) {
     const closed = p.eyeOpen <= 0.18;
     const shift = closed ? 0.3 : 1;
+    const gain = p.lookGain ?? 0.42;
     for (const side of [-1, 1]) {
       // a whisper of natural asymmetry from the sheet: the right-hand dot sits a hair higher
-      const cx = xr(side * this.eyePhi) + p.lookX * this.dotRx * 0.42 * shift;
-      const cy = yr(this.eyeTheta + (side > 0 ? 0.022 : 0)) - p.lookY * this.dotRy * 0.42 * shift;
+      const cx = xr(side * this.eyePhi) + p.lookX * this.dotRx * gain * shift;
+      const cy = yr(this.eyeTheta + (side > 0 ? 0.022 : 0)) - p.lookY * this.dotRy * gain * shift;
       const rx = this.dotRx, ry = this.dotRy;
       ctx.save();
       if (closed) {

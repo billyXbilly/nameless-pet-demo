@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { clamp, hashString } from './utils.js';
+import { applyClay } from './clay.js';
+import { templateName, buildObjectGroupAI } from './cutout.js';
 
 /* ==================================================================
    Photo → chubby INFLATED 3D cushion with the real photo as UV texture (v3)
@@ -290,12 +292,32 @@ export function buildInflateGeometry(analysis) {
   return geo;
 }
 
+/* ------------------------------------------------------------------ shape-template dispatch (v5 Method A)
+   The cutout silhouette is classified into cylinder / box / sphere / inflate and built by the
+   template builder in cutout.js; the classic puffy cushion stays the fallback for anything
+   ambiguous (and for saved v2–v4 objects, whose analysis has no _template field yet). */
 export function buildObjectGroup(analysis, opts = {}) {
+  const kind = analysis._template || templateName(analysis);
+  if (kind !== 'inflate' && analysis.cropCanvas) {
+    try {
+      const built = buildObjectGroupAI(analysis, { ...opts, _template: kind });
+      if (built && built.group) {
+        built.group.userData.__templateKind = built.kind;
+        return built.group;
+      }
+    } catch (err) { /* fall through to the puffy cushion */ }
+  }
+  return buildInflateObjectGroup(analysis, opts);
+}
+
+/* the v3 puffy-cushion builder (now also the template fallback) */
+export function buildInflateObjectGroup(analysis, opts = {}) {
   const group = new THREE.Group();
   const geometry = buildInflateGeometry(analysis);
 
   // one soft clay-like material: the real cropped photo is UV-mapped over the inflated front/back (rim samples the edge pixels)
   const mat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.72, metalness: 0 });
+  applyClay(mat, { roughness: 0.72, bumpScale: 0.004, createToonTwin: true });
   if (analysis.cropCanvas) {
     const tex = new THREE.CanvasTexture(analysis.cropCanvas);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -345,6 +367,7 @@ export function buildPhotoObject(analysis, id = 'photo', source = 'photo') {
     size: analysis.size,
     fingerprint: analysis.fingerprint,
     analysis,
+    _template: analysis._template || null,
     build: () => buildObjectGroup(analysis, { scale: 1 }),
   };
 }

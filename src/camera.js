@@ -1,5 +1,11 @@
 import { analyzeLasso } from './photo.js';
 import { clamp, lightenHex } from './utils.js';
+import { analyzeWithAI, templateName, buildObjectGroupAI, setLegacyBuilder, aiCutoutState } from './cutout.js';
+import { buildObjectGroup } from './objects.js';
+
+/* the cutout module stays decoupled from objects.js — inject the v3 inflate builder once */
+setLegacyBuilder((analysis, opts) => buildObjectGroup(analysis, opts));
+export { templateName, buildObjectGroupAI };
 
 /* ==================================================================
    Camera / photo viewfinder overlay with finger-drawn lasso capture.
@@ -348,7 +354,9 @@ export class CameraCapture {
     }
     this.audio.play('whoosh');
 
-    // glowing selected piece flies toward the centre of the screen
+    // v5 Method A: the crop flies in with the CANVAS cut (instant, offline-safe); the on-device AI
+    // matte (if the model loads at all) refines the silhouette right after, before the object builds.
+    // While the model works, a minimal non-text loading ring pulses at the screen centre.
     const crop = analysis.cropCanvas;
     let bx0 = 1e9, by0 = 1e9, bx1 = -1e9, by1 = -1e9;
     for (const [x, y] of pts) {
@@ -390,6 +398,36 @@ export class CameraCapture {
     if (anim && anim.finished && anim.finished.then) anim.finished.then(finish).catch(finish);
     else setTimeout(finish, 520);
     setTimeout(finish, 900); // safety net
+
+    // AI refinement happens AFTER the fly-in so the toy never feels slower
+    this._aiRefine(srcCanvas, pts);
+  }
+
+  /* v5: try the on-device AI matte once per commit; on success rebuild the object with the clean
+     silhouette + its shape template. Failures are silent — the canvas object already exists. */
+  async _aiRefine(srcCanvas, pts) {
+    try {
+      const refined = await analyzeWithAI(srcCanvas, pts, analyzeLasso, {
+        onPhase: (ph) => { if (ph === 'ai') this.showAiRing(true); },
+      });
+      this.showAiRing(false);
+      if (!refined || !refined.aiLoaded || !this.onCapture) return;
+      this.onCapture(refined, { refined: true });
+    } catch (err) {
+      this.showAiRing(false);
+    }
+  }
+
+  /* minimal non-text loading ring while the AI model downloads/runs (no words, ever) */
+  showAiRing(on) {
+    let el = document.getElementById('ai-ring');
+    if (on && !el) {
+      el = document.createElement('div');
+      el.id = 'ai-ring';
+      el.innerHTML = '<i></i>';
+      document.getElementById('camera-overlay').appendChild(el);
+    }
+    if (el) el.classList.toggle('on', !!on);
   }
 
   /* ------------------------------------------------ light salience hint (saturation + contrast blocks) */
@@ -559,6 +597,7 @@ export class CameraCapture {
       salience: { ...this.salience },
       hasPhoto: !!this.photoImg,
       points: this.points.length,
+      aiCutoutState: aiCutoutState(),
     };
   }
 }

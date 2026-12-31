@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { clamp, lerp, easeOutCubic } from './utils.js';
+import { applyClay } from './clay.js';
 
 /* ==================================================================
    Object-built structures — NO preset props.
@@ -335,8 +336,10 @@ export function disposeStructures(list, scene) {
      · a soft dished floor inside a slim shell (thin walls, thin base)
      · the back wall rises into two rounded ears with a smooth concave saddle between them
      · the front lip stays low, the ends sweep around with rounded corners
-   Warm matte grey (#c8c4bc). It is a fixed piece of the room ONLY — never a fake preset structure-spawn
-   button; every structure the pet builds from fed objects is assembled solely from the user's captured objects. */
+   v5: warm light-gray matte ceramic (#d2cdc5) — under RoomEnvironment the INNER walls read bright
+   and soft, never as harsh dark gray shadow. It is a fixed piece of the room ONLY — never a fake
+   preset structure-spawn button; every structure the pet builds from fed objects is assembled
+   solely from the user's captured objects. */
 function roundedRectLoop(A, B, Rc, step) {
   // closed loop of the wall centre line in the XZ plane: { x, z, nx, nz } with outward normals
   const pts = [];
@@ -387,7 +390,7 @@ function roundedRectLoop(A, B, Rc, step) {
 }
 
 export function buildRestCradle(scene, opts = {}) {
-  const L = opts.length ?? 1.06;       // outer length (x)
+  const L = opts.length ?? 1.02;       // outer length (x)
   const D = opts.depth ?? 0.44;        // outer depth (z)
   const T = opts.wall ?? 0.072;        // slim wall thickness
   const H = opts.earHeight ?? 0.43;    // tall rounded ears on the back wall
@@ -479,7 +482,8 @@ export function buildRestCradle(scene, opts = {}) {
   floorGeo.setIndex(fIdx);
   floorGeo.computeVertexNormals();
 
-  const mat = new THREE.MeshStandardMaterial({ color: '#c8c4bc', roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
+  const mat = new THREE.MeshStandardMaterial({ color: '#d2cdc5', roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
+  applyClay(mat, { roughness: 0.95, bumpScale: 0.006, createToonTwin: true });
   const shell = new THREE.Mesh(shellGeo, mat);
   shell.castShadow = true; shell.receiveShadow = true;
   const floor = new THREE.Mesh(floorGeo, mat);

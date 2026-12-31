@@ -12,6 +12,8 @@
     <canvas id="scene" aria-label="3D 장면 — 손가락으로 돌리고 확대할 수 있어요"></canvas>
 
     <video id="gaze-preview" class="hidden" autoplay playsinline muted aria-hidden="true"></video>
+    <!-- v5 gaze selfie pip: a tiny live selfie dot pinned next to the 👁 button while tracking -->
+    <div id="gaze-pip" class="hidden" aria-hidden="true"><i></i></div>
 
     <div id="battle-hp" aria-hidden="true">
       <div class="hp-track hp-me"><i class="hp-fill"></i><i class="hp-flash"></i></div>
@@ -19,14 +21,33 @@
     </div>
 
     <div id="ui">
+      <!-- v5 top-right compact pill cluster: eye-track · semi-pixel · sound · mic in ONE frosted pill -->
       <div class="corner top-right">
-        <button id="btn-gaze" class="ibtn" aria-label="전면 카메라로 나를 보기" title="눈으로 나를 따라오기" aria-pressed="false">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M2.5 12s3.4-5.8 9.5-5.8S21.5 12 21.5 12s-3.4 5.8-9.5 5.8S2.5 12 2.5 12z" />
-            <circle cx="12" cy="12" r="2.7" />
-          </svg>
-        </button>
-        <button id="btn-sound" class="ibtn" aria-label="소리 켜기/끄기" title="소리"></button>
+        <div id="top-pill" class="top-pill">
+          <button id="btn-gaze" class="ibtn" aria-label="전면 카메라로 나를 보기" title="눈으로 나를 따라오기" aria-pressed="false">
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2.5 12s3.4-5.8 9.5-5.8S21.5 12 21.5 12s-3.4 5.8-9.5 5.8S2.5 12 2.5 12z" />
+              <circle cx="12" cy="12" r="2.7" />
+            </svg>
+            <i class="live-dot" aria-hidden="true"></i>
+          </button>
+          <button id="btn-pixel" class="ibtn" aria-label="세미 픽셀 3D 켜기/끄기" title="세미 픽셀 3D" aria-pressed="false">
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="4" width="16" height="16" rx="2" />
+              <path d="M9 4v16M15 4v16M4 9h16M4 15h16" />
+            </svg>
+          </button>
+          <button id="btn-sound" class="ibtn" aria-label="소리 켜기/끄기" title="소리"></button>
+          <button id="btn-mic" class="ibtn mic" aria-label="말 걸기" title="말 걸기">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="3" width="6" height="11" rx="3" />
+              <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0" />
+              <path d="M12 18v3" />
+              <i class="listen-ring" aria-hidden="true"></i>
+              <i class="listen-ring r2" aria-hidden="true"></i>
+            </svg>
+          </button>
+        </div>
         <button id="btn-history" class="ibtn hidden" aria-label="진화 전 모습 보기" title="진화 전 모습">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <path d="M4 12a8 8 0 1 0 2.4-5.7" />
@@ -43,16 +64,27 @@
         </button>
       </div>
 
-      <div class="side right">
-        <button id="btn-evolve" class="ibtn big dim" aria-label="진화하기" title="진화">
-          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <!-- v5 bottom floating capsule dock: evolve (progress ring) · camera · battle -->
+      <div class="dock bottom">
+        <button id="btn-evolve" class="ibtn big dock-btn" aria-label="진화하기" title="진화">
+          <svg viewBox="0 0 24 24" width="25" height="25" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 3l1.7 4.9L18.5 9.5l-4.8 1.6L12 16l-1.7-4.9L5.5 9.5l4.8-1.6L12 3z" />
             <path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z" />
             <path d="M5.5 15l.5 1.4 1.4.5-1.4.5-.5 1.4-.5-1.4L3.6 17l1.4-.5.5-1.5z" />
           </svg>
+          <svg class="ring" viewBox="0 0 48 48" aria-hidden="true">
+            <circle class="ring-track" cx="24" cy="24" r="21" />
+            <circle class="ring-fill" cx="24" cy="24" r="21" />
+          </svg>
         </button>
-        <button id="btn-battle" class="ibtn big" aria-label="1대1 스모 배틀" title="스모 배틀">
-          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <button id="btn-camera" class="ibtn cam dock-btn" aria-label="카메라로 세상 보기" title="세상 보기">
+          <svg viewBox="0 0 24 24" width="27" height="27" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.6l1.1-1.6h5.6L15.9 6h1.6A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-8z" />
+            <circle cx="12" cy="12.5" r="3.2" />
+          </svg>
+        </button>
+        <button id="btn-battle" class="ibtn big dock-btn" aria-label="1대1 스모 배틀" title="스모 배틀">
+          <svg viewBox="0 0 24 24" width="25" height="25" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <path d="M4.2 4.2l10.6 10.6" />
             <path d="M12.8 17.2l4.4-4.4" />
             <path d="M15 15l4.2 4.2" />
@@ -62,23 +94,6 @@
           </svg>
         </button>
       </div>
-
-      <div class="camera-wrap bottom">
-        <button id="btn-camera" class="ibtn cam" aria-label="카메라로 세상 보기" title="세상 보기">
-          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.6l1.1-1.6h5.6L15.9 6h1.6A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-8z" />
-            <circle cx="12" cy="12.5" r="3.2" />
-          </svg>
-        </button>
-      </div>
-
-      <button id="btn-mic" class="ibtn mic" aria-label="말 걸기" title="말 걸기">
-        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="9" y="3" width="6" height="11" rx="3" />
-          <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0" />
-          <path d="M12 18v3" />
-        </svg>
-      </button>
     </div>
 
     <div id="camera-overlay" class="hidden" data-mode="empty" aria-label="카메라로 세상 보기">

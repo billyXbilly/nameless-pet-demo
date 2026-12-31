@@ -5,6 +5,7 @@ import {
 import { buildObjectGroup } from './objects.js';
 import { FaceTexture, buildFacePatch } from './face.js';
 import { seedPoint } from './seedShape.js';
+import { applyClay, CLAY } from './clay.js';
 export { seedPoint } from './seedShape.js';
 
 export const R0 = 0.46;
@@ -51,11 +52,13 @@ function chroma(hex) {
   return hsl.s * (1 - Math.abs(hsl.l - 0.5) * 0.8);
 }
 
-/* ------------------------------------------------------------------ v4.1 clean base pet (stage 0)
-   매끈 덜컹씨앗: smooth asymmetric warm matte ceramic gourd + two stubby feet. No bumps, no arms, no attachments. */
+/* ------------------------------------------------------------------ v5 clean base pet (stage 0)
+   매끈 덜컹씨앗 v5: chubby low mochi-seed clay figurine — warm cream `#e8dfd1` with a slightly deeper
+   `#dfd4c3` base shading, soft micro-grain clay surface, two chubby stubby feet set a little wider.
+   No bumps, no arms, no attachments. width : height ≈ 1 : 1.05. */
 export const CLEAN_PALETTE = {
-  main: '#ede8df', secondary: '#e5dfd3', accent: '#dcd3c4',
-  belly: '#f6f3ed', dark: '#c2b8a5',
+  main: '#e8dfd1', secondary: '#dfd4c3', accent: '#d6cab7',
+  belly: '#f3eee3', dark: '#bfb39f',
 };
 
 export function baseGenome(seed = 1) {
@@ -64,8 +67,8 @@ export function baseGenome(seed = 1) {
     stage: 0,
     palette: { ...CLEAN_PALETTE },
     body: {
-      sx: 0.94, sy: 1.16, sz: 0.90,
-      faceted: false, roughness: 0.985,
+      sx: 0.98, sy: 1.10, sz: 0.96,
+      faceted: false, roughness: CLAY.roughness,
       gradient: 0, patterns: 0,
     },
     morph: { crown: 0, sprout: 0, ridge: 0 },
@@ -202,13 +205,14 @@ export function deriveGenome(objects, opts = {}) {
   const avgSal = salSum / n;
 
   // --- body proportions from real silhouette aspect ratios (tall → slender tall, wide → flat chubby)
-  const widthFactor = clamp((avgAspect - 1) * 0.62, -0.30, 0.34);
-  const scaleUp = clamp(1 + Math.min(0.08, (n - 1) * 0.025) + (avgSize - 0.74) * 0.25, 0.92, 1.16);
-  const sx = clamp((0.94 + widthFactor) * scaleUp, 0.68, 1.32);
-  const sz = clamp((0.90 + widthFactor * 0.78) * scaleUp, 0.68, 1.24);
-  const sy = clamp((1.16 - widthFactor * 0.72 + (avgElong > 1.5 ? 0.06 : 0)) * scaleUp, 0.84, 1.48);
-  const faceted = false; // v4: always smooth-shaded seed
-  const roughness = clamp(0.985 - avgEl * 0.12, 0.78, 0.995);
+  const widthFactor = clamp((avgAspect - 1) * 0.52, -0.24, 0.28);
+  const scaleUp = clamp(1 + Math.min(0.07, (n - 1) * 0.022) + (avgSize - 0.74) * 0.22, 0.93, 1.14);
+  // v5: stays chubby at every stage — width:height drifts only 1:1.02 … 1:1.12
+  const sx = clamp((0.98 + widthFactor) * scaleUp, 0.74, 1.26);
+  const sz = clamp((0.96 + widthFactor * 0.74) * scaleUp, 0.72, 1.20);
+  const sy = clamp((1.10 - widthFactor * 0.34 + (avgElong > 1.6 ? 0.045 : 0)) * scaleUp, 0.90, 1.34);
+  const faceted = false; // v5: always smooth-shaded clay seed
+  const roughness = clamp(0.945 - avgEl * 0.045, 0.88, 0.965);
 
   const palette = paletteFromObjects(list);
   const patterns = clamp(0.42 + 0.14 * n, 0.42, 0.95);
@@ -253,8 +257,8 @@ export function deriveGenome(objects, opts = {}) {
     power: clamp(0.8 + avgMass * 0.35 + n * 0.05, 0.6, 1.6),
   };
 
-  const eyeR = clamp(0.092 + (avgCirc - 0.5) * 0.02, 0.088, 0.112);
-  const gap = clamp(0.232 + widthFactor * 0.045, 0.20, 0.275);
+  const eyeR = clamp(0.104 + (avgCirc - 0.5) * 0.02, 0.098, 0.122);
+  const gap = clamp(0.246 + widthFactor * 0.045, 0.21, 0.285);
 
   const summary = `${n} object${n > 1 ? 's' : ''} · ${avgAspect < 0.85 ? 'tall' : avgAspect > 1.2 ? 'wide' : 'round'} seed ${sx.toFixed(2)}×${sy.toFixed(2)} · tint ${palette.tint} · slots ${attachments.map((a) => a.slot).join('/')}`;
 
@@ -308,12 +312,12 @@ function normalizeMorph(genome) {
 /* ------------------------------------------------------------------ Creature mesh builder */
 export function buildCreature(genome) {
   const pal = genome.palette || CLEAN_PALETTE;
-  const b0 = genome.body || { sx: 0.94, sy: 1.16, sz: 0.90, roughness: 0.96, gradient: 0 };
+  const b0 = genome.body || { sx: 0.98, sy: 1.10, sz: 0.96, roughness: CLAY.roughness, gradient: 0 };
   const b = {
-    sx: b0.sx ?? 0.94, sy: b0.sy ?? 1.16, sz: b0.sz ?? 0.90,
-    roughness: b0.roughness ?? 0.985, gradient: b0.gradient ?? 0, faceted: false,
+    sx: b0.sx ?? 0.98, sy: b0.sy ?? 1.10, sz: b0.sz ?? 0.96,
+    roughness: b0.roughness ?? CLAY.roughness, gradient: b0.gradient ?? 0, faceted: false,
   };
-  const eye = genome.eye || { r: 0.092, gap: 0.232 };
+  const eye = genome.eye || { r: 0.104, gap: 0.246 };
   const morph = normalizeMorph(genome);
   const stage = genome.stage || 0;
   const group = new THREE.Group();
@@ -337,6 +341,7 @@ export function buildCreature(genome) {
   const grad = clamp(b.gradient || 0, 0, 1);
   const cMain = new THREE.Color(pal.main || CLEAN_PALETTE.main);
   const cBelly = new THREE.Color(pal.belly || CLEAN_PALETTE.belly);
+  const cBase = new THREE.Color(pal.secondary || CLEAN_PALETTE.secondary);
   const tintHex = genome.tint || pal.accent || pal.secondary || CLEAN_PALETTE.accent;
   const tint2Hex = genome.tint2 || pal.secondary || CLEAN_PALETTE.secondary;
   const cTint = new THREE.Color(tintHex);
@@ -354,9 +359,12 @@ export function buildCreature(genome) {
     seedPoint(p, a, bb, c, morph, p);
     pos.setXYZ(i, p.x, p.y, p.z);
 
-    // clean cream base + soft belly light at the lower front
+    // v5 warm clay: bright cream body, a whisper of belly light on the lower front and a deeper
+    // #dfd4c3 base shading toward the sit-line so the figurine sits on the white floor with weight
     tmp.copy(cMain);
-    tmp.lerp(cBelly, Math.pow(clamp((0.05 - dy) / 1.05, 0, 1), 1.5) * 0.55);
+    tmp.lerp(cBelly, Math.pow(clamp((0.05 - dy) / 1.05, 0, 1), 1.5) * 0.40);
+    const baseK = Math.pow(clamp((-dy - 0.26) / 0.74, 0, 1), 1.45) * 0.74;
+    tmp.lerp(cBase, baseK);
     cleanColors[i * 3] = tmp.r; cleanColors[i * 3 + 1] = tmp.g; cleanColors[i * 3 + 2] = tmp.b;
 
     if (grad > 0) {
@@ -396,6 +404,7 @@ export function buildCreature(genome) {
     vertexColors: true, roughness: b.roughness, metalness: 0,
     flatShading: false, emissive: new THREE.Color('#ffcf8a'), emissiveIntensity: 0,
   });
+  applyClay(bodyMat, { roughness: b.roughness, createToonTwin: true });
   const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
   bodyMesh.castShadow = true; bodyMesh.receiveShadow = true;
   group.add(bodyMesh);
@@ -410,23 +419,26 @@ export function buildCreature(genome) {
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
     emissive: new THREE.Color('#ffffff'), emissiveMap: face.texture, emissiveIntensity: 0.2,
   });
+  applyClay(faceMat, { roughness: 0.86, bumpScale: 0.0025, createToonTwin: true });
+  const faceTwin = faceMat.userData.__twin;
   const faceMesh = new THREE.Mesh(faceGeo, faceMat);
   faceMesh.renderOrder = 3;
   faceMesh.castShadow = false;
   faceMesh.receiveShadow = false;
   group.add(faceMesh);
 
-  /* ---- two short stubby rounded feet (little ceramic pegs) tucked under the heavy bottom front ---- */
+  /* ---- two short chubby rounded feet (little clay pegs) tucked under the heavy bottom, set a little wider ---- */
   const feetMat = new THREE.MeshStandardMaterial({
-    color: stage === 0 ? '#e5ded0' : darkenHex(pal.main || CLEAN_PALETTE.main, 0.05), roughness: 0.97,
+    color: stage === 0 ? '#ded4c2' : darkenHex(pal.main || CLEAN_PALETTE.main, 0.05), roughness: 0.94,
   });
-  const footR = 0.072, footLen = 0.055;
-  const footGeo = new THREE.CapsuleGeometry(footR, footLen, 10, 20);
+  applyClay(feetMat, { roughness: 0.94, bumpScale: 0.0035, createToonTwin: true });
+  const footR = 0.086, footLen = 0.030;
+  const footGeo = new THREE.CapsuleGeometry(footR, footLen, 12, 22);
   for (const side of [-1, 1]) {
     const foot = new THREE.Mesh(footGeo, feetMat);
-    foot.position.set(side * 0.152 * sx, -bodyCenterY + footR + footLen / 2, 0.175 * sz);
-    foot.rotation.x = -0.26;
-    foot.rotation.z = side * -0.05;
+    foot.position.set(side * 0.185 * sx, -bodyCenterY + footR + footLen / 2 - 0.004, 0.148 * sz);
+    foot.rotation.x = -0.20;
+    foot.rotation.z = side * -0.045;
     foot.castShadow = true;
     foot.receiveShadow = true;
     group.add(foot);
@@ -529,6 +541,7 @@ export function buildCreature(genome) {
     face,
     faceMesh,
     faceMat,
+    faceTwin,
     antennae: [],
     wings: [],
     tail: null,
