@@ -9,7 +9,7 @@ export { templateName };
 /* ================================================================== v8.2 tap-to-cut + step-by-step loading
    "손가락으로 누르면 해당 물체를 딸 수 있게" · "시간이 오래 걸리면 로딩 표기를"
 
-   Per shot (1/3 Front → 2/3 Turn side (90°) → 3/3 Top or back):
+   Per shot (1/3 Front → 2/3 Side (90°) → 3/3 Back — the three axes the capture actually stores: front, side, back):
      view   live camera / picked photo / empty backdrop (v8.1 guides + ghost silhouette)
        ↓ shutter or photo chosen → the frame freezes
      tap    "Tap the object to cut out" — finger tap = foreground seed
@@ -918,7 +918,7 @@ export class CameraCapture {
     }
     if (this.okBtn) this.okBtn.classList.toggle('show', this.stage === 'view' && this.shots.length >= 1 && !this.busy);
     if (this.shutterBtn) this.shutterBtn.classList.toggle('disabled', this.busy || this.shots.length >= 3 || !this._sourceReady());
-    if (this.statusEl) this.statusEl.textContent = this.busy ? '…' : '';
+    if (this.statusEl) this.statusEl.textContent = this.busy ? '...' : '';
     this._updateGuide();
   }
 
@@ -928,9 +928,11 @@ export class CameraCapture {
     const n = this.shots.length;
     const stage = this.stage;
     let step, tip;
+    // v8.3 (Andrew P0 #2): the labels name the real capture axes (front → side → back).
+    // The old 3rd label said "Top or back" but the capture always stores the 'back' view.
     if (n === 0) step = '1/3 · Front';
-    else if (n === 1) step = '2/3 · Turn side (90°)';
-    else if (n === 2) step = '3/3 · Top or back';
+    else if (n === 1) step = '2/3 · Side (90°)';
+    else if (n === 2) step = '3/3 · Back';
     else step = 'All 3 done';
 
     if (stage === 'tap') {
@@ -943,9 +945,9 @@ export class CameraCapture {
       const ready = this._sourceReady();
       if (n === 0) tip = ready ? 'Fit the toy inside the circle' : 'Tap Photo to pick one, or try Demo';
       else if (n === 1) tip = 'Line it up with the ghost, or tap Done';
-      else if (n === 2) tip = 'Last one — top or back view';
+      else if (n === 2) tip = 'Last one — turn it to the back';
       else tip = 'Tap Done to build your toy';
-      if (this.busy) tip = 'Working on your photo…';
+      if (this.busy) tip = 'Working on your photo...';
     }
     if (step !== this._lastStep) {
       this._lastStep = step;

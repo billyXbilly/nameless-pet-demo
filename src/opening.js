@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { clamp, TAU } from './utils.js';
 import { buildCreature, disposeCreature, baseGenome } from './genome.js';
+import { FRIEND_KINDS } from './bodies.js';
 import { makeContactShadow } from './clay.js';
 
 /* ================================================================== v8.1 guided first-visit opening
@@ -14,7 +15,7 @@ import { makeContactShadow } from './clay.js';
      Back button    → cancel(): back to the wide line-up, card slides away
    The creature itself still never speaks: only wiggles, hops and faces. */
 
-export const OPENING_KINDS = [0, 1, 3]; // blue_pebble · green_block · cream_seed
+export const OPENING_KINDS = FRIEND_KINDS; // [0, 1, 3] blue_pebble · green_block · cream_seed (no yellow_grain)
 
 /* simple-English name + one-line trait shown on the pick card */
 export const OPENING_META = {

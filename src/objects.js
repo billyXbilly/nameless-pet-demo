@@ -150,7 +150,10 @@ export function makeDemoSpec(preset = 'mug', nViews = 3, opts = {}) {
     source: 'demo',
     label: mod,
     template: mod,
-    aiCutout: true,
+    // v8.3 (Andrew P0 #3): a Demo toy is an analytic silhouette set — NOT a photo and NOT an AI cutout.
+    // Keeping aiCutout false stops the badge from claiming "3-photo 3D · AI cutout" (app.js shows "Demo sample · N-view").
+    aiCutout: false,
+    cutoutMode: 'demo',
     material: DEMO_MATERIAL[mod] || null,
     viewsPacked,
   });

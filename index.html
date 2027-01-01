@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#F5EFE6" />
     <meta name="description" content="A quiet clay buddy that grows from the things you show it. It never talks — only wiggles, hops and pulls faces." />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cellipse cx='32' cy='36' rx='26' ry='16' fill='%239AA6B8'/%3E%3Ccircle cx='25' cy='34' r='2.8' fill='%23262220'/%3E%3Ccircle cx='39' cy='34' r='2.8' fill='%23262220'/%3E%3C/svg%3E" />
-    <title>Clay Buddy · v8.1</title>
+    <title>Clay Buddy · v8.3</title>
   </head>
   <body>
     <canvas id="scene" aria-label="3D clay buddy — drag to look around, tap to say hi"></canvas>
@@ -18,9 +18,11 @@
     <div id="gaze-pip" class="hidden" aria-hidden="true"><i></i></div>
 
     <div id="battle-hp" aria-hidden="true">
-      <div class="hp-track hp-me"><i class="hp-fill"></i><i class="hp-flash"></i></div>
-      <div class="hp-track hp-foe"><i class="hp-fill"></i><i class="hp-flash"></i></div>
+      <div class="hp-col hp-me"><span class="hp-name" id="hp-name-me">Pebble (You)</span><div class="hp-track"><i class="hp-fill"></i><i class="hp-flash"></i></div></div>
+      <div class="hp-col hp-foe"><span class="hp-name" id="hp-name-foe">Blocky (Foe)</span><div class="hp-track"><i class="hp-fill"></i><i class="hp-flash"></i></div></div>
     </div>
+    <!-- v8.3: who won — short easy-English call-out ("Pebble wins!") -->
+    <div id="battle-winner" class="battle-winner" role="status" aria-live="polite"></div>
 
     <!-- ================================================================ opening: pick a friend (guides + card) -->
     <div id="opening-ui" class="opening-ui">
@@ -44,11 +46,10 @@
 
     <!-- ================================================================ main UI -->
     <div id="ui">
-      <!-- top-left: friend switcher -->
+      <!-- top-left: friend switcher (v8.3: the three GLB friends only — Pebble · Blocky · Seed; Grain removed) -->
       <div id="kind-pill" class="kind-pill" role="group" aria-label="Switch friend">
         <button class="kind-dot" data-kind="0" aria-label="Pebble" title="Pebble" style="--c:#9AA6B8"><i></i></button>
         <button class="kind-dot" data-kind="1" aria-label="Blocky" title="Blocky" style="--c:#A3AF97"><i></i></button>
-        <button class="kind-dot" data-kind="2" aria-label="Grain" title="Grain" style="--c:#E0C58A"><i></i></button>
         <button class="kind-dot" data-kind="3" aria-label="Seed" title="Seed" style="--c:#EAE1D4"><i></i></button>
       </div>
 

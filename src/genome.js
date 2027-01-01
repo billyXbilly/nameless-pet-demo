@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { clamp, mulberry32, smoothstep, lumpNoise } from './utils.js';
 import { matteMat } from './clay.js';
-import { CLAY_KINDS, KIND_COUNT, getBodyKind, kindIndex, kindMeta } from './bodies.js';
+import { CLAY_KINDS, KIND_COUNT, FRIEND_KINDS, getBodyKind, kindIndex, kindMeta } from './bodies.js';
 import { FaceDecal } from './face.js';
 import { traitForSeed, TRAIT_IDS } from './traits.js';
 import { createGlbModel, glbReady, GLB_KINDS } from './glbmodels.js';
@@ -118,7 +118,8 @@ export function switchKind(genome, kind) {
 
 /** opponent genome for the battle arena (random kind + 1–2 synthetic absorbed-object features) */
 export function randomGenome(rng = Math.random) {
-  const kind = Math.floor(rng() * KIND_COUNT);
+  // v8.3: opponents are drawn from the three modelled friends only (Pebble · Blocky · Seed) — never Grain
+  const kind = FRIEND_KINDS[Math.floor(rng() * FRIEND_KINDS.length)];
   const seed = Math.floor(rng() * 1e9) >>> 0;
   const g = baseGenome(seed, kind);
   const palette = [

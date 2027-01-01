@@ -633,12 +633,14 @@ export class Pet {
   _shelterSpot(shelter) {
     const g = shelter.group;
     const r = shelter.rest;
+    // v8.3: the shelter can be drawn at a smaller base scale on portrait phones → scale its rest spot too
+    const s = shelter.baseScale ?? (g.scale.x || 1);
     const cy = Math.cos(g.rotation.y || 0), sy = Math.sin(g.rotation.y || 0);
-    const lx = r.x || 0, lz = r.z || 0;
+    const lx = (r.x || 0) * s, lz = (r.z || 0) * s;
     return {
       x: g.position.x + lx * cy + lz * sy,
       z: g.position.z - lx * sy + lz * cy,
-      lift: r.lift || 0,
+      lift: (r.lift || 0) * s,
       yaw: (g.rotation.y || 0) + (r.yaw || 0),
     };
   }

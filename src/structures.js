@@ -138,26 +138,32 @@ const BUILDERS = {
   green_block: buildStairs,
 };
 
-/** build the shelter for a kit — returns { group, type, rest, update(dt), dispose() } */
-export function buildShelter(kind) {
+/** build the shelter for a kit — returns { group, type, rest, update(dt), dispose() }
+ *  v8.3: `opts.scale` (default 1) — portrait phones draw the shelter a bit smaller (0.86) so the buddy can sit
+ *  closer to the lens and read bigger without anything leaving the frame. */
+export function buildShelter(kind, opts = {}) {
   const idx = kindIndex(kind);
   const ids = ['blue_pebble', 'green_block', 'yellow_grain', 'cream_seed']; // matches CLAY_KINDS order
   const type = ids[idx];
   const group = new THREE.Group();
   const data = BUILDERS[type](group);
+  const base = opts.scale ?? 1;
   let popT = 0;
   let done = false;
+  group.scale.setScalar(base);
   return {
     group, type,
     rest: data.rest,
     width: data.width, depth: data.depth, height: data.height,
     popIn: false,
+    baseScale: base,
+    setScale(s) { this.baseScale = s; if (!this.popIn) group.scale.setScalar(s); },
     update(dt) {
       if (this.popIn && popT < 1) {
         popT = Math.min(1, popT + dt / 0.34);
-        const s = 0.86 + 0.14 * easeOutBack(popT);
+        const s = (0.86 + 0.14 * easeOutBack(popT)) * this.baseScale;
         group.scale.setScalar(s);
-        if (popT >= 1) { this.popIn = false; group.scale.setScalar(1); }
+        if (popT >= 1) { this.popIn = false; group.scale.setScalar(this.baseScale); }
       }
       void done;
     },

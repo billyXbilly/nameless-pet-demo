@@ -182,12 +182,13 @@ body.in-battle #btn-battle-home { opacity: 1; pointer-events: auto; transform: t
 .dock {
   position: absolute; left: 0; right: 0; bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
   display: flex; align-items: flex-start; justify-content: center; gap: 10px; pointer-events: none;
-  padding: 8px 0 4px;
+  /* v8.3 (Mash P0 #1): roomier top/bottom padding so every icon and label sits INSIDE the capsule */
+  padding: 12px 0 8px;
   transition: opacity 0.3s ease, transform 0.3s var(--ease-out);
 }
 .dock::before {
-  content: ''; position: absolute; left: 50%; top: 2px; transform: translateX(-50%);
-  width: min(80vw, 300px); height: 74px;
+  content: ''; position: absolute; left: 50%; top: 2px; bottom: 0; transform: translateX(-50%);
+  width: min(80vw, 300px);
   background: linear-gradient(165deg, rgba(255, 252, 246, 0.86), rgba(247, 240, 229, 0.64));
   border: 1px solid rgba(150, 130, 105, 0.16); border-radius: 34px;
   box-shadow: 0 12px 30px rgba(90, 74, 56, 0.17), inset 0 1px 0 rgba(255, 255, 255, 0.75);
@@ -197,7 +198,7 @@ body.in-battle #btn-battle-home { opacity: 1; pointer-events: auto; transform: t
 .dock-item { position: relative; display: flex; flex-direction: column; align-items: center; gap: 5px; pointer-events: none; }
 .dock .ibtn { z-index: 1; pointer-events: auto; }
 .dock .ibtn.big { width: 52px; height: 52px; }
-.dock-lbl { font-size: 11.5px; font-weight: 700; letter-spacing: 0.02em; color: var(--ink); text-shadow: 0 1px 0 rgba(255,255,255,0.8); position: relative; z-index: 1; }
+.dock-lbl { font-size: 11.5px; font-weight: 700; line-height: 1.15; letter-spacing: 0.02em; color: var(--ink); text-shadow: 0 1px 0 rgba(255,255,255,0.8); position: relative; z-index: 1; }
 .dock-lbl.strong { color: #9a5a10; }
 .dock .ibtn.cam {
   width: 60px; height: 60px; margin-top: -6px;
@@ -311,11 +312,11 @@ body.op-selected .op-hint { opacity: 0; transform: translateX(-50%) translateY(1
   .ghost-btn, .primary-btn { font-size: 13px; padding: 10px 13px; }
   .primary-btn { padding: 10px 16px; }
   .dock { gap: 6px; }
-  .dock::before { height: 70px; width: min(88vw, 280px); border-radius: 30px; }
+  .dock::before { width: min(88vw, 280px); border-radius: 30px; }
   .dock .ibtn.big { width: 48px; height: 48px; }
   .dock .ibtn.cam { width: 56px; height: 56px; margin-top: -5px; }
   .dock-lbl { font-size: 10.5px; }
-  .hint { font-size: 12px; bottom: calc(env(safe-area-inset-bottom, 0px) + 104px); padding: 6px 12px; }
+  .hint { font-size: 12px; bottom: calc(env(safe-area-inset-bottom, 0px) + 112px); padding: 6px 12px; }
 }
 
 /* ================================================================ scan overlay */
@@ -490,6 +491,11 @@ body.op-selected .op-hint { opacity: 0; transform: translateX(-50%) translateY(1
   box-shadow: 0 3px 10px rgba(80, 66, 50, 0.12); color: #4A3B32;
   font-size: 12.5px; font-weight: 700; pointer-events: none; z-index: 9; transition: opacity 0.35s ease;
 }
+/* v8.3 (common UI #10): on narrow phones the top-right corner wraps to a second row (Before · New) at
+   ~52–88px, so the status badge drops below that row and can never overlap the Before button again. */
+@media (max-width: 640px) {
+  .ai-badge { top: calc(env(safe-area-inset-top, 0px) + 98px); }
+}
 .ai-badge.hidden { display: none; }
 .ai-badge .ai-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; background: #E8A13C; }
 .ai-badge[data-cls="load"] .ai-dot { animation: ai-blink 0.7s steps(2) infinite; }
@@ -506,7 +512,7 @@ body.op-selected .op-hint { opacity: 0; transform: translateX(-50%) translateY(1
 .ai-badge.indet .ai-bar b { animation: ai-slide 0.9s steps(8) infinite; transition: none; }
 @keyframes ai-slide { 0% { margin-left: 0%; width: 34%; } 50% { margin-left: 66%; width: 34%; } 100% { margin-left: 0%; width: 34%; } }
 
-/* ================================================================ battle HP (no numbers) */
+/* ================================================================ battle HP (no numbers) + name tags + winner */
 #battle-hp {
   position: fixed; top: calc(env(safe-area-inset-top, 0px) + 22px); left: 50%;
   transform: translateX(-50%) translateY(-8px); width: min(600px, 62vw);
@@ -515,13 +521,35 @@ body.op-selected .op-hint { opacity: 0; transform: translateX(-50%) translateY(1
 }
 body.in-battle #battle-hp { opacity: 1; transform: translateX(-50%) translateY(0); }
 @media (max-width: 640px) {
-  body.in-battle #battle-hp { top: calc(env(safe-area-inset-top, 0px) + 58px); width: min(76vw, 320px); }
+  body.in-battle #battle-hp { top: calc(env(safe-area-inset-top, 0px) + 56px); width: min(76vw, 320px); }
 }
+.hp-col { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.hp-name {
+  font-size: 12px; font-weight: 800; letter-spacing: 0.01em; line-height: 1.1; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 0 rgba(255,255,255,0.8);
+}
+.hp-me .hp-name { text-align: left; color: #8a5210; }
+.hp-foe .hp-name { text-align: right; color: #3f57a0; }
+.hp-col.lose .hp-name { opacity: 0.45; }
 .hp-track { position: relative; flex: 1; height: 11px; border-radius: 999px; background: rgba(70, 58, 46, 0.09); box-shadow: inset 0 1px 2px rgba(80, 60, 40, 0.14); overflow: hidden; }
 .hp-fill, .hp-flash { position: absolute; top: 0; bottom: 0; left: 0; width: 100%; border-radius: 999px; }
 .hp-me .hp-fill { background: linear-gradient(90deg, #ffc766, #ff9b3a); }
 .hp-foe .hp-fill { left: auto; right: 0; background: linear-gradient(270deg, #a9c5ff, #6f93ee); }
 .hp-flash { background: #ffffff; opacity: 0; }
+/* v8.3: winner call-out ("Pebble wins!") — clear easy English, sits right under the HP bars */
+.battle-winner {
+  position: fixed; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 66px);
+  transform: translateX(-50%) translateY(-6px) scale(0.92); opacity: 0; pointer-events: none; z-index: 7;
+  padding: 9px 20px; border-radius: 999px; white-space: nowrap;
+  background: rgba(255, 246, 224, 0.96); border: 1px solid rgba(255, 196, 110, 0.95);
+  color: #7a4a10; font-size: 16px; font-weight: 800; letter-spacing: 0.01em;
+  box-shadow: 0 8px 22px rgba(120, 90, 40, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  transition: opacity 0.25s ease, transform 0.3s var(--ease-out);
+}
+body.in-battle .battle-winner.show { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+@media (max-width: 640px) {
+  .battle-winner { top: calc(env(safe-area-inset-top, 0px) + 100px); font-size: 15.5px; padding: 8px 18px; }
+}
 
 /* ================================================================ WebGL fallback */
 #webgl-fallback { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; background: #F5EFE6; padding: 24px; }

@@ -38,6 +38,11 @@ export const CLAY_KINDS = [
 
 export const KIND_COUNT = CLAY_KINDS.length;
 
+/* v8.3 (Mash P0 #2): the three friends that have a real `.glb` model (Pebble · Blocky · Seed).
+   The 4th procedural body (yellow_grain, index 2) has no model, so it is kept out of the opening,
+   the top-left switcher, "New" generation cycling and battle opponents — the game stays 3-kind everywhere. */
+export const FRIEND_KINDS = [0, 1, 3];
+
 /* ---------------------------------------------------------------- helpers */
 const PHI = (1 + Math.sqrt(5)) / 2;
 

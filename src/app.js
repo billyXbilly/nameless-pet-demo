@@ -9,7 +9,7 @@ import { Pet } from './pet.js';
 import { SumoBattle } from './battle.js';
 import { buildShelter } from './structures.js';
 import { buildCreature, disposeCreature, baseGenome, deriveGenome, switchKind, randomGenome } from './genome.js';
-import { CLAY_KINDS, KIND_COUNT, kindIndex } from './bodies.js';
+import { CLAY_KINDS, FRIEND_KINDS, kindIndex } from './bodies.js';
 import { makeSpecFromViews, makeSpecFromResult, makeDemoSpec, restoreSpecFromPacked, DEMO_PRESETS } from './objects.js';
 import { CameraCapture } from './camera.js';
 import { GazeCamera } from './gaze.js';
@@ -49,7 +49,9 @@ function aspectFov(aspect) { return aspect < 0.8 ? 44 : 36; }
    dash distance stay in frame — also on portrait phones (wider battle FOV + higher, further rig). */
 function makeBattleCam() {
   const aspect = window.innerWidth / Math.max(1, window.innerHeight);
-  if (aspect < 0.8) return { pos: new THREE.Vector3(0, 4.05, 9.8), target: new THREE.Vector3(0, 0.30, 0.05) };
+  // v8.3 (Mash memo): portrait battle camera pulled back ~9% so the ring keeps ~7% side margins
+  // (was 1.9%/2.3% — the ring edge nearly touched the phone edges)
+  if (aspect < 0.8) return { pos: new THREE.Vector3(0, 4.40, 10.72), target: new THREE.Vector3(0, 0.30, 0.05) };
   if (aspect < 1.15) return { pos: new THREE.Vector3(0, 3.55, 7.9), target: new THREE.Vector3(0, 0.38, 0) };
   return { pos: new THREE.Vector3(0, 3.15, 6.95), target: new THREE.Vector3(0, 0.42, 0) };
 }
@@ -57,8 +59,10 @@ function battleFov(aspect) { return aspect < 0.8 ? 56 : aspect < 1.15 ? 44 : 38;
 let CAM_BATTLE = makeBattleCam();
 function makeHomeCam() {
   const aspect = window.innerWidth / Math.max(1, window.innerHeight);
-  // portrait phones: pull back & widen so the creature AND its whole shelter stay in frame side by side
-  if (aspect < 0.8) return { pos: new THREE.Vector3(0.40, 2.25, 8.7), target: new THREE.Vector3(0.36, 0.34, 0.02) };
+  // v8.3 (Mash memo: mobile pet size/whitespace): portrait phones now view the studio from a gentle
+  // front-left angle — the buddy sits nearer the lens (+~13% on-screen width) and is nudged off the left
+  // edge, while the shelter stays fully inside the right margin. Desktop / tablet rigs are unchanged.
+  if (aspect < 0.8) return { pos: new THREE.Vector3(-2.06, 1.65, 8.04), target: new THREE.Vector3(0.36, 0.39, 0.06) };
   if (aspect < 1.15) return { pos: new THREE.Vector3(0.55, 1.62, 6.0), target: new THREE.Vector3(0.32, 0.36, 0.05) };
   return { pos: new THREE.Vector3(0.55, 1.50, 5.35), target: new THREE.Vector3(0.32, 0.36, 0.05) };
 }
@@ -154,16 +158,22 @@ function shelterSpot() {
   return { x: 1.22, z: 0.0, rotY: -0.24 };
 }
 let shelter = null;
+function shelterScale() {
+  // v8.3 (Mash memo, mobile pet size): portrait phones draw the shelter at 86% so the buddy + shelter fit
+  // the narrower frame while the camera sits closer to the buddy. Desktop / tablet stay at 100%.
+  const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+  return aspect < 0.8 ? 0.86 : 1;
+}
 function rebuildShelter(kind, opts = {}) {
   if (shelter) shelter.dispose();
-  shelter = buildShelter(kind);
+  shelter = buildShelter(kind, { scale: shelterScale() });
   const spot = shelterSpot();
   shelter.group.position.set(spot.x, 0, spot.z);
   shelter.group.rotation.y = spot.rotY;
   roomGroup.add(shelter.group);
   if (opts.pop) {
     shelter.popIn = true;
-    shelter.group.scale.setScalar(0.86);
+    shelter.group.scale.setScalar(0.86 * shelter.baseScale);
   }
   return shelter;
 }
@@ -342,6 +352,7 @@ const battle = new SumoBattle({
       ghostGroup.visible = false;
       document.body.classList.add('in-battle');
       battleBtn.classList.add('active');
+      if (battleWinnerEl) { battleWinnerEl.classList.remove('show'); battleWinnerEl.textContent = ''; lastWinnerTxt = ''; }
       CAM_BATTLE = makeBattleCam();
       camera.fov = battleFov(window.innerWidth / Math.max(1, window.innerHeight));
       camera.updateProjectionMatrix();
@@ -355,6 +366,8 @@ const battle = new SumoBattle({
       ghostGroup.visible = showGhost;
       document.body.classList.remove('in-battle');
       battleBtn.classList.remove('active');
+      if (battleWinnerEl) { battleWinnerEl.classList.remove('show'); battleWinnerEl.textContent = ''; lastWinnerTxt = ''; }
+      if (hpColMe) { hpColMe.classList.remove('win', 'lose'); hpColFoe.classList.remove('win', 'lose'); }
       camera.fov = aspectFov(window.innerWidth / Math.max(1, window.innerHeight));
       camera.updateProjectionMatrix();
       animateCamera(CAM_HOME.pos, CAM_HOME.target, 0.9);
@@ -486,11 +499,12 @@ function spawnObject(spec, group) {
 
 /* ------------------------------------------------------------------ evolution: absorb beat */
 let absorbFx = null;
-function startAbsorbFx() {
-  const targets = physics.bodies.filter((b) => !b.consumed);
+function startAbsorbFx(targets = null) {
+  // v8.3: absorb ONLY the toys chosen for this Evolve (one observed toy) — other toys stay on the floor.
+  const list = Array.isArray(targets) ? targets : physics.bodies.filter((b) => !b.consumed);
   absorbFx = {
     t: 0, dur: 1.15,
-    items: targets.map((b, i) => {
+    items: list.map((b, i) => {
       b.sleeping = true;
       b.vel.set(0, 0, 0);
       b.absorbed = true;
@@ -524,6 +538,11 @@ function requestEvolve() {
   audio.unlock();
   if (battle.active) return;
   if (pet.state === 'evolveCharge') return;
+  // v8.3 fix (Andrew P0 #1): one Evolve = ONE observed toy → ONE feature.
+  // Before: every non-consumed body on the floor (observed or not) was absorbed and marked consumed,
+  // while deriveGenome only kept the newest spec — so an unobserved mug vanished and the bottle the
+  // buddy had actually looked at was the one NOT reflected. Now the target is the newest OBSERVED toy;
+  // unobserved toys stay on the floor, and other observed toys wait for the next Evolve.
   const obs = observedBodies();
   if (obs.length < 1) {
     // no absorbed object yet → confused little head tilt
@@ -531,15 +550,15 @@ function requestEvolve() {
     pet.setExpression('curious', 1.4);
     return;
   }
-  const specs = physics.bodies.filter((b) => !b.consumed && !b.absorbed).map((b) => b.spec);
-  const nextGenome = deriveGenome(pet.genome, specs, { seed: pet.genome.seed, kind: pet.genome.kind });
+  const target = obs[obs.length - 1];
+  const nextGenome = deriveGenome(pet.genome, [target.spec], { seed: pet.genome.seed, kind: pet.genome.kind });
   if (nextGenome.stage === (pet.genome.stage || 0)) {
     // already fully embedded (3 features) → just happy
     pet.setExpression('happy', 1.6);
     return;
   }
-  for (const b of physics.bodies) if (!b.consumed) b.absorbed = true;
-  startAbsorbFx();
+  target.absorbed = true;
+  startAbsorbFx([target]);
   pet.startEvolve(nextGenome);
   stage = nextGenome.stage;
   updateUI();
@@ -552,7 +571,9 @@ function nextGeneration() {
   physics.clear();
   absorbFx = null;
   generation += 1;
-  const newKind = (kindIndex(pet.genome.kind) + 1) % KIND_COUNT;
+  // v8.3: cycle only the three GLB friends (Pebble → Blocky → Seed) — no Grain
+  const curSlot = Math.max(0, FRIEND_KINDS.indexOf(kindIndex(pet.genome.kind)));
+  const newKind = FRIEND_KINDS[(curSlot + 1) % FRIEND_KINDS.length];
   const baby = baseGenome(((Date.now() & 0xffffff) + generation * 7919) >>> 0, newKind);
   pet.resetFor(baby);
   rebuildShelter(newKind, { pop: true });
@@ -674,10 +695,17 @@ const cameraCapture = new CameraCapture({
 function showScanBadge(spec) {
   const an = spec.analysis || {};
   const n = an.nViews || 1;
+  // v8.3 (Andrew P0 #3): the built-in Demo toys are synthetic silhouettes — not a photo and not an AI cutout.
+  // Label them honestly so a Demo sample can never be read as "3-photo 3D · AI cutout".
+  if (spec.source === 'demo') {
+    showBadge(`Demo sample · ${n}-view`, 'warn');
+    return;
+  }
   const methodTxt = n >= 3 ? '3-photo 3D' : n === 2 ? '2-photo 3D' : '1-photo guess';
   const aiTxt = an.aiCutout ? 'AI cutout' : (an.cutoutMode === 'tap-color' ? 'tap cutout' : 'AI offline · color cutout');
   const labelTxt = an.aiLabel ? ` · ${an.aiLabel}` : '';
-  showBadge(`✓ ${methodTxt} · ${aiTxt}${labelTxt}`, an.aiCutout || an.cutoutMode === 'tap-color' ? 'ok' : 'warn');
+  // v8.3 (Mash P0 #3): no check-mark glyph — some fonts draw ✓ as a tofu box. The green status dot says ok.
+  showBadge(`${methodTxt} · ${aiTxt}${labelTxt}`, an.aiCutout || an.cutoutMode === 'tap-color' ? 'ok' : 'warn');
 }
 
 /* scan badge helper on the main AI badge element */
@@ -716,13 +744,13 @@ function hideBadge() { if (aiBadge) aiBadge.classList.add('hidden'); }
 
 function aiBadgeInfo(st) {
   switch (st.phase) {
-    case 'runtime': return { text: 'AI starting…', pct: null, cls: 'load' };
+    case 'runtime': return { text: 'AI starting...', pct: null, cls: 'load' };
     case 'seg-model': return { text: `AI cutout model ${st.pct ?? 0}%`, pct: st.pct ?? 0, cls: 'load' };
-    case 'segment': return { text: 'AI cutting out…', pct: null, cls: 'load' };
+    case 'segment': return { text: 'AI cutting out...', pct: null, cls: 'load' };
     case 'cls-model': return { text: `AI object model ${st.pct ?? 0}%`, pct: st.pct ?? 0, cls: 'load' };
-    case 'classify': return { text: 'AI naming the object…', pct: null, cls: 'load' };
+    case 'classify': return { text: 'AI naming the object...', pct: null, cls: 'load' };
     case 'done': {
-      if (st.cutout === 'ai-matte') return { text: `AI ✓ ${st.label || 'cutout'}`, pct: 100, cls: 'ok' };
+      if (st.cutout === 'ai-matte') return { text: `AI cutout · ${st.label || 'ready'}`, pct: 100, cls: 'ok' };
       return { text: `AI offline · color cutout${st.label ? ' · ' + st.label : ''}`, pct: 100, cls: 'warn' };
     }
     case 'failed': return { text: 'AI offline · fallback', pct: null, cls: 'fail' };
@@ -882,12 +910,23 @@ function updateGaze(dt) {
   if (gaze.active) pet.gazeTarget.set(gaze.sx * 2.4, 0.9 + gaze.sy * 2.0, 2.6);
 }
 
-/* ------------------------------------------------------------------ battle HP bars */
+/* ------------------------------------------------------------------ battle HP bars + name tags + winner call-out (v8.3) */
 const battleHpEl = document.getElementById('battle-hp');
 const hpMeFill = battleHpEl ? battleHpEl.querySelector('.hp-me .hp-fill') : null;
 const hpFoeFill = battleHpEl ? battleHpEl.querySelector('.hp-foe .hp-fill') : null;
 const hpMeFlash = battleHpEl ? battleHpEl.querySelector('.hp-me .hp-flash') : null;
 const hpFoeFlash = battleHpEl ? battleHpEl.querySelector('.hp-foe .hp-flash') : null;
+const hpColMe = battleHpEl ? battleHpEl.querySelector('.hp-me') : null;
+const hpColFoe = battleHpEl ? battleHpEl.querySelector('.hp-foe') : null;
+const hpNameMe = document.getElementById('hp-name-me');
+const hpNameFoe = document.getElementById('hp-name-foe');
+const battleWinnerEl = document.getElementById('battle-winner');
+function friendName(genome) {
+  if (!genome) return 'Buddy';
+  const k = kindIndex(genome.kind);
+  return (OPENING_META[k] && OPENING_META[k].name) || (KIND_UI[k] && KIND_UI[k].name) || 'Buddy';
+}
+let lastWinnerTxt = '';
 function updateBattleHpUI() {
   if (!battle.active || !hpMeFill) return;
   const h = battle.getHp();
@@ -895,6 +934,33 @@ function updateBattleHpUI() {
   hpFoeFill.style.width = clamp(h.opponent, 0, 100).toFixed(1) + '%';
   hpMeFlash.style.opacity = clamp(h.flashPlayer, 0, 1).toFixed(2);
   hpFoeFlash.style.opacity = clamp(h.flashOpponent, 0, 1).toFixed(2);
+  // v8.3 (Mash P0 #4): name tags under/over the bars so it is obvious whose HP bar is whose
+  // ("Pebble (You)" on the left · "Blocky (Foe)" on the right) and a plain winner call-out.
+  if (battle.player && hpNameMe) { const t = `${friendName(battle.player.genome)} (You)`; if (hpNameMe.textContent !== t) hpNameMe.textContent = t; }
+  if (battle.opponent && hpNameFoe) { const t = `${friendName(battle.opponent.genome)} (Foe)`; if (hpNameFoe.textContent !== t) hpNameFoe.textContent = t; }
+  const res = battle.state === 'result' && battle.result;
+  if (battleWinnerEl) {
+    let txt = '';
+    if (res) {
+      const winF = battle.result === 'win' ? battle.player : battle.opponent;
+      const loseF = battle.result === 'win' ? battle.opponent : battle.player;
+      const wName = friendName(winF ? winF.genome : null);
+      const sameKind = !!(winF && loseF && kindIndex(winF.genome.kind) === kindIndex(loseF.genome.kind));
+      if (battle.result === 'win') txt = sameKind ? `Your ${wName} wins!` : `${wName} wins!`;
+      else txt = sameKind ? `Foe ${wName} wins!` : `${wName} wins!`;
+    }
+    if (txt !== lastWinnerTxt) {
+      lastWinnerTxt = txt;
+      battleWinnerEl.textContent = txt;
+    }
+    battleWinnerEl.classList.toggle('show', !!txt);
+    if (hpColMe && hpColFoe) {
+      hpColMe.classList.toggle('win', res === 'win');
+      hpColMe.classList.toggle('lose', res === 'lose');
+      hpColFoe.classList.toggle('win', res === 'lose');
+      hpColFoe.classList.toggle('lose', res === 'win');
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ UI wiring */
@@ -1150,11 +1216,11 @@ function updateHint(ready) {
   if (!hintEl) return;
   let txt = '';
   if (!battle.active && !openingActive) {
-    if (pet.state === 'evolveCharge') txt = 'Growing…';
+    if (pet.state === 'evolveCharge') txt = 'Growing...';
     else if (ready) txt = 'Tap Evolve to grow!';
     else if ((pet.genome.stage || 0) >= 3) txt = 'All grown up! Try Battle';
     else if (physics.bodies.length === 0) txt = 'Tap Scan to add a toy';
-    else if (observedBodies().length === 0) txt = 'Your buddy is looking at the toy…';
+    else if (observedBodies().length === 0) txt = 'Your buddy is looking at the toy...';
   }
   if (txt !== lastHintText) {
     lastHintText = txt;
@@ -1194,6 +1260,7 @@ function onResize() {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(w, h);
   CAM_HOME = makeHomeCam();
+  if (shelter) shelter.setScale(shelterScale());
   if (battle.active) {
     CAM_BATTLE = makeBattleCam();
     camera.fov = battleFov(w / h);
@@ -1255,7 +1322,7 @@ function saveState() {
       },
     }));
     const data = {
-      version: 7, v: '8.1', chosen, lastSeenAt: Date.now(), generation, stage,
+      version: 7, v: '8.3', chosen, lastSeenAt: Date.now(), generation, stage,
       pet: { pos: { x: pet.pos.x, z: pet.pos.z }, yaw: pet.yaw, brain: pet.brain.getState() },
       genome: serializeGenome(pet.genome),
       ancestors: pet.ancestors.map(serializeGenome),
@@ -1437,7 +1504,7 @@ window.__namelessPet = {
     const c = pet.creature;
     return {
       version: 7,
-      versionTag: '8.2',
+      versionTag: '8.3',
       glb: {
         models: Object.keys(GLB_KINDS).map((k) => {
           const e = glbEntry(Number(k)) || {};
@@ -1477,6 +1544,12 @@ window.__namelessPet = {
         evolveReady: evolveBtn.classList.contains('ready'),
         aiBadgeHidden: aiBadge ? aiBadge.classList.contains('hidden') : true,
         aiBadgeAria: aiBadge ? (aiBadge.getAttribute('aria-label') || '') : '',
+        battleLabels: {
+          me: hpNameMe ? hpNameMe.textContent : '',
+          foe: hpNameFoe ? hpNameFoe.textContent : '',
+          winner: battleWinnerEl ? battleWinnerEl.textContent : '',
+          winnerShown: !!(battleWinnerEl && battleWinnerEl.classList.contains('show')),
+        },
       },
       stage, generation,
       kind: kindIndex(pet.genome.kind),
@@ -1550,7 +1623,7 @@ window.__namelessPet = {
       savedAt: lastSavedAt ? 1 : 0,
     };
   },
-  _pet: pet, _physics: physics, _battle: battle, _scene: scene, _floor: floor, _sun: sun,
+  _pet: pet, _physics: physics, _battle: battle, _scene: scene, _floor: floor, _sun: sun, _shelter: () => shelter,
   _opening: opening, _openingActive: () => openingActive, _pickOpening: (i) => opening._pickIndex(i),
   _selectOpening: (i) => opening.select(i), _confirmPick: () => opening.confirm(), _cancelPick: () => opening.cancel(),
   _pausePet: (v) => { petPaused = !!v; },
