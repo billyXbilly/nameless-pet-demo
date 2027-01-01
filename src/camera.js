@@ -570,7 +570,7 @@ export class CameraCapture {
     const isCancelled = this._isCancelled(job);
     this.busy = true;
     // keep the ring + chip on screen for a short beat so the tap lands visually before the card appears
-    await wait(560 - (performance.now() - tap.t0));
+    await wait(760 - (performance.now() - tap.t0));
     if (isCancelled()) return;
     this._hideChip();
     this.stage = 'loading';

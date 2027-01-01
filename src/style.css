@@ -434,7 +434,7 @@ body.op-selected .op-hint { opacity: 0; transform: translateX(-50%) translateY(1
   background: rgba(255, 236, 200, 0.96); color: #5b3a10; border: 1px solid rgba(255, 255, 255, 0.7);
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.32); font-size: 13px; font-weight: 800; letter-spacing: 0.01em;
   opacity: 0; transform: translate(-50%, calc(-100% - 58px)) scale(0.82); transform-origin: 50% 100%;
-  transition: opacity 0.16s ease, transform 0.22s var(--ease-out);
+  transition: opacity 0.10s ease, transform 0.16s var(--ease-out);
 }
 .tap-chip.show { opacity: 1; transform: translate(-50%, calc(-100% - 58px)) scale(1); }
 
