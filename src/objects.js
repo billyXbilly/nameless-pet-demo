@@ -86,7 +86,7 @@ export function makeSpecFromResult(result, opts = {}) {
     viewsUsed: r.viewsUsed.slice(), voxelCount: r.voxelCount, gridN: r.gridN,
     honest: r.honest, nViews: r.nViews,
     brightness: 0.55, saturation: 0.3, foodLike: false, size: opts.size ?? 0.66,
-    aiCutout: !!opts.aiCutout, cutoutMode: opts.cutoutMode || null,
+    aiCutout: !!opts.aiCutout, cutoutMode: opts.cutoutMode || null, tapSeeded: !!opts.tapSeeded,
     material: r.material || null,
     viewsPacked: opts.viewsPacked || null,
   };

@@ -184,8 +184,22 @@
       <div id="scan-dots" aria-hidden="true"><i></i><i></i><i></i></div>
       <div id="scan-status" aria-hidden="true"></div>
       <div id="camera-ai" class="cam-ai hidden" role="status" aria-live="polite"><i></i><span></span><b></b></div>
+      <!-- v8.2 tap-to-cut: chip that pops at the tapped point -->
+      <div id="tap-chip" class="tap-chip" role="status" aria-live="polite">Selected! Cutting out...</div>
+      <!-- v8.2 step-by-step loading card: spinner · 1/4…4/4 · stage · bar · live seconds · Cancel -->
+      <div id="scan-loading" class="scan-loading hidden" role="status" aria-live="polite" aria-label="Working">
+        <div class="sl-card">
+          <div class="sl-spin" aria-hidden="true"></div>
+          <div id="sl-pips" class="sl-pips" aria-hidden="true"><i data-s="1">1</i><i data-s="2">2</i><i data-s="3">3</i><i data-s="4">4</i></div>
+          <div id="sl-title" class="sl-title">Loading AI...</div>
+          <div id="sl-bar" class="sl-bar indet" aria-hidden="true"><b id="sl-bar-fill"></b></div>
+          <div class="sl-meta"><span id="sl-stepnum">1/4</span><span class="sl-right"><b id="sl-pct"></b><span id="sl-elapsed">0.0s</span></span></div>
+          <div id="sl-hint" class="sl-hint">First time takes ~10–20s</div>
+          <button id="scan-cancel" class="sl-cancel" type="button">Cancel</button>
+        </div>
+      </div>
       <div class="scan-bar">
-        <button id="btn-upload" class="scan-btn side" aria-label="Pick a photo">
+        <button id="btn-upload" class="scan-btn side" data-stage-only="view tap" aria-label="Pick a photo">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
             <circle cx="9" cy="10" r="1.6" />
@@ -193,12 +207,31 @@
           </svg>
           <span>Photo</span>
         </button>
-        <button id="scan-shutter" class="scan-shutter" aria-label="Take a photo"><i></i></button>
-        <button id="scan-ok" class="scan-btn side ok" aria-label="Done — build the toy">
+        <button id="scan-retake" class="scan-btn side" data-stage-only="tap" aria-label="Take the photo again">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4.5 9.5A8 8 0 1 1 6 16.2" />
+            <path d="M4.2 4.8v4.9h4.9" />
+          </svg>
+          <span>Retake</span>
+        </button>
+        <button id="scan-again" class="scan-btn side" data-stage-only="preview" aria-label="Tap the object again">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 4.5v9" />
+            <path d="M8.2 10.2L12 14l3.8-3.8" />
+            <path d="M5 18.5h14" />
+          </svg>
+          <span>Tap again</span>
+        </button>
+        <button id="scan-shutter" class="scan-shutter" data-stage-only="view" aria-label="Take a photo"><i></i></button>
+        <button id="scan-ok" class="scan-btn side ok" data-stage-only="view" aria-label="Done — build the toy">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.6 4.6L19 7.5" /></svg>
           <span>Done</span>
         </button>
-        <button id="scan-demo" class="scan-btn side demo" aria-label="Try a demo toy">
+        <button id="scan-use" class="scan-btn side use" data-stage-only="preview" aria-label="Use this cutout">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.6 4.6L19 7.5" /></svg>
+          <span>Use</span>
+        </button>
+        <button id="scan-demo" class="scan-btn side demo" data-stage-only="view" aria-label="Try a demo toy">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 2.8l2 5.2 5.2 2-5.2 2-2 5.2-2-5.2-5.2-2 5.2-2 2-5.2z" />
             <path d="M19 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8z" />

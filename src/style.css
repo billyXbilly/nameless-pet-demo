@@ -415,6 +415,72 @@ body.op-selected .op-hint { opacity: 0; transform: translateX(-50%) translateY(1
 .cam-ai.indet b { width: 44px !important; animation: ai-blink 0.7s steps(2) infinite; }
 @keyframes ai-blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0.25; } }
 
+/* ================================================================ v8.2 tap-to-cut: stage buttons, ring chip, loading card */
+/* stage-only scan-bar buttons: view (Photo · shutter · Done · Demo) / tap (Photo · Retake) / preview (Tap again · Use) */
+.scan-btn[data-stage-only], .scan-shutter[data-stage-only] { display: none !important; }
+#camera-overlay[data-stage="view"] .scan-btn[data-stage-only~="view"] { display: flex !important; }
+#camera-overlay[data-stage="view"] .scan-shutter[data-stage-only~="view"] { display: grid !important; }
+#camera-overlay[data-stage="tap"] .scan-btn[data-stage-only~="tap"] { display: flex !important; }
+#camera-overlay[data-stage="preview"] .scan-btn[data-stage-only~="preview"] { display: flex !important; }
+#camera-overlay[data-stage="loading"] .scan-bar { display: none !important; }
+.scan-btn.use { background: rgba(255, 236, 200, 0.95); color: #5b3a10; border-color: rgba(255, 255, 255, 0.5); }
+#camera-overlay[data-stage="loading"] .cam-ai { opacity: 0 !important; }
+#camera-overlay[data-stage="tap"] .scan-tip, #camera-overlay[data-stage="preview"] .scan-tip { background: rgba(255, 236, 200, 0.92); color: #5b3a10; font-weight: 800; }
+
+/* chip that pops at the tapped point: "Selected! Cutting out..." */
+.tap-chip {
+  position: absolute; left: 0; top: 0; z-index: 46; pointer-events: none;
+  padding: 8px 15px; border-radius: 999px; white-space: nowrap;
+  background: rgba(255, 236, 200, 0.96); color: #5b3a10; border: 1px solid rgba(255, 255, 255, 0.7);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.32); font-size: 13px; font-weight: 800; letter-spacing: 0.01em;
+  opacity: 0; transform: translate(-50%, calc(-100% - 58px)) scale(0.82); transform-origin: 50% 100%;
+  transition: opacity 0.16s ease, transform 0.22s var(--ease-out);
+}
+.tap-chip.show { opacity: 1; transform: translate(-50%, calc(-100% - 58px)) scale(1); }
+
+/* translucent clay loading card: spinner · pips 1..4 · stage text · bar · live seconds · Cancel */
+.scan-loading { position: absolute; inset: 0; z-index: 48; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(18, 16, 13, 0.18); }
+.scan-loading.hidden { display: none !important; }
+.sl-card {
+  width: min(80vw, 306px); padding: 22px 20px 18px; border-radius: 30px; text-align: center;
+  background: rgba(255, 250, 240, 0.90); border: 1px solid rgba(255, 255, 255, 0.7);
+  backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 20px 46px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+  color: #4A3B32; animation: slPop 0.28s var(--ease-out);
+}
+@keyframes slPop { 0% { transform: scale(0.9) translateY(10px); opacity: 0; } 100% { transform: scale(1) translateY(0); opacity: 1; } }
+.sl-spin {
+  width: 42px; height: 42px; margin: 0 auto 12px; border-radius: 50%;
+  border: 5px solid rgba(232, 161, 60, 0.22); border-top-color: #E8A13C; border-right-color: #F4C77A;
+  animation: slSpin 0.82s linear infinite;
+}
+@keyframes slSpin { to { transform: rotate(360deg); } }
+.sl-pips { display: flex; justify-content: center; gap: 7px; margin-bottom: 10px; }
+.sl-pips i {
+  width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-style: normal;
+  font-size: 10.5px; font-weight: 800; color: rgba(90, 74, 56, 0.55); background: rgba(120, 105, 88, 0.14);
+  transition: all 0.22s ease;
+}
+.sl-pips i.done { background: #FFE4AE; color: #7a531a; }
+.sl-pips i.active { background: #E8A13C; color: #fff; transform: scale(1.14); box-shadow: 0 0 0 4px rgba(232, 161, 60, 0.2); }
+.sl-title { font-size: 16.5px; font-weight: 800; letter-spacing: -0.01em; color: #3d2f23; min-height: 22px; }
+.sl-bar { position: relative; height: 8px; margin: 11px 4px 8px; border-radius: 999px; background: rgba(120, 105, 88, 0.16); overflow: hidden; }
+.sl-bar b { display: block; height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(90deg, #FFD68C, #E8A13C); transition: width 0.18s linear; }
+.sl-bar.indet b { width: 38% !important; animation: slIndet 1.05s ease-in-out infinite; }
+@keyframes slIndet { 0% { margin-left: -38%; } 100% { margin-left: 100%; } }
+.sl-meta { display: flex; align-items: center; justify-content: space-between; padding: 0 4px; font-size: 12.5px; font-weight: 800; color: #8a6a3f; }
+.sl-meta .sl-right { display: inline-flex; align-items: center; gap: 8px; }
+#sl-pct { font-size: 12px; color: #b07a2c; min-width: 0; }
+#sl-elapsed { font-variant-numeric: tabular-nums; font-size: 13.5px; font-weight: 800; color: #7a4d16; min-width: 46px; text-align: right; }
+.sl-hint { margin: 9px 0 0; font-size: 11.5px; font-weight: 600; color: rgba(74, 59, 50, 0.66); opacity: 0; transition: opacity 0.25s ease; min-height: 15px; }
+.sl-hint.show { opacity: 1; }
+.sl-cancel {
+  margin-top: 12px; appearance: none; border: 1px solid rgba(120, 105, 88, 0.28); background: rgba(255, 255, 255, 0.78);
+  color: #5b4632; font: inherit; font-size: 13.5px; font-weight: 800; padding: 9px 24px; border-radius: 999px; cursor: pointer;
+  transition: transform 0.12s ease, background 0.2s ease;
+}
+.sl-cancel:active { transform: scale(0.94); background: rgba(255, 240, 214, 0.95); }
+
 /* ================================================================ AI status pill on the main screen (short text) */
 .ai-badge {
   position: fixed; left: 12px; top: calc(env(safe-area-inset-top, 0px) + 48px);

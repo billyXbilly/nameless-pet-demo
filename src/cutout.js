@@ -1,4 +1,5 @@
 import { clamp } from './utils.js';
+import { cropGeom } from './photo.js';
 
 /* ================================================================== v6 on-device AI (Method A+)
    ZERO server cost, ZERO upload: the models are fetched once from public CDNs by the browser and run
@@ -126,6 +127,26 @@ function withTimeout(promise, ms, tag) {
   return Promise.race([promise, t]).finally(() => clearTimeout(timer));
 }
 
+/* v8.2 Cancel: race a long await against the caller's cancel flag so an aborted capture returns
+   immediately instead of holding the serial AI queue until a model download / inference finishes. */
+const CANCELLED = { __cancelled: true };
+function abortable(promise, isCancelled) {
+  if (!isCancelled) return promise;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setInterval(() => {
+      if (settled) return;
+      let c = false;
+      try { c = !!isCancelled(); } catch (e) { c = false; }
+      if (c) { settled = true; clearInterval(timer); resolve(CANCELLED); }
+    }, 120);
+    promise.then(
+      (v) => { if (!settled) { settled = true; clearInterval(timer); resolve(v); } },
+      (e) => { if (!settled) { settled = true; clearInterval(timer); reject(e); } }
+    );
+  });
+}
+
 async function getLib() {
   if (!libPromise) {
     libPromise = (async () => {
@@ -134,7 +155,16 @@ async function getLib() {
         import(/* @vite-ignore */ 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.5'),
         30000, 'runtime'
       );
-      if (mod && mod.env) mod.env.allowLocalModels = false;
+      if (mod && mod.env) {
+        mod.env.allowLocalModels = false;
+        // v8.2: run the ONNX WASM session in a worker thread so model init + inference do not freeze the
+        // UI (spinner, step text and the elapsed-seconds counter keep ticking while the AI runs). If the
+        // worker proxy cannot start, the engine simply falls back to the same on-device pipeline in-thread.
+        try {
+          const ws = mod.env.backends && mod.env.backends.onnx && mod.env.backends.onnx.wasm;
+          if (ws && typeof ws === 'object' && 'proxy' in ws) ws.proxy = true;
+        } catch (e) { /* keep default in-thread execution */ }
+      }
       return mod;
     })();
   }
@@ -187,6 +217,84 @@ async function getCls(mod) {
     })();
   }
   return clsPromise;
+}
+
+/** shared ImageNet top-k → clean label + template mapping */
+function labelFromCls(res) {
+  const list = Array.isArray(res) ? res : [res];
+  const top = list[0];
+  if (!(top && top.label)) return null;
+  const out = { labelRaw: top.label, label: cleanLabel(top.label), score: +Number(top.score || 0).toFixed(3), template: null };
+  // the label is trusted when it is the top hit with a sane confidence; otherwise scan top-3 weakly
+  let tpl = out.score >= 0.12 ? mapLabelToTemplate(top.label) : null;
+  if (!tpl) {
+    for (const c of list.slice(1, 3)) {
+      if (c && c.score >= 0.08) { const t = mapLabelToTemplate(c.label); if (t) { tpl = t; break; } }
+    }
+  }
+  out.template = tpl;
+  return out;
+}
+
+/**
+ * v8.2: name the TAPPED object only — the tap-selected silhouette's tight crop goes through the same
+ * on-device MobileNetV2 classifier (the full-frame label was often another object in the photo, e.g.
+ * a bottle next to a mug was still named "coffee mug"). Returns null on any failure (never throws).
+ */
+export async function classifyTapObject(srcCanvas, polygon, maskCanvas, opts = {}) {
+  const isCancelled = typeof opts.isCancelled === 'function' ? opts.isCancelled : null;
+  if (engineDead || !srcCanvas || !maskCanvas) return null;
+  try {
+    const G = cropGeom(srcCanvas.width, srcCanvas.height, polygon);
+    if (!G) return null;
+    const { cx0, cy0, scale, w, h } = G;
+    const mc = document.createElement('canvas');
+    mc.width = w; mc.height = h;
+    const mctx = mc.getContext('2d', { willReadFrequently: true });
+    mctx.imageSmoothingEnabled = false;
+    mctx.drawImage(maskCanvas, 0, 0, w, h);
+    const md = mctx.getImageData(0, 0, w, h).data;
+    let minX = w, minY = h, maxX = 0, maxY = 0, cnt = 0;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (md[(y * w + x) * 4 + 0] <= 127) continue;
+        cnt++;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+      }
+    }
+    if (cnt < 24) return null;
+    // crop bbox → source pixels with an 8 % margin so the object is not clipped for the classifier
+    const padX = (maxX - minX + 1) * 0.08, padY = (maxY - minY + 1) * 0.08;
+    const sx0 = clamp(Math.floor(cx0 + (minX - padX) / scale), 0, srcCanvas.width - 1);
+    const sy0 = clamp(Math.floor(cy0 + (minY - padY) / scale), 0, srcCanvas.height - 1);
+    const sx1 = clamp(Math.ceil(cx0 + (maxX + 1 + padX) / scale), 1, srcCanvas.width);
+    const sy1 = clamp(Math.ceil(cy0 + (maxY + 1 + padY) / scale), 1, srcCanvas.height);
+    const sw = Math.max(8, sx1 - sx0), sh = Math.max(8, sy1 - sy0);
+    const MAXS = 320;
+    const s = Math.min(1, MAXS / Math.max(sw, sh));
+    const crop = document.createElement('canvas');
+    crop.width = Math.max(8, Math.round(sw * s));
+    crop.height = Math.max(8, Math.round(sh * s));
+    const cctx = crop.getContext('2d');
+    cctx.imageSmoothingEnabled = true; cctx.imageSmoothingQuality = 'high';
+    cctx.drawImage(srcCanvas, sx0, sy0, sw, sh, 0, 0, crop.width, crop.height);
+
+    const mod = await abortable(getLib(), isCancelled);
+    if (mod === CANCELLED) return null;
+    const cls = await abortable(getCls(mod), isCancelled);
+    if (cls === CANCELLED) return null;
+    emit({ phase: 'classify', pct: null });
+    const res = await abortable(withTimeout(cls(crop, { topk: 5 }), 30000, 'classify'), isCancelled);
+    if (res === CANCELLED) return null;
+    const info = labelFromCls(res);
+    if (!info) return null;
+    emit({ phase: 'done', pct: 100, label: info.label, labelRaw: info.labelRaw, score: info.score, template: info.template, cutout: ai.cutout || 'ai-matte', error: null, offline: false });
+    pushHistory({ ok: true, stage: 'tap-classify', label: info.label, score: info.score, template: info.template });
+    return info;
+  } catch (err) {
+    return null;
+  }
 }
 
 function maskFromSegOutput(out) {
@@ -246,11 +354,19 @@ function photoCropOf(srcCanvas, polygon) {
  * Resolves with { maskCanvas, label, labelRaw, score, template, cutout:'ai-matte'|'canvas-fallback', error }.
  * Never throws. Updates the shared `ai` status object at every stage (for the UI).
  */
-export async function analyzeWithAI(srcCanvas, polygon, analyzeLasso) {
+export async function analyzeWithAI(srcCanvas, polygon, analyzeLasso, opts = {}) {
+  const isCancelled = typeof opts.isCancelled === 'function' ? opts.isCancelled : null;
   const run = async () => {
     const t0 = performance.now();
     ai.t0 = t0;
-    const result = { maskCanvas: null, label: null, labelRaw: null, score: 0, template: null, cutout: 'canvas-fallback', error: null };
+    const result = { maskCanvas: null, label: null, labelRaw: null, score: 0, template: null, cutout: 'canvas-fallback', error: null, cancelled: false };
+    const bail = (stage) => {
+      result.cancelled = true;
+      result.error = 'cancelled';
+      emit({ phase: 'idle', pct: null });
+      pushHistory({ ok: false, stage: stage + ' (cancelled)' });
+      return result;
+    };
     if (engineDead) {
       emit({ phase: 'failed', pct: null, error: 'engine offline', offline: true, cutout: 'canvas-fallback', t0 });
       result.error = 'engine offline';
@@ -261,7 +377,8 @@ export async function analyzeWithAI(srcCanvas, polygon, analyzeLasso) {
 
     let mod;
     try {
-      mod = await getLib();
+      mod = await abortable(getLib(), isCancelled);
+      if (mod === CANCELLED) return bail('runtime');
     } catch (err) {
       engineDead = true;
       result.error = String(err && err.message || err);
@@ -272,9 +389,11 @@ export async function analyzeWithAI(srcCanvas, polygon, analyzeLasso) {
 
     // ---- 1) cutout matte
     try {
-      const seg = await getSeg(mod);
+      const seg = await abortable(getSeg(mod), isCancelled);
+      if (seg === CANCELLED) return bail('seg-model');
       emit({ phase: 'segment', pct: null });
-      const out = await withTimeout(seg(photo), 90000, 'segment');
+      const out = await abortable(withTimeout(seg(photo), 90000, 'segment'), isCancelled);
+      if (out === CANCELLED) return bail('segment');
       result.maskCanvas = maskFromSegOutput(out);
       result.cutout = 'ai-matte';
     } catch (err) {
@@ -282,30 +401,27 @@ export async function analyzeWithAI(srcCanvas, polygon, analyzeLasso) {
       // a model-download failure kills the engine for this session; an inference hiccup does not
       if (/seg-model/.test(result.error)) { engineDead = true; }
     }
+    if (isCancelled && isCancelled()) return bail('after-segment');
 
     // ---- 2) real object label (also runs when the matte failed — shape still gets the AI label)
-    try {
-      const cls = await getCls(mod);
-      emit({ phase: 'classify', pct: null });
-      const res = await withTimeout(cls(photo, { topk: 5 }), 30000, 'classify');
-      const list = Array.isArray(res) ? res : [res];
-      const top = list[0];
-      if (top && top.label) {
-        result.labelRaw = top.label;
-        result.label = cleanLabel(top.label);
-        result.score = +Number(top.score || 0).toFixed(3);
-        // the label is trusted when it is the top hit with a sane confidence; otherwise scan top-3 weakly
-        let tpl = result.score >= 0.12 ? mapLabelToTemplate(top.label) : null;
-        if (!tpl) {
-          for (const c of list.slice(1, 3)) {
-            if (c && c.score >= 0.08) { const t = mapLabelToTemplate(c.label); if (t) { tpl = t; break; } }
-          }
+    if (!opts.skipLabel) {
+      try {
+        const cls = await abortable(getCls(mod), isCancelled);
+        if (cls === CANCELLED) return bail('cls-model');
+        emit({ phase: 'classify', pct: null });
+        const res = await abortable(withTimeout(cls(photo, { topk: 5 }), 30000, 'classify'), isCancelled);
+        if (res === CANCELLED) return bail('classify');
+        const info = labelFromCls(res);
+        if (info) {
+          result.labelRaw = info.labelRaw;
+          result.label = info.label;
+          result.score = info.score;
+          result.template = info.template;
         }
-        result.template = tpl;
+      } catch (err) {
+        if (!result.error) result.error = String(err && err.message || err);
+        if (/cls-model/.test(result.error)) { engineDead = true; }
       }
-    } catch (err) {
-      if (!result.error) result.error = String(err && err.message || err);
-      if (/cls-model/.test(result.error)) { engineDead = true; }
     }
 
     const ms = Math.round(performance.now() - t0);

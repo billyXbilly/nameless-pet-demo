@@ -1,25 +1,41 @@
 import { analyzeLasso } from './photo.js';
 import { clamp } from './utils.js';
-import { analyzeWithAI, templateName, ai } from './cutout.js';
+import { analyzeWithAI, classifyTapObject, templateName, ai } from './cutout.js';
+import { cutoutAtTap } from './tapcut.js';
 import { viewFromAnalysis, normalizeView, CANON_RES, DEMO_PRESETS } from './multiview3d.js';
 
 export { templateName };
 
-/* ================================================================== v7 2~3 shot multi-view scan overlay
-   Guided capture of 2–3 photos (앞 → 옆 → 뒤) for the on-device Visual Hull reconstruction:
+/* ================================================================== v8.2 tap-to-cut + step-by-step loading
+   "손가락으로 누르면 해당 물체를 딸 수 있게" · "시간이 오래 걸리면 로딩 표기를"
 
-     · live camera (environment) OR uploaded photos (pick 2–3 at once, or 1 at a time)
-     · 3-dot progress UI (no wordy text): dot 1 = 앞(front) · dot 2 = 옆(side) · dot 3 = 뒤(back)
-     · after the first shot a GHOST SILHOUETTE guide of that shot is drawn over the viewfinder so the
-       next angle can be lined up at a similar scale
-     · each shot runs the existing on-device AI matte (cutout.js `ai` status / badge — never silent) +
-       lasso analysis to get a clean silhouette + photo colours
-     · ✓ finishes with whatever exists: 1 shot → honest symmetric 1-view estimate,
-       2 shots → 2-view hull, 3 shots → 3-view hull
-     · the ✦ demo button skips the camera and feeds a synthetic 3-view set (mug → bottle → box) into
-       the exact same reconstruction path (handy without a camera / for testing) */
+   Per shot (1/3 Front → 2/3 Turn side (90°) → 3/3 Top or back):
+     view   live camera / picked photo / empty backdrop (v8.1 guides + ghost silhouette)
+       ↓ shutter or photo chosen → the frame freezes
+     tap    "Tap the object to cut out" — finger tap = foreground seed
+            → pastel ring + pulse at the tap, chip "Selected! Cutting out..."
+     loading translucent clay card: spinner · step pips 1/4…4/4 · stage text · progress bar ·
+             live elapsed seconds (0.1s ticks) · long-wait hint · Cancel (aborts, back to the tap screen)
+             1/4 Loading AI...  → 2/4 Finding the object... → 3/4 Cutting it out... → 4/4 Building 3D shape...
+     preview the cutout of the tapped object — "Tap again to change" · [Tap again] [Use]
+       ↓ Use → next shot (or Done / auto-finish)
+
+   The tap is REAL input to the cutout: cutoutAtTap() (tapcut.js) picks the AI-matte blob at the tap,
+   or colour-grows from the tap colour when the matte missed that object / AI is offline. See tapcut.js
+   for the honest limits (no SAM-level promptable segmentation on an on-device 0-won build). */
 
 const AXES = ['front', 'side', 'back'];
+const STEP_TITLES = { 1: 'Loading AI...', 2: 'Finding the object...', 3: 'Cutting it out...', 4: 'Building 3D shape...' };
+
+function nextFrame() {
+  return new Promise((resolve) => {
+    let done = false;
+    const fin = () => { if (!done) { done = true; resolve(); } };
+    requestAnimationFrame(() => setTimeout(fin, 0));
+    setTimeout(fin, 140);
+  });
+}
+function wait(ms) { return new Promise((r) => setTimeout(r, Math.max(0, ms))); }
 
 export class CameraCapture {
   constructor({ onCapture, audio, onOpenChange }) {
@@ -40,6 +56,21 @@ export class CameraCapture {
     this.stepEl = document.getElementById('scan-step');
     this.tipEl = document.getElementById('scan-tip');
     this.guideEl = document.getElementById('scan-guide');
+    // v8.2 tap / loading / preview UI
+    this.tapChip = document.getElementById('tap-chip');
+    this.retakeBtn = document.getElementById('scan-retake');
+    this.againBtn = document.getElementById('scan-again');
+    this.useBtn = document.getElementById('scan-use');
+    this.loadingEl = document.getElementById('scan-loading');
+    this.slTitle = document.getElementById('sl-title');
+    this.slStepnum = document.getElementById('sl-stepnum');
+    this.slElapsed = document.getElementById('sl-elapsed');
+    this.slHint = document.getElementById('sl-hint');
+    this.slBar = document.getElementById('sl-bar');
+    this.slBarFill = document.getElementById('sl-bar-fill');
+    this.slPct = document.getElementById('sl-pct');
+    this.slPips = Array.from(document.querySelectorAll('#sl-pips i'));
+    this.cancelBtn = document.getElementById('scan-cancel');
     this._lastStep = '';
 
     this.video = document.createElement('video');
@@ -50,9 +81,10 @@ export class CameraCapture {
 
     this.open = false;
     this.mode = 'idle'; // idle | empty | live | photo
+    this.stage = 'view'; // view | tap | preview | loading
     this.stream = null;
     this.photoImg = null;
-    this.shots = [];       // { axis, analysis, view, label, aiCutout }
+    this.shots = [];       // { axis, analysis, view, label, aiCutout, tapped, method }
     this.busy = false;
     this.busyLabel = '';
     this.lastResult = null;
@@ -60,13 +92,24 @@ export class CameraCapture {
     this.salience = { salient: false, color: null };
     this.W = 0; this.H = 0;
     this._raf = 0;
+    // v8.2 state
+    this.freeze = null;    // { canvas, w, h, fit: 'cover'|'contain' }
+    this.tap = null;       // { cx, cy (canvas px), x, y (source px), t0 }
+    this.pending = null;   // { axis, analysis, view, aiCutout, label, method, tap }
+    this.previewCanvas = null;
+    this.queue = [];       // photos picked together → tapped one after another
+    this.multiMode = false;
+    this.job = null;       // { id, kind: 'cut'|'finish', cancelled }
+    this.jobSeq = 0;
+    this._tapHint = '';
+    this.loading = { active: false, step: 0, title: '', t0: 0, timer: 0, elapsed: 0, pct: null, job: null };
     this._bind();
   }
 
   _bind() {
     this.closeBtn.addEventListener('click', () => this.close());
     this.uploadBtn.addEventListener('click', () => {
-      if (!this.busy) this.fileInput.click();
+      if (!this.busy && (this.stage === 'view' || this.stage === 'tap')) this.fileInput.click();
     });
     this.fileInput.addEventListener('change', () => {
       const files = Array.from(this.fileInput.files || []);
@@ -76,6 +119,11 @@ export class CameraCapture {
     this.shutterBtn.addEventListener('click', () => this.captureShot());
     this.okBtn.addEventListener('click', () => this.finish());
     this.demoBtn.addEventListener('click', () => this.demoScan());
+    this.retakeBtn.addEventListener('click', () => this.retake());
+    this.againBtn.addEventListener('click', () => this.backToTap());
+    this.useBtn.addEventListener('click', () => this.usePending());
+    this.cancelBtn.addEventListener('click', () => this.cancelLoading());
+    this.canvas.addEventListener('pointerdown', (e) => this._onPointerDown(e));
     window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && this.open) this.close(); });
     window.addEventListener('resize', () => { if (this.open) this._resize(); });
   }
@@ -88,10 +136,21 @@ export class CameraCapture {
     this.overlay.dataset.mode = 'empty';
     document.body.classList.add('camera-open');
     this._resize();
+    this._abortJob();
+    this._endLoading();
+    this._hideChip();
     this.shots = [];
     this.busy = false;
     this.photoImg = null;
     this.mode = 'empty';
+    this.stage = 'view';
+    this.freeze = null;
+    this.tap = null;
+    this.pending = null;
+    this.previewCanvas = null;
+    this.queue = [];
+    this.multiMode = false;
+    this._tapHint = '';
     this.lastResult = null;
     this.demoIdx = 0;
     this._lastStep = '';
@@ -103,23 +162,23 @@ export class CameraCapture {
 
   async _tryLive() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      this._setMode('empty');
+      this._setMode(this.mode === 'photo' ? 'photo' : 'empty');
       return;
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: 'environment' } }, audio: false,
       });
-      if (!this.open || this.mode === 'photo') {
+      if (!this.open || this.stage !== 'view' || this.mode === 'photo') {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
       this.stream = stream;
       this.video.srcObject = stream;
       try { await this.video.play(); } catch (e) { /* ignore */ }
-      if (this.open && this.mode !== 'photo') this._setMode('live');
+      if (this.open && this.stage === 'view' && this.mode !== 'photo') this._setMode('live');
     } catch (err) {
-      if (this.open && this.mode !== 'photo') this._setMode('empty');
+      if (this.open && this.stage === 'view' && this.mode !== 'photo') this._setMode('empty');
     }
   }
 
@@ -129,15 +188,26 @@ export class CameraCapture {
     this._syncUI();
   }
 
-  close() {
-    if (!this.open) return;
-    this.open = false;
-    this.busy = false;
+  _stopStream() {
     if (this.stream) {
       this.stream.getTracks().forEach((t) => t.stop());
       this.stream = null;
     }
     this.video.srcObject = null;
+  }
+
+  _abortJob() {
+    if (this.job) { this.job.cancelled = true; this.job = null; }
+    this.busy = false;
+  }
+
+  close() {
+    if (!this.open) return;
+    this.open = false;
+    this._abortJob();
+    this._endLoading();
+    this._hideChip();
+    this._stopStream();
     if (this._raf) cancelAnimationFrame(this._raf);
     this._raf = 0;
     this.overlay.classList.add('hidden');
@@ -145,6 +215,14 @@ export class CameraCapture {
     this.shots = [];
     this.photoImg = null;
     this.mode = 'idle';
+    this.stage = 'view';
+    this.freeze = null;
+    this.tap = null;
+    this.pending = null;
+    this.previewCanvas = null;
+    this.queue = [];
+    this.multiMode = false;
+    this._tapHint = '';
     this.onOpenChange && this.onOpenChange(false);
   }
 
@@ -160,12 +238,8 @@ export class CameraCapture {
 
   /* ------------------------------------------------ files */
   handleFiles(files) {
-    if (!this.open || !files.length) return;
-    if (this.stream) {
-      this.stream.getTracks().forEach((t) => t.stop());
-      this.stream = null;
-      this.video.srcObject = null;
-    }
+    if (!this.open || !files.length || this.busy) return;
+    this._stopStream();
     const load = (file) => new Promise((resolve, reject) => {
       const url = URL.createObjectURL(file);
       const img = new Image();
@@ -174,28 +248,19 @@ export class CameraCapture {
       img.src = url;
     });
     (async () => {
-      if (files.length >= 2) {
-        // pick 2–3 photos at once → shoot them in order as front → side → back
-        this._setMode('photo');
-        for (const f of files) {
-          if (!this.open) return;
-          if (this.shots.length >= 3) break;
-          try {
-            const img = await load(f);
-            this.photoImg = img;
-            await this._processSource(this._snapshot(img), img.naturalWidth, img.naturalHeight);
-          } catch (e) { /* skip unreadable file */ }
-        }
-        this.photoImg = null;
-        if (this.open) this.finish();
-      } else {
-        try {
-          const img = await load(files[0]);
-          if (!this.open) return;
-          this.photoImg = img;
-          this._setMode('photo');
-        } catch (e) { /* ignore */ }
+      const imgs = [];
+      for (const f of files) {
+        if (!this.open) return;
+        try { imgs.push(await load(f)); } catch (e) { /* skip unreadable file */ }
       }
+      if (!imgs.length || !this.open || this.busy) return;
+      // v8.2: every picked photo goes straight to the tap screen (tap the object to cut out).
+      // 2–3 photos at once are queued: tap → preview → Use, then the next photo opens.
+      this.multiMode = imgs.length >= 2;
+      this.queue = imgs.slice(1);
+      this.photoImg = imgs[0];
+      this._setMode('photo');
+      this._beginTap(this._snapshot(imgs[0]), 'contain');
     })();
   }
 
@@ -260,8 +325,22 @@ export class CameraCapture {
   _draw() {
     const ctx = this.ctx, W = this.canvas.width, H = this.canvas.height;
     ctx.clearRect(0, 0, W, H);
-    const has = this._drawSource(ctx, W, H, true);
     const k = W / Math.max(1, window.innerWidth);
+
+    // v8.2 frozen-frame stages
+    if (this.stage === 'tap' || this.stage === 'loading') {
+      const dim = this.stage === 'loading' ? 0.44 : 0.07;
+      if (!this._drawFreeze(ctx, W, H, dim)) { ctx.fillStyle = '#171512'; ctx.fillRect(0, 0, W, H); }
+      if (this.stage === 'tap' && this.tap) this._drawTapRing(ctx, k);
+      return;
+    }
+    if (this.stage === 'preview') {
+      this._drawPreview(ctx, W, H, k);
+      return;
+    }
+
+    // ---- view stage: live viewfinder / chosen photo / empty backdrop (v8.1)
+    const has = this._drawSource(ctx, W, H, true);
     ctx.save();
     if (!has) {
       // empty state backdrop: soft vignette + faint guide circle
@@ -271,7 +350,6 @@ export class CameraCapture {
       ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
     }
     // guide: ghost silhouette of the previous shot (stage >= 1) or a first-shot framing ellipse
-    const dots = this._dotsForStage(this.shots.length);
     ctx.lineCap = 'round';
     // v8.1 scan guide: a soft translucent circular frame in the middle of the viewfinder
     const gR = Math.min(W, H) * 0.30;
@@ -324,10 +402,86 @@ export class CameraCapture {
       ctx.stroke();
     }
     ctx.restore();
-    void dots;
   }
 
-  _dotsForStage(n) { return [n >= 1, n >= 2, n >= 3]; }
+  /* ------------------------------------------------ v8.2 frozen frame / tap ring / preview */
+  _freezeRect(W, H) {
+    const f = this.freeze;
+    const s = f.fit === 'cover' ? Math.max(W / f.w, H / f.h) : Math.min(W / f.w, H / f.h);
+    const dw = f.w * s, dh = f.h * s;
+    return { dx: (W - dw) / 2, dy: (H - dh) / 2, dw, dh };
+  }
+
+  _canvasToSource(cx, cy) {
+    const f = this.freeze;
+    if (!f) return null;
+    const r = this._freezeRect(this.canvas.width, this.canvas.height);
+    const u = (cx - r.dx) / r.dw, v = (cy - r.dy) / r.dh;
+    if (u < 0 || u > 1 || v < 0 || v > 1) return null; // letterbox margin of a contained photo
+    return { x: clamp(u * f.w, 0, f.w - 1), y: clamp(v * f.h, 0, f.h - 1) };
+  }
+
+  _drawFreeze(ctx, W, H, dim) {
+    const f = this.freeze;
+    if (!f) return false;
+    const r = this._freezeRect(W, H);
+    ctx.fillStyle = '#171512'; ctx.fillRect(0, 0, W, H);
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(f.canvas, r.dx, r.dy, r.dw, r.dh);
+    if (dim > 0) { ctx.fillStyle = `rgba(18,16,13,${dim})`; ctx.fillRect(0, 0, W, H); }
+    return true;
+  }
+
+  _drawTapRing(ctx, k) {
+    const tap = this.tap;
+    if (!tap) return;
+    const age = (performance.now() - tap.t0) / 1000;
+    const R = 46 * k;
+    ctx.save();
+    // expanding pastel-amber pulse rings
+    for (let i = 0; i < 2; i++) {
+      const p = ((age * 0.9 + i * 0.5) % 1);
+      const rad = R * (0.82 + p * 0.9);
+      ctx.beginPath(); ctx.arc(tap.cx, tap.cy, rad, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(255, 214, 140, ${(1 - p) * 0.55})`;
+      ctx.lineWidth = 3 * k; ctx.stroke();
+    }
+    // translucent amber-cream disc
+    const g = ctx.createRadialGradient(tap.cx, tap.cy, R * 0.1, tap.cx, tap.cy, R);
+    g.addColorStop(0, 'rgba(255, 242, 210, 0.45)');
+    g.addColorStop(0.7, 'rgba(255, 224, 170, 0.28)');
+    g.addColorStop(1, 'rgba(255, 214, 140, 0.12)');
+    ctx.beginPath(); ctx.arc(tap.cx, tap.cy, R, 0, Math.PI * 2); ctx.fillStyle = g; ctx.fill();
+    // crisp ring + dashed inner ring + centre dot
+    ctx.beginPath(); ctx.arc(tap.cx, tap.cy, R, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255, 238, 204, 0.97)'; ctx.lineWidth = 5 * k; ctx.stroke();
+    ctx.beginPath(); ctx.arc(tap.cx, tap.cy, R * 0.62, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255, 214, 140, 0.78)'; ctx.lineWidth = 2 * k; ctx.setLineDash([7 * k, 7 * k]); ctx.stroke(); ctx.setLineDash([]);
+    ctx.beginPath(); ctx.arc(tap.cx, tap.cy, 5.5 * k, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,250,240,0.98)'; ctx.fill();
+    ctx.restore();
+  }
+
+  _drawPreview(ctx, W, H, k) {
+    ctx.fillStyle = '#1c1915'; ctx.fillRect(0, 0, W, H);
+    const cyMid = H * 0.44;
+    const g = ctx.createRadialGradient(W / 2, cyMid, 10, W / 2, cyMid, Math.max(W, H) * 0.62);
+    g.addColorStop(0, 'rgba(78,68,55,0.88)'); g.addColorStop(1, 'rgba(20,18,15,1)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    const cv = this.previewCanvas;
+    if (!cv) return;
+    const maxW = W * 0.70, maxH = H * 0.50;
+    const s = Math.min(maxW / cv.width, maxH / cv.height);
+    const dw = cv.width * s, dh = cv.height * s, dx = (W - dw) / 2, dy = cyMid - dh / 2;
+    // pastel glow disc behind the cut-out object
+    const gr = Math.max(dw, dh) * 0.66;
+    const glow = ctx.createRadialGradient(W / 2, cyMid, gr * 0.2, W / 2, cyMid, gr);
+    glow.addColorStop(0, 'rgba(255, 236, 200, 0.24)'); glow.addColorStop(1, 'rgba(255, 236, 200, 0)');
+    ctx.beginPath(); ctx.arc(W / 2, cyMid, gr, 0, Math.PI * 2); ctx.fillStyle = glow; ctx.fill();
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.45)'; ctx.shadowBlur = 26 * k; ctx.shadowOffsetY = 10 * k;
+    ctx.drawImage(cv, dx, dy, dw, dh);
+    ctx.restore();
+  }
 
   _ghostOf(shot) {
     if (!shot || !shot.view) return null;
@@ -344,84 +498,405 @@ export class CameraCapture {
     return { canvas: cv, aspect: 1 };
   }
 
-  /* ------------------------------------------------ one shot */
-  async captureShot() {
-    if (!this._sourceReady() || this.busy || this.shots.length >= 3) return;
+  /* ------------------------------------------------ view stage: take a photo → freeze → tap */
+  captureShot() {
+    if (this.stage !== 'view' || !this._sourceReady() || this.busy || this.shots.length >= 3) return;
     this.audio.unlock && this.audio.unlock();
-    const cv = this.mode === 'live' ? this._snapshotLive() : this._snapshot(this.photoImg);
-    if (this.mode === 'photo') { this.photoImg = null; this._setMode('empty'); }
-    await this._processSource(cv);
-    if (!this.open) return;
-    if (this.shots.length >= 3) this.finish();
+    const live = this.mode === 'live';
+    const cv = live ? this._snapshotLive() : this._snapshot(this.photoImg);
+    if (!cv || cv.width < 24 || cv.height < 24) return;
+    this._beginTap(cv, live ? 'cover' : 'contain');
   }
 
-  async _processSource(frameCanvas) {
-    const W = frameCanvas.width, H = frameCanvas.height;
-    const axis = AXES[this.shots.length] || 'back';
-    const poly = [[2, 2], [W - 2, 2], [W - 2, H - 2], [2, H - 2]];
-    this.busy = true;
-    this.busyLabel = 'segment';
+  _beginTap(frameCanvas, fit) {
+    this.freeze = { canvas: frameCanvas, w: frameCanvas.width, h: frameCanvas.height, fit };
+    this.tap = null;
+    this.pending = null;
+    this.previewCanvas = null;
+    this._tapHint = '';
+    this._hideChip();
+    this.stage = 'tap';
+    this.busy = false;
+    this.audio.play && this.audio.play('snap');
     this._syncUI();
+  }
+
+  _onPointerDown(e) {
+    if (!this.open) return;
+    if (this.stage === 'preview' && !this.busy) {
+      e.preventDefault();
+      this.backToTap(); // "Tap again to change"
+      return;
+    }
+    if (this.stage !== 'tap' || this.busy || !this.freeze) return;
+    e.preventDefault();
+    const rect = this.canvas.getBoundingClientRect();
+    const cssX = e.clientX - rect.left, cssY = e.clientY - rect.top;
+    const cx = cssX * (this.canvas.width / Math.max(1, rect.width));
+    const cy = cssY * (this.canvas.height / Math.max(1, rect.height));
+    const src = this._canvasToSource(cx, cy);
+    if (!src) return;
+    this.tap = { cx, cy, x: src.x, y: src.y, t0: performance.now() };
+    this._showChip(cssX, cssY);
+    this._setGuideTip('Selected! Cutting out...');
+    this.audio.play && this.audio.play('snap');
+    this._runTapJob(this.freeze, this.tap);
+  }
+
+  _showChip(cssX, cssY) {
+    if (!this.tapChip) return;
+    this.tapChip.textContent = 'Selected! Cutting out...';
+    const x = clamp(cssX, 96, window.innerWidth - 96);
+    const y = clamp(cssY, 168, window.innerHeight - 96);
+    this.tapChip.style.left = x + 'px';
+    this.tapChip.style.top = y + 'px';
+    this.tapChip.classList.add('show');
+  }
+
+  _hideChip() { if (this.tapChip) this.tapChip.classList.remove('show'); }
+
+  _newJob(kind) {
+    const job = { id: ++this.jobSeq, kind, cancelled: false };
+    this.job = job;
+    return job;
+  }
+
+  _isCancelled(job) {
+    return () => (!this.open || !this.job || this.job !== job || job.cancelled === true);
+  }
+
+  async _runTapJob(freeze, tap) {
+    const job = this._newJob('cut');
+    const isCancelled = this._isCancelled(job);
+    this.busy = true;
+    // keep the ring + chip on screen for a short beat so the tap lands visually before the card appears
+    await wait(560 - (performance.now() - tap.t0));
+    if (isCancelled()) return;
+    this._hideChip();
+    this.stage = 'loading';
+    this._beginLoading(job, 1);
+    this._syncUI();
+    await nextFrame();
+
+    const frame = freeze.canvas;
+    const W = frame.width, H = frame.height;
+    const poly = [[2, 2], [W - 2, 2], [W - 2, H - 2], [2, H - 2]];
+    const seed = { x: tap.x, y: tap.y };
+    const axis = AXES[this.shots.length] || 'back';
+
+    // ---- 1/4 Loading AI... (engine + matte model, on-device; bar follows the real download %)
+    let res = null;
+    try { res = await analyzeWithAI(frame, poly, analyzeLasso, { isCancelled, skipLabel: true }); } catch (e) { res = null; }
+    if (isCancelled()) return;
+
+    // ---- 2/4 Finding the object... (AI matte blob at the tap, or colour region grown from the tap)
+    this._setLoadingStep(job, 2);
+    await nextFrame();
+    let sel = null;
+    try {
+      if (res && res.maskCanvas) sel = cutoutAtTap(frame, poly, res.maskCanvas, seed);
+      else sel = cutoutAtTap(frame, poly, null, seed);
+    } catch (e) { sel = null; }
+    if (isCancelled()) return;
+
+    // ---- 3/4 Cutting it out... (silhouette, colours, canonical view)
+    this._setLoadingStep(job, 3);
+    await nextFrame();
     let analysis = null;
     let aiCutout = false;
     try {
-      // 1) on-device AI matte (whole frame) — progress shown in the AI badge; never silent
-      let res = null;
-      try { res = await analyzeWithAI(frameCanvas, poly, analyzeLasso); } catch (e) { res = null; }
-      if (res && res.maskCanvas) {
-        try {
-          const better = analyzeLasso(frameCanvas, poly, { maskCanvas: res.maskCanvas });
-          if (better && better.aiCutout) {
-            analysis = better;
-            analysis.cutoutMode = 'ai';
-            analysis.aiCutout = true;
-            aiCutout = true;
-          }
-        } catch (e) { /* fall through to canvas cutout */ }
+      if (sel && sel.maskCanvas) {
+        analysis = analyzeLasso(frame, poly, { maskCanvas: sel.maskCanvas, trustMask: true });
+        if (analysis) {
+          analysis.cutoutMode = (sel.method === 'ai-component' || sel.method === 'ai-component+near' || sel.method === 'ai-split') ? 'ai'
+            : (sel.method === 'tap-color' ? 'tap-color' : 'canvas-fallback');
+          analysis.aiCutout = analysis.cutoutMode === 'ai';
+          aiCutout = analysis.aiCutout;
+        }
       }
       if (!analysis) {
-        analysis = analyzeLasso(frameCanvas, poly);
-        if (analysis) { analysis.cutoutMode = 'canvas-fallback'; analysis.aiCutout = false; }
+        // last resort (AI offline and the tap colour grow spilled): v8.1 colour cutout over a tap-centred
+        // window, so even this fallback still depends on where the finger tapped
+        const rr = Math.max(36, Math.min(W, H) * 0.30);
+        const ccx = clamp(tap.x, rr, Math.max(rr + 1, W - rr));
+        const ccy = clamp(tap.y, rr, Math.max(rr + 1, H - rr));
+        const win = [];
+        for (let q = 0; q < 24; q++) {
+          const a = (q / 24) * Math.PI * 2;
+          win.push([clamp(ccx + Math.cos(a) * rr, 1, W - 1), clamp(ccy + Math.sin(a) * rr, 1, H - 1)]);
+        }
+        analysis = analyzeLasso(frame, win);
+        if (analysis) { analysis.cutoutMode = 'canvas-fallback'; analysis.aiCutout = false; aiCutout = false; }
       }
-      if (analysis && res && res.label) {
-        analysis.aiLabel = res.label;
-        analysis.aiTemplate = res.template;
+      if (analysis) {
+        analysis.tapSeeded = true;
+        analysis.tap = {
+          x: Math.round(tap.x), y: Math.round(tap.y),
+          method: sel ? sel.method : 'fallback', info: sel ? sel.info : null,
+        };
       }
     } catch (e) { analysis = null; }
     let view = null;
     if (analysis) {
-      view = normalizeView(viewFromAnalysis(analysis, axis));
+      try { view = normalizeView(viewFromAnalysis(analysis, axis)); } catch (e) { view = null; }
     }
+    // name only the tapped object (tight crop of the tap-selected silhouette) — full-frame label was wrong
+    // when another object dominated the photo
+    let label = (res && res.label) || null;
+    let template = (res && res.template) || null;
+    if (sel && sel.maskCanvas && res && res.maskCanvas) {
+      try {
+        const cl = await classifyTapObject(frame, poly, sel.maskCanvas, { isCancelled });
+        if (cl && cl.label) { label = cl.label; template = cl.template || null; }
+      } catch (e) { /* keep the matte-only result */ }
+    }
+    if (isCancelled()) return;
+    if (analysis) {
+      if (label) { analysis.aiLabel = label; analysis.aiTemplate = template; }
+    }
+
+    this._endLoading();
     this.busy = false;
-    this.busyLabel = '';
-    if (view) {
-      this.shots.push({ axis, analysis, view, aiCutout, label: (analysis && analysis.aiLabel) || null });
-      this.audio.play && this.audio.play('pop');
+    this.job = null;
+    if (!view) {
+      this.stage = 'tap';
+      this.tap = null;
+      this.pending = null;
+      this._tapHint = 'Could not find it. Tap the object again';
+      this._syncUI();
+      return;
     }
+    this.pending = {
+      axis, analysis, view, aiCutout, label: label || null,
+      method: sel ? sel.method : 'fallback',
+      tap: { cx: tap.cx, cy: tap.cy, x: tap.x, y: tap.y },
+    };
+    this._buildPreviewCanvas(analysis);
+    this.stage = 'preview';
+    this.audio.play && this.audio.play('pop');
     this._syncUI();
   }
 
-  /* ------------------------------------------------ finish → reconstruct */
-  finish() {
-    if (!this.open || this.busy) return;
+  _buildPreviewCanvas(analysis) {
+    const cc = analysis && analysis.cropCanvas, mc = analysis && analysis.maskCanvas;
+    if (!cc || !mc) { this.previewCanvas = null; return; }
+    // cropCanvas is the 2× up-scaled photo texture; maskCanvas is the 1× silhouette (white on black).
+    // Multiply the texture alpha by the mask so only the cut-out object shows in the preview.
+    const W = cc.width, H = cc.height;
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(cc, 0, 0);
+    const img = ctx.getImageData(0, 0, W, H);
+    const mcv = document.createElement('canvas');
+    mcv.width = mc.width; mcv.height = mc.height;
+    const mctx = mcv.getContext('2d', { willReadFrequently: true });
+    mctx.drawImage(mc, 0, 0);
+    const mdata = mctx.getImageData(0, 0, mc.width, mc.height).data;
+    const mw = mc.width, mh = mc.height;
+    for (let y = 0; y < H; y++) {
+      const my = Math.min(mh - 1, (y * mh / H) | 0);
+      for (let x = 0; x < W; x++) {
+        const mx = Math.min(mw - 1, (x * mw / W) | 0);
+        const m = mdata[(my * mw + mx) * 4];
+        const k = (y * W + x) * 4;
+        img.data[k + 3] = m;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    this.previewCanvas = cv;
+  }
+
+  /* ------------------------------------------------ preview: [Tap again] [Use] */
+  backToTap() {
+    if (this.busy || !this.freeze) return;
+    this.pending = null;
+    this.tap = null;
+    this.previewCanvas = null;
+    this._tapHint = '';
+    this._hideChip();
+    this.stage = 'tap';
+    this._syncUI();
+  }
+
+  usePending() {
+    if (!this.pending || this.busy || this.stage !== 'preview') return;
+    const p = this.pending;
+    this.shots.push({
+      axis: p.axis, analysis: p.analysis, view: p.view, aiCutout: p.aiCutout, label: p.label,
+      tapped: true, method: p.method,
+    });
+    this.pending = null;
+    this.freeze = null;
+    this.tap = null;
+    this.previewCanvas = null;
+    this._hideChip();
+    this.audio.play && this.audio.play('pop');
+
+    if (this.queue.length) {
+      // 2–3 photos picked together: open the next photo straight on the tap screen
+      const img = this.queue.shift();
+      this.photoImg = img;
+      this._setMode('photo');
+      this._beginTap(this._snapshot(img), 'contain');
+      return;
+    }
+    this.photoImg = null;
+    if (this.stream) this.mode = 'live'; else this.mode = 'empty';
+    this.overlay.dataset.mode = this.mode;
+    if (this.shots.length >= 3 || this.multiMode) {
+      this.multiMode = false;
+      this.finish();
+      return;
+    }
+    this.stage = 'view';
+    this._syncUI();
+  }
+
+  retake() {
+    if (this.busy) return;
+    this.tap = null;
+    this.freeze = null;
+    this.pending = null;
+    this.previewCanvas = null;
+    this._tapHint = '';
+    this._hideChip();
+    this.queue = [];
+    this.multiMode = false;
+    if (this.mode === 'photo') {
+      this.photoImg = null;
+      this.mode = 'empty';
+      this.overlay.dataset.mode = 'empty';
+    }
+    this.stage = 'view';
+    this._syncUI();
+    if (!this.stream && this.mode === 'empty') this._tryLive();
+  }
+
+  /* ------------------------------------------------ loading overlay (card + elapsed + cancel) */
+  _beginLoading(job, step) {
+    if (this.loading.timer) clearInterval(this.loading.timer);
+    this.loading = { active: true, step, title: STEP_TITLES[step] || '', t0: performance.now(), timer: 0, elapsed: 0, pct: null, job };
+    if (this.loadingEl) this.loadingEl.classList.remove('hidden');
+    this._applyLoadingUI();
+    this.loading.timer = setInterval(() => this._tickLoading(), 100);
+  }
+
+  _applyBar(pct) {
+    if (this.slBar) this.slBar.classList.toggle('indet', pct == null);
+    if (this.slBarFill && pct != null) this.slBarFill.style.width = pct + '%';
+    if (this.slPct) this.slPct.textContent = pct != null ? pct + '%' : '';
+  }
+
+  _applyLoadingUI() {
+    const L = this.loading;
+    if (this.slTitle) this.slTitle.textContent = L.title;
+    if (this.slStepnum) this.slStepnum.textContent = (L.step || 0) + '/4';
+    for (const p of this.slPips) {
+      const s = +p.dataset.s;
+      p.classList.toggle('active', s === L.step);
+      p.classList.toggle('done', s < L.step);
+    }
+    this._applyBar(L.pct);
+    if (this.slElapsed) this.slElapsed.textContent = (L.elapsed || 0).toFixed(1) + 's';
+    if (this.slHint) this.slHint.classList.toggle('show', (L.elapsed || 0) >= 1.2);
+  }
+
+  _tickLoading() {
+    const L = this.loading;
+    if (!L || !L.active) return;
+    L.elapsed = (performance.now() - L.t0) / 1000;
+    if (this.slElapsed) this.slElapsed.textContent = L.elapsed.toFixed(1) + 's';
+    if (this.slHint) this.slHint.classList.toggle('show', L.elapsed >= 1.2);
+    // step 1 bar follows the real model-download percentage of the on-device AI engine (only once it moves —
+    // an honest "0%" held for seconds while the WASM session compiles reads like a freeze)
+    if (L.job && L.job.kind === 'cut') {
+      // model download in progress → determinate %; download finished (100 %) and the model is running → indeterminate
+      const downloading = (ai.phase === 'runtime' || ai.phase === 'seg-model' || ai.phase === 'cls-model') && typeof ai.pct === 'number' && ai.pct >= 1 && ai.pct < 100;
+      const pct = downloading ? clamp(Math.round(ai.pct), 0, 100) : null;
+      if (pct !== L.pct) { L.pct = pct; this._applyBar(pct); }
+    } else if (L.pct !== null) { L.pct = null; this._applyBar(null); }
+  }
+
+  _setLoadingStep(job, step) {
+    if (!this.loading.active || !job || this.job !== job || job.cancelled) return;
+    this.loading.step = step;
+    this.loading.title = STEP_TITLES[step] || '';
+    this.loading.pct = null;
+    this._applyLoadingUI();
+    this._updateGuide();
+  }
+
+  _endLoading() {
+    if (this.loading && this.loading.timer) clearInterval(this.loading.timer);
+    this.loading = { active: false, step: 0, title: '', t0: 0, timer: 0, elapsed: 0, pct: null, job: null };
+    if (this.loadingEl) this.loadingEl.classList.add('hidden');
+    if (this.slBar) this.slBar.classList.remove('indet');
+  }
+
+  cancelLoading() {
+    if (!this.loading.active) return;
+    const job = this.job;
+    const kind = job ? job.kind : 'cut';
+    if (job) job.cancelled = true;
+    this.job = null;
+    this._endLoading();
+    this.busy = false;
+    this._hideChip();
+    this.tap = null;
+    this.pending = null;
+    this.previewCanvas = null;
+    this._tapHint = '';
+    // back to the screen the job came from
+    this.stage = kind === 'finish' ? 'view' : 'tap';
+    this.audio.play && this.audio.play('nope');
+    this._syncUI();
+  }
+
+  /* ------------------------------------------------ finish → reconstruct (4/4 Building 3D shape...) */
+  async finish() {
+    if (!this.open || this.busy || this.stage === 'loading') return;
     const shots = this.shots.slice();
     if (!shots.length) return;
-    const views = shots.map((s) => s.view);
+    const job = this._newJob('finish');
+    const isCancelled = this._isCancelled(job);
+    this.busy = true;
+    this._hideChip();
+    this.stage = 'loading';
+    this._beginLoading(job, 4);
+    this._syncUI();
+    await nextFrame();
+    await nextFrame();
+    if (isCancelled()) return;
+
+    const views = shots.map((s) => s.view).filter(Boolean);
+    if (!views.length) {
+      this._endLoading(); this.busy = false; this.job = null; this.stage = 'view'; this._syncUI();
+      return;
+    }
     const opts = {
       aiCutout: shots.every((s) => s.aiCutout),
-      cutoutMode: shots.every((s) => s.aiCutout) ? 'ai' : 'canvas-fallback',
+      cutoutMode: shots.every((s) => s.aiCutout) ? 'ai'
+        : (shots.some((s) => s.analysis && s.analysis.cutoutMode === 'tap-color') ? 'tap-color' : 'canvas-fallback'),
       label: shots[0].label || null,
       nViews: views.length,
+      tapSeeded: shots.every((s) => s.tapped),
     };
-    this.lastResult = { nViews: views.length, axes: shots.map((s) => s.axis) };
+    this.lastResult = { nViews: views.length, axes: shots.map((s) => s.axis), tapSeeded: opts.tapSeeded };
     this.audio.play && this.audio.play('chime');
     try { this.onCapture && this.onCapture(views, opts); } catch (e) { console.warn('[nameless-pet] onCapture failed', e); }
-    this.close();
+    // keep the 4/4 card on screen for a short beat (real elapsed keeps ticking) so the build step is readable
+    const shownMs = performance.now() - this.loading.t0;
+    if (shownMs < 420) await wait(420 - shownMs);
+    this._endLoading();
+    this.busy = false;
+    this.job = null;
+    if (this.open) this.close();
   }
 
   /* ------------------------------------------------ 1-tap demo (no camera) */
   demoScan(preset = null, nViews = 3) {
-    if (!this.open) return;
+    if (!this.open || this.busy) return;
     const mod = preset || DEMO_PRESETS[this.demoIdx % DEMO_PRESETS.length];
     this.demoIdx += 1;
     this.lastResult = { nViews, axes: AXES.slice(0, nViews), demo: mod };
@@ -430,42 +905,48 @@ export class CameraCapture {
     this.close();
   }
 
-  /* ------------------------------------------------ minimal UI sync */
+  /* ------------------------------------------------ UI sync */
   _syncUI() {
+    this.overlay.dataset.stage = this.stage;
     this.overlay.dataset.busy = this.busy ? '1' : '0';
     if (this.dotsEl) {
       const kids = this.dotsEl.children;
       for (let i = 0; i < kids.length; i++) {
         kids[i].classList.toggle('filled', this.shots.length > i);
-        kids[i].classList.toggle('active', this.shots.length === i && !this.busy);
+        kids[i].classList.toggle('active', this.shots.length === i && !this.busy && this.stage === 'view');
       }
     }
-    if (this.okBtn) this.okBtn.classList.toggle('show', this.shots.length >= 1 && !this.busy);
-    if (this.shutterBtn) this.shutterBtn.classList.toggle('disabled', this.busy || this.shots.length >= 3 || (!this._sourceReady() && !this.busy));
+    if (this.okBtn) this.okBtn.classList.toggle('show', this.stage === 'view' && this.shots.length >= 1 && !this.busy);
+    if (this.shutterBtn) this.shutterBtn.classList.toggle('disabled', this.busy || this.shots.length >= 3 || !this._sourceReady());
     if (this.statusEl) this.statusEl.textContent = this.busy ? '…' : '';
     this._updateGuide();
   }
 
-  /** v8.1: short step-by-step English guide above the viewfinder */
+  /** v8.1 guide + v8.2 tap / preview / loading tips — all short, easy English */
   _updateGuide() {
     if (!this.stepEl) return;
     const n = this.shots.length;
-    const ready = this._sourceReady();
+    const stage = this.stage;
     let step, tip;
-    if (n === 0) {
-      step = '1/3 · Front';
-      tip = this.busy ? 'Working on your photo…' : ready ? 'Fit the toy inside the circle' : 'Tap Photo to pick one, or try Demo';
-    } else if (n === 1) {
-      step = '2/3 · Turn side (90°)';
-      tip = this.busy ? 'Working on your photo…' : 'Line it up with the ghost, or tap Done';
-    } else if (n === 2) {
-      step = '3/3 · Top or back';
-      tip = this.busy ? 'Working on your photo…' : 'Last one — top or back view';
+    if (n === 0) step = '1/3 · Front';
+    else if (n === 1) step = '2/3 · Turn side (90°)';
+    else if (n === 2) step = '3/3 · Top or back';
+    else step = 'All 3 done';
+
+    if (stage === 'tap') {
+      tip = this._tapHint || (this.tap ? 'Selected! Cutting out...' : 'Tap the object to cut out');
+    } else if (stage === 'preview') {
+      tip = 'Tap again to change';
+    } else if (stage === 'loading') {
+      tip = (this.loading && this.loading.title) || 'Working...';
     } else {
-      step = 'All 3 done';
-      tip = this.busy ? 'Working on your photo…' : 'Tap Done to build your toy';
+      const ready = this._sourceReady();
+      if (n === 0) tip = ready ? 'Fit the toy inside the circle' : 'Tap Photo to pick one, or try Demo';
+      else if (n === 1) tip = 'Line it up with the ghost, or tap Done';
+      else if (n === 2) tip = 'Last one — top or back view';
+      else tip = 'Tap Done to build your toy';
+      if (this.busy) tip = 'Working on your photo…';
     }
-    if (this.busy && n < 3) tip = 'Working on your photo…';
     if (step !== this._lastStep) {
       this._lastStep = step;
       this.stepEl.textContent = step;
@@ -478,16 +959,38 @@ export class CameraCapture {
     if (this.tipEl) this.tipEl.textContent = tip;
   }
 
+  _setGuideTip(tip) {
+    if (this.tipEl) this.tipEl.textContent = tip;
+  }
+
   getSceneHint() { return null; }
 
   getDebug() {
     return {
       step: this.stepEl ? this.stepEl.textContent : null,
       tip: this.tipEl ? this.tipEl.textContent : null,
-      open: this.open, mode: this.mode, busy: this.busy,
+      open: this.open, mode: this.mode, busy: this.busy, stage: this.stage,
       shots: this.shots.length, axes: this.shots.map((s) => s.axis),
+      shotInfo: this.shots.map((s) => ({ axis: s.axis, tapped: !!s.tapped, method: s.method || null, cutoutMode: s.analysis ? s.analysis.cutoutMode || null : null })),
       hasPhoto: !!this.photoImg,
       lastResult: this.lastResult,
+      tap: this.tap ? { x: +this.tap.x.toFixed(1), y: +this.tap.y.toFixed(1), cx: +this.tap.cx.toFixed(1), cy: +this.tap.cy.toFixed(1) } : null,
+      tapChip: this.tapChip ? { shown: this.tapChip.classList.contains('show'), text: this.tapChip.textContent } : null,
+      pending: this.pending ? {
+        axis: this.pending.axis, method: this.pending.method, label: this.pending.label,
+        cutoutMode: this.pending.analysis ? this.pending.analysis.cutoutMode : null,
+        colors: this.pending.analysis ? this.pending.analysis.colors : null,
+        area: this.pending.analysis && this.pending.analysis.tap && this.pending.analysis.tap.info ? this.pending.analysis.tap.info.area : null,
+        info: this.pending.analysis && this.pending.analysis.tap ? this.pending.analysis.tap.info : null,
+        tap: this.pending.tap ? { x: Math.round(this.pending.tap.x), y: Math.round(this.pending.tap.y) } : null,
+      } : null,
+      loading: {
+        active: !!this.loading.active, step: this.loading.step, title: this.loading.title,
+        elapsed: +(this.loading.elapsed || 0).toFixed(2), pct: this.loading.pct,
+        hintShown: !!(this.slHint && this.slHint.classList.contains('show')),
+        cardShown: !!(this.loadingEl && !this.loadingEl.classList.contains('hidden')),
+      },
+      queue: this.queue.length, multiMode: this.multiMode,
       aiPhase: ai.phase,
       ai: { phase: ai.phase, pct: ai.pct, label: ai.label, cutout: ai.cutout, error: ai.error },
     };

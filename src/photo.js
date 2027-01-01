@@ -92,7 +92,7 @@ function kmeansBorder(data, idxs, kMax = 4, iters = 10) {
   }];
 }
 
-function morph(fg, w, h, mode, r = 1) {
+export function morph(fg, w, h, mode, r = 1) {
   const out = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
@@ -144,10 +144,11 @@ function analyzeLassoWithMask(srcCanvas, polygon, aiMaskRef, w, h) {
   return analyzeLasso(srcCanvas, polygon, { maskCanvas: cv, _fromMask: true });
 }
 
-export function analyzeLasso(srcCanvas, polygon, opts = {}) {
-  const SW = srcCanvas.width, SH = srcCanvas.height;
+/* v8.2: shared crop geometry — a source-frame polygon → the padded, ≤420px analysis crop.
+   analyzeLasso() and the tap-cutout module (tapcut.js) both use this so a tap coordinate maps
+   into exactly the same crop pixel space. */
+export function cropGeom(SW, SH, polygon) {
   if (!polygon || polygon.length < 4) return null;
-
   // 1) bounding box of the loop
   let minX = SW, minY = SH, maxX = 0, maxY = 0;
   for (const [px, py] of polygon) {
@@ -169,7 +170,6 @@ export function analyzeLasso(srcCanvas, polygon, opts = {}) {
   }
   const loopArea = Math.abs(polyArea2) / 2;
   const loopFrac = clamp(loopArea / Math.max(1, SW * SH), 0.002, 0.6);
-  const lassoSize = clamp(0.40 + 1.55 * Math.sqrt(loopFrac), 0.40, 0.96);
 
   // analysis resolution (max 420 on the long side — high-res silhouette + texture)
   // v3: the analysis crop is padded beyond the loop so we can also sample the ring just OUTSIDE the loop —
@@ -182,6 +182,15 @@ export function analyzeLasso(srcCanvas, polygon, opts = {}) {
   const scale = Math.min(1, MAX / Math.max(bwC, bhC));
   const w = Math.max(12, Math.round(bwC * scale));
   const h = Math.max(12, Math.round(bhC * scale));
+  return { SW, SH, minX, minY, maxX, maxY, bw0, bh0, loopArea, loopFrac, padPx, cx0, cy0, cx1, cy1, bwC, bhC, scale, w, h };
+}
+
+export function analyzeLasso(srcCanvas, polygon, opts = {}) {
+  const SW = srcCanvas.width, SH = srcCanvas.height;
+  const CG = cropGeom(SW, SH, polygon);
+  if (!CG) return null;
+  const { minX, minY, maxX, maxY, bw0, bh0, loopFrac, padPx, cx0, cy0, cx1, cy1, bwC, bhC, scale, w, h } = CG;
+  const lassoSize = clamp(0.40 + 1.55 * Math.sqrt(loopFrac), 0.40, 0.96);
 
   // 2) colour pixels of the padded loop bbox
   const cCan = document.createElement('canvas');
@@ -234,7 +243,10 @@ export function analyzeLasso(srcCanvas, polygon, opts = {}) {
       }
       // accept the AI silhouette when it kept a sane share of the loop interior
       // (loops are usually drawn loosely around an object, so the subject may be well under 25% of the loop).
-      if (aiCount >= Math.max(48, maskCount * 0.06) && aiCount <= maskCount + 8) {
+      // v8.2: a tap-selected mask (cutoutAtTap) is already the object the finger chose, so its share is
+      // trusted even when the object is small inside a full-frame crop (trustMask).
+      const minShare = opts.trustMask ? 0.001 : 0.06;
+      if (aiCount >= Math.max(opts.trustMask ? 24 : 48, maskCount * minShare) && aiCount <= maskCount + 8) {
         return analyzeLassoWithMask(srcCanvas, polygon, aiMask, w, h);
       }
     } catch (err) { /* fall through to the pure-canvas pipeline */ }

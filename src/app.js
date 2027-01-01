@@ -661,7 +661,7 @@ const cameraCapture = new CameraCapture({
       return;
     }
     let spec = null;
-    try { spec = makeSpecFromViews(views, { aiCutout: opts.aiCutout, cutoutMode: opts.cutoutMode, label: opts.label }); } catch (e) { console.warn('reconstruct failed', e); }
+    try { spec = makeSpecFromViews(views, { aiCutout: opts.aiCutout, cutoutMode: opts.cutoutMode, label: opts.label, tapSeeded: opts.tapSeeded }); } catch (e) { console.warn('reconstruct failed', e); }
     if (spec) {
       spawnObject(spec, spec.build());
       lastScan = spec.analysis;
@@ -675,9 +675,9 @@ function showScanBadge(spec) {
   const an = spec.analysis || {};
   const n = an.nViews || 1;
   const methodTxt = n >= 3 ? '3-photo 3D' : n === 2 ? '2-photo 3D' : '1-photo guess';
-  const aiTxt = an.aiCutout ? 'AI cutout' : 'AI offline · color cutout';
+  const aiTxt = an.aiCutout ? 'AI cutout' : (an.cutoutMode === 'tap-color' ? 'tap cutout' : 'AI offline · color cutout');
   const labelTxt = an.aiLabel ? ` · ${an.aiLabel}` : '';
-  showBadge(`✓ ${methodTxt} · ${aiTxt}${labelTxt}`, an.aiCutout ? 'ok' : 'warn');
+  showBadge(`✓ ${methodTxt} · ${aiTxt}${labelTxt}`, an.aiCutout || an.cutoutMode === 'tap-color' ? 'ok' : 'warn');
 }
 
 /* scan badge helper on the main AI badge element */
@@ -1437,7 +1437,7 @@ window.__namelessPet = {
     const c = pet.creature;
     return {
       version: 7,
-      versionTag: '8.1',
+      versionTag: '8.2',
       glb: {
         models: Object.keys(GLB_KINDS).map((k) => {
           const e = glbEntry(Number(k)) || {};
