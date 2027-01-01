@@ -1,159 +1,174 @@
 <!doctype html>
-<html lang="ko">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
-    <meta name="theme-color" content="#F5EFE6" />
-    <meta name="description" content="말 없는 3D 인공생명체 — 무광 클레이 생명체가 사진 속 물건을 삼키며 진화하는 장난감" />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cellipse cx='32' cy='36' rx='26' ry='16' fill='%239AA6B8'/%3E%3Ccircle cx='25' cy='34' r='2.8' fill='%23262220'/%3E%3Ccircle cx='39' cy='34' r='2.8' fill='%23262220'/%3E%3C/svg%3E" />
-    <title>말 없는 3D 펫 · v7 클레이</title>
-  </head>
-  <body>
-    <canvas id="scene" aria-label="3D 장면 — 손가락으로 돌리고 확대할 수 있어요"></canvas>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>매쉬 실험본 — 돔 방석 펫</title>
+<style>
+html,body{margin:0;height:100%;background:#F5EFE6;overflow:hidden;font-family:sans-serif}
+#app{position:fixed;inset:0}canvas{display:block}
+.ui{position:fixed;left:0;right:0;bottom:28px;display:flex;justify-content:center;gap:22px;z-index:5}
+.ui button{width:76px;height:76px;border-radius:50%;border:3px solid #3a3128;background:#fff8ec;font-size:34px;cursor:pointer;box-shadow:0 6px 0 #3a3128;transition:transform .08s}
+.ui button:active{transform:translateY(5px);box-shadow:0 1px 0 #3a3128}
+.ui button:focus-visible{outline:4px solid #7c5cfc;outline-offset:3px}
+.dots{position:fixed;top:22px;left:50%;transform:translateX(-50%);display:flex;gap:10px;z-index:5}
+.dots i{width:16px;height:16px;border-radius:50%;border:3px solid #3a3128;background:#fff}
+.dots i.on{background:#ffb37c}
+</style>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js"}}</script>
+</head><body>
+<div id="app"></div>
+<div class="dots" aria-hidden="true"><i id="d1" class="on"></i><i id="d2"></i><i id="d3"></i></div>
+<nav class="ui">
+<button id="btnCam" aria-label="물건 주기">📷</button>
+<button id="btnEvo" aria-label="진화">🌱</button>
+<button id="btnBattle" aria-label="배틀">⚔️</button>
+</nav>
+<script type="module">
+import * as THREE from 'three';
+const q=new URLSearchParams(location.search);
+const BG=0xF5EFE6;
+const renderer=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});
+renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+document.getElementById('app').appendChild(renderer.domElement);
+const scene=new THREE.Scene();scene.background=new THREE.Color(BG);scene.fog=new THREE.Fog(BG,14,26);
+const camera=new THREE.PerspectiveCamera(38,innerWidth/innerHeight,.1,100);
+const views={front:[0,2.2,8.5],back:[0,2.2,-8.5],left:[-8.5,2.2,0],right:[8.5,2.2,0]};
+camera.position.set(...(views[q.get('view')]||views.front));camera.lookAt(0,1.1,0);
+scene.add(new THREE.HemisphereLight(0xfff6e8,0xd8c7ae,1.15));
+const sun=new THREE.DirectionalLight(0xffffff,2.2);sun.position.set(4,7,5);sun.castShadow=true;
+sun.shadow.mapSize.set(2048,2048);scene.add(sun);
+const fill=new THREE.DirectionalLight(0xdfe8ff,.7);fill.position.set(-5,3,-4);scene.add(fill);
+// ground + contact shadow disc (다리 접지 확인용)
+const ground=new THREE.Mesh(new THREE.CircleGeometry(9,64),new THREE.MeshStandardMaterial({color:0xEFE3D0,roughness:1}));
+ground.rotation.x=-Math.PI/2;ground.receiveShadow=true;scene.add(ground);
+const ring=new THREE.Mesh(new THREE.RingGeometry(1.55,1.68,64),new THREE.MeshBasicMaterial({color:0xd9c6a8,side:THREE.DoubleSide}));
+ring.rotation.x=-Math.PI/2;ring.position.y=.01;scene.add(ring);
 
-    <video id="gaze-preview" class="hidden" autoplay playsinline muted aria-hidden="true"></video>
-    <div id="gaze-pip" class="hidden" aria-hidden="true"><i></i></div>
-
-    <div id="battle-hp" aria-hidden="true">
-      <div class="hp-track hp-me"><i class="hp-fill"></i><i class="hp-flash"></i></div>
-      <div class="hp-track hp-foe"><i class="hp-fill"></i><i class="hp-flash"></i></div>
-    </div>
-
-    <div id="ui">
-      <!-- top-left: creature switcher (4 matte-clay dots) -->
-      <div id="kind-pill" class="kind-pill" role="group" aria-label="클레이 생명체 고르기">
-        <button class="kind-dot" data-kind="0" aria-label="파란 넙적이" title="파란 넙적이" style="--c:#9AA6B8"><i></i></button>
-        <button class="kind-dot" data-kind="1" aria-label="초록 각돌" title="초록 각돌" style="--c:#A3AF97"><i></i></button>
-        <button class="kind-dot" data-kind="2" aria-label="노란 마디" title="노란 마디" style="--c:#E0C58A"><i></i></button>
-        <button class="kind-dot" data-kind="3" aria-label="크림 씨앗" title="크림 씨앗" style="--c:#EAE1D4"><i></i></button>
-      </div>
-
-      <div id="ai-badge" class="ai-badge hidden" role="status" aria-live="polite" data-phase="idle">
-        <i class="ai-dot" aria-hidden="true"></i>
-        <span class="ai-text">AI</span>
-        <span class="ai-bar" aria-hidden="true"><b></b></span>
-      </div>
-
-      <!-- top-right pill: gaze · sound · mic -->
-      <div class="corner top-right">
-        <div id="top-pill" class="top-pill">
-          <button id="btn-gaze" class="ibtn" aria-label="전면 카메라로 나를 보기" title="눈으로 나를 따라오기" aria-pressed="false">
-            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M2.5 12s3.4-5.8 9.5-5.8S21.5 12 21.5 12s-3.4 5.8-9.5 5.8S2.5 12 2.5 12z" />
-              <circle cx="12" cy="12" r="2.7" />
-            </svg>
-            <i class="live-dot" aria-hidden="true"></i>
-          </button>
-          <button id="btn-sound" class="ibtn" aria-label="소리 켜기/끄기" title="소리"></button>
-          <button id="btn-mic" class="ibtn mic" aria-label="말 걸기" title="말 걸기">
-            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="9" y="3" width="6" height="11" rx="3" />
-              <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0" />
-              <path d="M12 18v3" />
-              <i class="listen-ring" aria-hidden="true"></i>
-              <i class="listen-ring r2" aria-hidden="true"></i>
-            </svg>
-          </button>
-        </div>
-        <button id="btn-history" class="ibtn hidden" aria-label="진화 전 모습 보기" title="진화 전 모습">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4 12a8 8 0 1 0 2.4-5.7" />
-            <path d="M4 4.5V9h4.5" />
-            <path d="M12 8.5v4l2.6 1.6" />
-          </svg>
-        </button>
-        <button id="btn-generation" class="ibtn hidden" aria-label="새 클레이로 시작" title="새 생명체">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 3.5c3.6 0 6 4.2 6 8.6 0 4-2.4 6.9-6 6.9s-6-2.9-6-6.9c0-4.4 2.4-8.6 6-8.6z" />
-            <path d="M9 10.5l1.4 1.4L13 9.2" />
-            <path d="M8.7 16.2c1 1.2 2 1.8 3.3 1.8s2.3-.6 3.3-1.8" />
-          </svg>
-        </button>
-      </div>
-
-      <!-- tiny emotion preview strip (6 expressions) -->
-      <div id="expr-pill" class="expr-pill" role="group" aria-label="표정 미리보기">
-        <i data-expr="calm" title="평온"></i>
-        <i data-expr="happy" title="기쁨"></i>
-        <i data-expr="curious" title="호기심"></i>
-        <i data-expr="sleepy" title="졸림"></i>
-        <i data-expr="sulky" title="삐짐"></i>
-        <i data-expr="angry" title="화남"></i>
-      </div>
-
-      <!-- bottom floating capsule dock: evolve (ring) · scan · battle -->
-      <div class="dock bottom">
-        <button id="btn-evolve" class="ibtn big dock-btn" aria-label="진화하기" title="진화">
-          <svg viewBox="0 0 24 24" width="25" height="25" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 3l1.7 4.9L18.5 9.5l-4.8 1.6L12 16l-1.7-4.9L5.5 9.5l4.8-1.6L12 3z" />
-            <path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z" />
-            <path d="M5.5 15l.5 1.4 1.4.5-1.4.5-.5 1.4-.5-1.4L3.6 17l1.4-.5.5-1.5z" />
-          </svg>
-          <svg class="ring" viewBox="0 0 48 48" aria-hidden="true">
-            <circle class="ring-track" cx="24" cy="24" r="21" />
-            <circle class="ring-fill" cx="24" cy="24" r="21" />
-          </svg>
-        </button>
-        <button id="btn-camera" class="ibtn cam dock-btn" aria-label="2~3장 찍어 3D 물건 만들기" title="2~3뷰 3D 스캔">
-          <svg viewBox="0 0 24 24" width="27" height="27" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.6l1.1-1.6h5.6L15.9 6h1.6A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-8z" />
-            <circle cx="12" cy="12.5" r="3.2" />
-          </svg>
-        </button>
-        <button id="btn-battle" class="ibtn big dock-btn" aria-label="1대1 스모 배틀" title="스모 배틀">
-          <svg viewBox="0 0 24 24" width="25" height="25" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4.2 4.2l10.6 10.6" />
-            <path d="M12.8 17.2l4.4-4.4" />
-            <path d="M15 15l4.2 4.2" />
-            <path d="M19.8 4.2L9.2 14.8" />
-            <path d="M11.2 17.2l-4.4-4.4" />
-            <path d="M9 15l-4.2 4.2" />
-          </svg>
-        </button>
-      </div>
-    </div>
-
-    <!-- v7 2~3 shot multi-view scan overlay -->
-    <div id="camera-overlay" class="hidden" data-mode="empty" aria-label="2~3장 찍어 3D 물건 만들기">
-      <canvas id="camera-canvas"></canvas>
-      <button id="camera-close" class="overlay-btn overlay-x" aria-label="닫기">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M6 6l12 12" /><path d="M18 6L6 18" /></svg>
-      </button>
-      <div id="scan-dots" aria-hidden="true"><i></i><i></i><i></i></div>
-      <div id="scan-status" aria-hidden="true"></div>
-      <div id="camera-ai" class="cam-ai hidden" aria-hidden="true"><i></i><span></span><b></b></div>
-      <div class="scan-bar">
-        <button id="btn-upload" class="scan-btn side" aria-label="사진 선택">
-          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
-            <circle cx="9" cy="10" r="1.6" />
-            <path d="M4.5 17l4.6-4.4 3.4 3.2 2.2-2 4.8 4.2" />
-          </svg>
-        </button>
-        <button id="scan-shutter" class="scan-shutter" aria-label="촬영"><i></i></button>
-        <button id="scan-ok" class="scan-btn side ok" aria-label="완료">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.6 4.6L19 7.5" /></svg>
-        </button>
-        <button id="scan-demo" class="scan-btn side demo" aria-label="예시 3뷰로 만들기">
-          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 2.8l2 5.2 5.2 2-5.2 2-2 5.2-2-5.2-5.2-2 5.2-2 2-5.2z" />
-            <path d="M19 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8z" />
-          </svg>
-        </button>
-      </div>
-    </div>
-
-    <input id="photo-input" type="file" accept="image/*" multiple hidden />
-
-    <div id="webgl-fallback" class="hidden" role="alert" aria-live="polite">
-      <div class="wf-card">
-        <div class="wf-beads" aria-hidden="true"><i></i><i></i></div>
-        <h1>3D를 열 수 없어요</h1>
-        <p>이 브라우저에서는 3D(WebGL) 화면을 띄울 수 없어요.<br />하드웨어 가속을 켜거나 다른 브라우저에서 다시 열어 주세요.</p>
-        <button id="webgl-reload" type="button">다시 불러오기</button>
-      </div>
-    </div>
-
-    <script type="module" src="/src/main.js"></script>
-  </body>
-</html>
+const clay=(c,r=.92)=>new THREE.MeshStandardMaterial({color:c,roughness:r,metalness:0});
+function makePet(bodyColor=0xB8D8A8,cheek=0xFFB3A0){
+ const pet=new THREE.Group();const body=new THREE.Group();pet.add(body);
+ // 돔 방석형: 낮고 넓은 돔 (sphere squashed, bottom flattened by clipping scale)
+ const dome=new THREE.Mesh(new THREE.SphereGeometry(1.35,64,48),clay(bodyColor));
+ dome.scale.set(1.18,.78,1.02);dome.position.y=.92;dome.castShadow=true;body.add(dome);
+ const belly=new THREE.Mesh(new THREE.SphereGeometry(1.05,48,32),clay(0xFFF3DC));
+ belly.scale.set(.95,.62,.55);belly.position.set(0,.72,.78);body.add(belly);
+ // 짧은 다리 2개 — 바닥(y=0)에 접지
+ const feet=[];
+ for(const sx of[-1,1]){
+  const foot=new THREE.Mesh(new THREE.SphereGeometry(.34,32,24),clay(bodyColor));
+  foot.scale.set(1,.55,1.35);foot.position.set(sx*.62,.18,.55);foot.castShadow=true;pet.add(foot);feet.push(foot);
+  const toe=new THREE.Mesh(new THREE.SphereGeometry(.16,24,18),clay(0xFFF3DC));
+  toe.scale.set(1.4,.5,1);toe.position.set(sx*.62,.09,1.0);pet.add(toe);
+ }
+ // 얼굴: 눈/입/눈썹/볼 (메쉬, 표정 전환)
+ const face=new THREE.Group();face.position.set(0,1.12,1.28);body.add(face);
+ const dark=clay(0x2B2118,.6);
+ const eyes=[],brows=[];
+ for(const sx of[-1,1]){
+  const eye=new THREE.Mesh(new THREE.SphereGeometry(.11,24,18),dark);
+  eye.scale.set(.75,1.25,.45);eye.position.set(sx*.42,.12,0);face.add(eye);eyes.push(eye);
+  const brow=new THREE.Mesh(new THREE.BoxGeometry(.34,.07,.05),dark);
+  brow.position.set(sx*.42,.42,.02);face.add(brow);brows.push(brow);
+  const ch=new THREE.Mesh(new THREE.SphereGeometry(.17,24,18),clay(cheek));
+  ch.scale.set(1.25,.7,.3);ch.position.set(sx*.78,-.14,-.06);face.add(ch);
+ }
+ const mouth=new THREE.Mesh(new THREE.TorusGeometry(.16,.045,12,32,Math.PI),dark);
+ mouth.rotation.z=Math.PI;mouth.position.set(0,-.18,.02);face.add(mouth);
+ // 새싹 (진화 단계)
+ const sprout=new THREE.Group();sprout.position.set(0,1.92,0);body.add(sprout);
+ const stem=new THREE.Mesh(new THREE.CylinderGeometry(.045,.06,.5,12),clay(0x5E9B4D));
+ stem.position.y=.22;sprout.add(stem);
+ const leaves=[];
+ for(const sx of[-1,1]){
+  const leaf=new THREE.Mesh(new THREE.SphereGeometry(.3,24,18),clay(0x7FBF5F));
+  leaf.scale.set(1.35,.38,.7);leaf.position.set(sx*.3,.5,0);leaf.rotation.z=sx*.55;leaf.castShadow=true;
+  sprout.add(leaf);leaves.push(leaf);
+ }
+ // 수집 물건 슬롯: 머리 캔 / 옆구리 컵 / 등 책
+ const items=new THREE.Group();body.add(items);
+ const can=new THREE.Group();
+ const canBody=new THREE.Mesh(new THREE.CylinderGeometry(.2,.2,.5,32),clay(0xE86A5A,.5));canBody.castShadow=true;can.add(canBody);
+ can.position.set(.75,1.78,.25);can.rotation.z=-.18;can.visible=false;items.add(can);
+ const cup=new THREE.Group();
+ const cupBody=new THREE.Mesh(new THREE.CylinderGeometry(.26,.2,.45,32),clay(0x6FA8DC,.5));cupBody.castShadow=true;cup.add(cupBody);
+ const handle=new THREE.Mesh(new THREE.TorusGeometry(.17,.045,10,24),clay(0x6FA8DC,.5));
+ handle.position.x=.3;cup.add(handle);cup.position.set(1.5,.75,.45);cup.visible=false;items.add(cup);
+ const book=new THREE.Mesh(new THREE.BoxGeometry(.9,.16,1.15),clay(0x7C5CFC,.7));
+ book.position.set(0,1.62,-.55);book.rotation.x=.35;book.castShadow=true;book.visible=false;items.add(book);
+ scene.add(pet);
+ return{pet,body,face,eyes,brows,mouth,sprout,leaves,feet,items:{can,cup,book}};
+}
+const P=makePet();
+const OPP=makePet(0xD8A8C8,0xFF9DB0);OPP.pet.position.set(3.4,0,-.4);OPP.pet.rotation.y=-.5;OPP.pet.visible=false;
+// 수집 물건 3개 (카메라 버튼으로 하나씩 장착)
+const itemOrder=['can','cup','book'];let itemCount=0,evo=1,expr='calm';
+// 6표정: 평온/기쁨/호기심/졸림/삐짐/화남
+const EXPR={
+ calm:{eye:[.75,1.25],brow:0,mouth:1,rot:0},
+ happy:{eye:[1.15,.35],brow:-.15,mouth:1.5,rot:0},
+ curious:{eye:[.95,1.5],brow:.35,mouth:.45,rot:.12},
+ sleepy:{eye:[1.2,.16],brow:.1,mouth:.6,rot:-.08},
+ sulky:{eye:[.7,.8],brow:.45,mouth:.8,rot:Math.PI},
+ angry:{eye:[.65,1.45],brow:-.65,mouth:.9,rot:Math.PI},
+};
+function setExpr(name,pet=P){expr=name;const e=EXPR[name];
+ pet.eyes.forEach(eye=>eye.scale.set(e.eye[0],e.eye[1],.45));
+ pet.brows.forEach((b,i)=>b.rotation.z=(i? -1:1)*e.brow);
+ pet.mouth.scale.setScalar(e.mouth);pet.mouth.rotation.z=Math.PI+e.rot;
+}
+function setEvo(n){evo=n; // 얼굴·실루엣 유지, 새싹만 성장 + 크기 소폭
+ P.sprout.scale.setScalar([0,.65,1.15,1.7][n]);P.pet.scale.setScalar([0,.92,1,1.1][n]);
+ [1,2,3].forEach(i=>document.getElementById('d'+i).classList.toggle('on',i<=n));
+}
+setExpr(q.get('expr')||'calm');setEvo(+(q.get('evo')||1));
+if(q.get('items')){itemCount=+q.get('items');itemOrder.forEach((k,i)=>P.items[k].visible=i<itemCount);}
+if(q.get('scene')==='battle'){OPP.pet.visible=true;P.pet.position.x=-1.6;setExpr('angry');setExpr('angry',OPP);}
+// 액션 상태머신: 탭 스쿼시 / 점프(준비-도약-착지) / 배틀 히트스탑
+let action=null,t0=0,hitstopUntil=0;
+const now=()=>performance.now()/1000;
+function start(name){action=name;t0=now();}
+renderer.domElement.addEventListener('pointerdown',()=>{start('tap');setExpr('happy');setTimeout(()=>setExpr('calm'),700);});
+document.getElementById('btnCam').onclick=()=>{
+ if(itemCount<3){P.items[itemOrder[itemCount]].visible=true;itemCount++;start('jump');setExpr('curious');}
+ else{start('tap');setExpr('happy');}
+ setTimeout(()=>setExpr('calm'),900);};
+document.getElementById('btnEvo').onclick=()=>{
+ if(evo<3){setEvo(evo+1);start('jump');setExpr('happy');}else{setEvo(1);start('tap');}
+ setTimeout(()=>setExpr('calm'),900);};
+document.getElementById('btnBattle').onclick=()=>{
+ OPP.pet.visible=true;P.pet.position.x=-1.6;setExpr('angry');setExpr('angry',OPP);start('battle');};
+const ease={out:t=>1-Math.pow(1-t,3),in:t=>t*t,back:t=>1+2.2*Math.pow(t-1,3)+1.2*Math.pow(t-1,2)};
+function animate(){
+ requestAnimationFrame(animate);
+ const t=now();
+ if(t<hitstopUntil){renderer.render(scene,camera);return;} // 히트스탑: 프레임 동결
+ const idle=Math.sin(t*2.2)*.035;
+ P.body.position.y=idle;P.body.scale.set(1+Math.sin(t*2.2)*.015,1-Math.sin(t*2.2)*.02,1);
+ P.sprout.rotation.z=Math.sin(t*2.2+1)*.08;
+ if(OPP.pet.visible){OPP.body.position.y=Math.sin(t*2.6+2)*.04;}
+ if(action){
+  const dt=t-t0;
+  if(action==='tap'){const k=dt/.45;if(k>=1)action=null;
+   else{const s=Math.sin(k*Math.PI);P.body.scale.set(1+s*.16,1-s*.22,1+s*.16);}}
+  else if(action==='jump'){ // 준비동작 .18s → 도약 → 착지 스쿼시
+   if(dt<.18){const k=dt/.18;P.body.scale.set(1+k*.12,1-k*.2,1+k*.12);}
+   else if(dt<.75){const k=(dt-.18)/.57;P.pet.position.y=Math.sin(k*Math.PI)*1.05;
+    P.body.scale.set(1-Math.sin(k*Math.PI)*.08,1+Math.sin(k*Math.PI)*.14,1);}
+   else if(dt<1.05){const k=(dt-.75)/.3,s=Math.sin(k*Math.PI);
+    P.pet.position.y=0;P.body.scale.set(1+s*.18,1-s*.24,1+s*.18);}
+   else{P.pet.position.y=0;action=null;}}
+  else if(action==='battle'){ // 돌진 → 충돌 히트스탑 130ms → 튕김
+   if(dt<.35){const k=ease.in(dt/.35);P.pet.position.x=-1.6+k*2.6;P.body.rotation.z=-k*.25;}
+   else if(dt<.48){if(!P._hit){P._hit=true;hitstopUntil=t+.13;
+     OPP.body.scale.set(1.2,.78,1.2);scene.background=new THREE.Color(0xFFE3C2);}}
+   else if(dt<1.1){const k=ease.out((dt-.48)/.62);
+     P.pet.position.x=1.0-k*2.6;P.body.rotation.z=-(1-k)*.25;
+     OPP.pet.position.x=3.4+Math.sin(k*Math.PI)*.55;OPP.pet.rotation.z=Math.sin(k*Math.PI)*.3;
+     scene.background=new THREE.Color(BG);}
+   else{P._hit=false;OPP.pet.rotation.z=0;action=null;setExpr('calm');OPP.pet.visible=false;P.pet.position.x=0;}}
+ }
+ renderer.render(scene,camera);
+}
+animate();
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+window.__ready=true;window.__state=()=>({evo,expr,itemCount});
+</script></body></html>

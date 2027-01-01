@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host",
-    "build": "vite build",
+    "build": "mkdir -p dist && cp index.html dist/index.html && cp mash-pet-experiment.html dist/mash-pet-experiment.html",
     "preview": "vite preview --host"
   },
   "dependencies": {
