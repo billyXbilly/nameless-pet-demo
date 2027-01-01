@@ -1,11 +1,66 @@
-# 클레이 버디 — v8.1 (밝은 파스텔 클레이 · 말랑 모션 · 가이드 UI · 프리뷰)
+# 클레이 버디 — v8.2 (탭 누끼 선택 · 단계별 로딩 카드 · 프리뷰)
 
 무광 클레이 생명체가 사진으로 가져온 물건을 삼키며 진화하는 3D 토이. **펫은 말을 못 하지만(대사 없음) 게임 UI·안내·라벨은 쉬운 영어로 친절하게** 안내한다.
-**브랜치:** `chips/v8.1` (`chips/v8-glb` `8ed8e31`에서 분기 — `main`·`chips/v7.1`·`andrew/v7.1`·`mash/v7.1`·`chips/v8-glb`는 건드리지 않음)
-**커밋:** `f1fa704` 핵심 구현 · `b12d616` 오프닝 정리 · `ea24891` 캔버스 가드(최종)
-**프리뷰 URL:** https://nameless-pet-demo-git-chips-v81-billyxbilly.vercel.app/ (브랜치 `chips/v8.1` → Vercel 슬러그 `chips-v81`)
-**이전(v8):** https://nameless-pet-demo-git-chips-v8-glb-billyxbilly.vercel.app/
+**브랜치:** `chips/v8.2` (`chips/v8.1` `2a0dea8`에서 분기 — `main`·`chips/v7.1`·`andrew/v7.1`·`mash/v7.1`·`chips/v8-glb`·`chips/v8.1`은 건드리지 않음)
+**커밋:** `7d02b72` 핵심 구현 · `cc3f016` 탭 링 비트/칩 팝인 타이밍
+**프리뷰 URL:** https://nameless-pet-demo-git-chips-v82-billyxbilly.vercel.app/ (브랜치 `chips/v8.2` → Vercel 슬러그 `chips-v82`)
+**이전(v8.1):** https://nameless-pet-demo-git-chips-v81-billyxbilly.vercel.app/
 **라이브(v7):** https://nameless-pet-demo.vercel.app/ (서버비 0원 · 전부 온디바이스)
+
+## v8.2에서 바뀐 것 (우영님 요청: "손가락으로 누르면 해당 물체를 딸 수 있게" + "시간이 오래 걸리면 로딩 표시")
+
+### 1) 손가락 탭 = 누끼 선택 (스캔 화면)
+- 사진 촬영/업로드(또는 2~3장 동시 선택) → 프레임이 얼어붙고 **`Tap the object to cut out`** 안내가 뜬다. 화면을 손가락으로 **탭**하면:
+  - 탭 좌표에 **파스텔 앰버/크림 반투명 선택 링 + 퍼지는 펄스 2겹 + 중심 점**이 찍히고(`src/camera.js` `_drawTapRing`, rAF 애니메이션),
+  - 탭 지점 위에 **`Selected! Cutting out...`** 칩이 뜬다(약 0.76초 링 비트 뒤 로딩 카드로 전환).
+  - 탭 스테이지 버튼은 `Photo`(다른 사진) · `Retake`(뷰파인더로).
+- **탭 좌표가 실제 누끼에 반영되는 방식 (`src/tapcut.js` `cutoutAtTap`)** — 장식이 아니라 전경 시드:
+  1. 온디바이스 AI 매트(ORMbg, Apache-2.0)를 연결 성분으로 라벨링 → **탭 픽셀이 속한 성분**(또는 손가락 반경 4.5% 이내의 가장 가까운 성분)을 선택. 따로 떨어진 두 물체는 탭한 쪽만 따진다.
+     - 실제 사진 `mug.jpeg`(흰 머그 2개) 에서 왼쪽 탭 → 왼쪽 머그(10827px, 마스크 좌/우 픽셀비 0.41), 오른쪽 탭 → 오른쪽 머그(11279px, 2.11).
+  2. 매트가 유리·물·반사 때문에 조각조각 끊기면, 선택 성분에서 9px(420px 크롭 기준 2.2%) 이내로 닿은 조각들을 자동 병합(`ai-component+near`).
+  3. 같은 매트 한 덩어리로 붙어 있는 두 색 물체는 **보수적 컬러 분할**: 탭 주변 색의 평균·편차로 허용오차를 정하고, 그 색 영역이 덩어리의 20~85%이면서 빠진 부분의 색거리(L1)가 200 이상일 때만 분할(`ai-split`). 안쪽에 생긴 작은 구멍(라벨·하이라이트, 성분 면적의 10% 이하)은 메운다 — 머그 손잡이 구멍(18~22%)은 그대로 둔다.
+  4. 탭이 매트 위에 없거나 AI가 오프라인이면 **탭 색에서 직접 색 영역 성장**(`tap-color` / `tap-color-only`, 허용오차 = 54 + 2.6×국소 색편차). AI 오프라인에서도 탭한 위치 따라서 결과가 달라진다.
+  5. 마지막 수단: 탭 중심 반경 30% 창으로 v8.1 색 누끼(`tap-window`).
+- **미리보기 확인 단계**: 누끼가 끝나면 어두운 카드 위에 **탭한 물체만 오려낸 미리보기**가 뜨고(글로우 원 + 그림자), 안내는 `Tap again to change`, 버튼은 **`Tap again`** / **`Use`**. 화면을 다시 탭해도 다시 고를 수 있다. `Use` → 다음 단계(`2/3 · Turn side (90°)` → `3/3 · Top or back`) 또는 3장이면 자동으로 3D 빌드.
+- **탭 물체만 이름 붙이기 (`classifyTapObject`)**: MobileNetV2 분류를 전체 프레임이 아니라 탭해 고른 실루엣의 꼭 찬 크롭에만 돌린다 — 머그 옆의 물병이 "coffee mug"로 불리던 오분류를 막기 위함(예: 실제 물병 사진 → `water bottle`, 합성 물병 → `screen` 같은 오분류는 남음).
+- 2~3장을 한 번에 고르면 큐에 쌓여 **사진마다 탭 → 미리보기 → Use**가 이어지고, 마지막 사진을 Use하면 3D 빌드로 넘어간다.
+
+### 2) 단계별 로딩 카드 (멈춘 건지 진행 중인지 확실히 보이게)
+- 누끼 처리 중과 3D 빌드 중에 **반투명 클레이 카드**가 뜬다(`#scan-loading`):
+  - 회전 스피너 + **단계 점 `1/4`~`4/4`** + 단계 문구 **`Loading AI...` → `Finding the object...` → `Cutting it out...` → `Building 3D shape...`**
+  - 진행 바(모델 다운로드 %가 잡히면 실제 %, 그 외엔 흐르는 인디티미닛 바)
+  - **경과 초 라이브 표시**(`0.0s` → 100ms마다 갱신, `tabular-nums`), 1.2초 넘으면 `First time takes ~10–20s` 안내
+  - **`Cancel` 버튼**: 진행을 중단하고 바로 이전 화면(탭 화면)으로 복귀. 다음 탭은 즉시 새 작업으로 진행된다.
+- **AI가 돌 때 화면이 멈추지 않게**: ONNX Runtime WASM을 **워커 스레드**에서 실행(`env.backends.onnx.wasm.proxy = true`, `src/cutout.js`). 단계 전환마다 `requestAnimationFrame + setTimeout`으로 프레임을 양보하고, `analyzeWithAI`의 긴 await는 취소 가능(`abortable`)하게 바꿨다.
+  - 헤드리스 실측(프리뷰, 1280×800): 프록시 전에는 첫 로딩 중 메인 스레드가 **7.84초** 멈춰 스피너·초 카운터가 얼었고, 프록시 후 로딩 중 100ms 틱 **95회** · 최대 간격 **1.76초** · 서로 다른 경과 초 표시 **92개**(0.0s, 0.1s, 0.2s …). 모바일 390×844: 틱 21회 · 최대 간격 0.60초.
+- 3D 빌드(4/4)는 `Use`/`Done` 뒤 실제 복원·소환을 하며, 카드가 최소 0.42초는 보이도록 했다.
+
+### 3) v8.1 기능 유지
+- 밝은 파스텔 클레이 `.glb` 3종, 오프닝 2단계 선택 카드(`Pick a friend` → `Pick`), SoftBody 정점 셰이더, 갭모에 표정 글리프, 배틀 줌아웃(fov 38/56), 캔버스 재도색 가드, 쉬운 영어 UI를 그대로 유지.
+- v8.1 촬영 가이드 `1/3 · Front` → `2/3 · Turn side (90°)` → `3/3 · Top or back`와 고스트 실루엣도 유지.
+
+### 4) v8.2 검증 (프리뷰 URL, 2027-01-01~02)
+- `npm run build` 성공. 프리뷰 https://nameless-pet-demo-git-chips-v82-billyxbilly.vercel.app/ **HTTP 200**, 콘솔 에러 0 / pageerror 0 / 4xx·5xx 0 (데스크톱 1280×800 + 모바일 390×844).
+- 탭 UI: 업로드 직후 `stage tap · 1/3 · Front · Tap the object to cut out`, 버튼 `Photo`/`Retake`. 탭 직후 칩 `Selected! Cutting out...`(opacity 1, tap 262,400 → 링 중심 405,500).
+- 로딩 카드: `1/4 Loading AI...` · 스피너 보임 · Cancel 보임 · 1.8s에서 힌트 표시, 단계 제목 변이 로그 `Loading AI... @1/4 → Finding the object... @2/4 → Cutting it out... @3/4`, 3장째 Use 뒤 `4/4 Building 3D shape...`(pips done/done/done/active).
+- 탭이 결과를 바꿈: 합성 2물체 사진에서 머그 탭 → `ai-component` · `coffee mug` · 대표색 `#b33528…` 9339px / 물병 탭 → `ai-component` · 대표색 `#2f65b0…` 6015px. 실제 머그 2개 사진 왼쪽/오른쪽 탭 → 마스크 좌우 픽셀비 0.411 vs 2.106(거울상).
+- 흐름: Use → `2/3 · Turn side (90°)` → Use → `3/3 · Top or back` → Use → 3D 빌드(`hull3`, 3뷰) → 오브젝트 소환 확인. Cancel → `stage tap`, busy false, 로딩 비활성, 링/탭 초기화. Retake → 뷰파인더.
+- 회귀: 오프닝 카드 `Pebble / Calm & round`, 독 라벨 `Evolve/Scan/Battle`, 분노 SoftBody `wave 0.0286`, 배틀 카메라 (0.04,3,6.82) fov 38 → Home 복귀 fov 36.
+- AI 오프라인(CDN 차단) 로컬 검증: 합성 머그/물병 탭 → `tap-color-only` 로 각각 빨강/파랑 영역만 분리(붉은 머그 6236px vs 파란 물병 4667px).
+- 산출물: `downloads/nameless-pet-demo-v8.2/` — `01-scan-tap-guide.png`, `02-scan-tapped-ring.png`, `03-scan-loading-progress.png`, `04-scan-cutout-result.png`, `04b-scan-cutout-result-bottle.png`, `04c/04d-scan-cutout-real-mug-left/right.png`, `05-mobile-scan-loading.png`, `05b-mobile-cutout-result.png`, `06-regression-battle-zoomout.png`, `07a-mobile-scan-tap-guide.png`, `00-opening-3glb.png`, `raw/`(미리보기·마스크 PNG), `verify-report.json`.
+
+### 5) 정직한 한계 (탭 누끼)
+- **SAM급 클릭 분할이 아니다.** 0원·온디바이스 웹 빌드에 400MB급 클릭 분할 모델을 넣지 않았다. ORMbg는 클릭·박스 프롬프트를 받지 않으므로 "탭 → 그 위치의 매트 성분/색 영역 선택" 방식이다.
+- 매트가 한 덩어리로 **서로 붙어 있는 같은 색 물체**(예: 흰 컵 두 개가 맞닿음)는 컬러 분할 조건(20~85%, 색거리 200)을 못 넘으면 한 덩어리로 남는다.
+- 반투명 유리·물처럼 매트가 **조각조각 끊기는 물체**(실제 `bottle.jpeg` 물병, 성분 55개)는 탭 성분 + 9px 이내 이웃 조각 병합으로도 일부만 남는다(병 하단 조각 3001px). 불투명 장난감·머그·사과 같은 일반 물체는 깔끔했다.
+- AI 오프라인 `tap-color`는 탭 주변 색과 비슷한 부분만 따므로 그늘진 손잡이·다른 색 뚜껑·라벨은 빠질 수 있다(흰 머그 2개 사진의 오른쪽 머그는 배경과 색이 비슷해 색 성장이 실패 → 탭 중심 창 색 누끼로 폴백).
+- 분류(MobileNetV2)는 합성 그림처럼 학습 분포 밖 이미지에서 라벨이 틀릴 수 있다(예: 합성 물병 → `screen`, 사과 → `orange`).
+- 첫 AI 로딩은 여전히 ~10초(모델 44MB 다운로드 + WASM 초기화), 이후 탭마다 ~8~9초(헤드리스 swiftshader CPU 기준). 프록시 워커 때문에 체감 UI는 끊기지 않지만 대기는 길다.
+- 카메라 실기기(live 프레임 촬영 → 탭)는 헤드리스에 카메라가 없어 단위 검증하지 못했다 — 업로드/멀티업로드 경로로 검증.
+
+---
+
+# 이전 기록 — v8.1 (밝은 파스텔 클레이 · 말랑 모션 · 가이드 UI · 프리뷰)
 
 ## v8.1에서 바뀐 것
 
