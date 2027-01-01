@@ -151,6 +151,8 @@ export class Pet {
     this.pivotG.position.y = c.bodyCenterY;
     this.pivotG.add(c.group);
     this.creature = c;
+    this._lookYaw = 0;
+    this.pivotG.rotation.y = 0;
     this._setExpr(this._deriveExpr(), true);
   }
 
@@ -1020,7 +1022,9 @@ export class Pet {
 
     // contact shadow follows on the floor
     const shScale = clamp(1.05 - this.hopY * 0.9, 0.55, 1.1);
-    const shSize = 0.62 + (this.creature ? (this.creature.kind === 0 ? 0.28 : this.creature.kind === 2 ? 0.12 : 0.02) : 0);
+    const shSize = this.creature && this.creature.shadow
+      ? 0.62 * this.creature.shadow
+      : 0.62 + (this.creature ? (this.creature.kind === 0 ? 0.28 : this.creature.kind === 2 ? 0.12 : 0.02) : 0);
     this.shadow.position.set(this.pos.x, 0.006 + this.baseY * 0.02, this.pos.z + 0.02);
     this.shadow.scale.setScalar(shScale * (shSize / 0.62) / (1 + this.baseY * 0.4));
     this.shadow.material.opacity = clamp(0.62 - this.hopY * 1.1, 0.2, 0.7);
@@ -1042,6 +1046,12 @@ export class Pet {
       const lxN = facing ? clamp(lx / Math.max(0.6, lz) * 0.9, -1, 1) : clamp(lx * 1.2, -1, 1);
       const lyN = clamp(dy / 1.4, -1, 1);
       c.face.setLook(this.state === 'cradle' ? 0 : lxN, this.state === 'cradle' ? -0.6 : lyN);
+      // v8: the `.glb` bodies are one static mesh with painted eyes → a subtle head-turn follows the gaze
+      if (c.glbMode) {
+        const wantYaw = this.state === 'cradle' ? 0 : lxN * 0.16 * (facing ? 1 : 0.4);
+        this._lookYaw = damp(this._lookYaw || 0, wantYaw, 5, dt);
+        this.pivotG.rotation.y = this._lookYaw;
+      }
       // expression micro params
       if (this.exprName === 'angry') {
         c.face.setTremble(0.9 + Math.sin(this.t * 16) * 0.25);

@@ -19,6 +19,7 @@ import { subscribeAI, ai, aiDebug } from './cutout.js';
 import { setupStudio, BG_COLOR } from './clay.js';
 import { reconstructFromViews, viewFromAnalysis } from './multiview3d.js';
 import { OpeningScene, OPENING_KINDS } from './opening.js';
+import { preloadGlbModels, glbEntry, glbReady, onGlbUpdate, GLB_KINDS, probeGlbPoint } from './glbmodels.js';
 
 /* ------------------------------------------------------------------ renderer / scene (v7 museum matte-clay studio) */
 const canvas = document.getElementById('scene');
@@ -247,6 +248,19 @@ const initialSeed = (Date.now() % 100000) + 3;
 let bootKind = 0; // 파란 넙적이 (default #1 per user)
 pet.buildGenome(baseGenome(initialSeed, bootKind), 1);
 rebuildShelter(pet.genome.kind);
+
+/* ------------------------------------------------------------------ v8: `.glb` clay models
+   preloadGlbModels() runs at the very start of boot() (three-bead wordless pulse while ~2.3 MB downloads).
+   If a model finishes after boot (slow network) this subscriber swaps late arrivals into the pet and the
+   opening; a failed model keeps the procedural matte-clay body as the safe fallback. */
+onGlbUpdate((idx) => {
+  if (!glbReady(idx)) return;
+  try {
+    if (pet.creature && !pet.creature.glbMode && kindIndex(pet.genome.kind) === idx) pet._attachModel(pet.genome);
+    if (opening && opening.entries && opening.entries.length) opening.refreshCreatures();
+    if (ghostGroup.visible) refreshGhosts();
+  } catch (err) { console.warn('[glb] late swap failed', err); }
+});
 
 /* ------------------------------------------------------------------ battle */
 const battle = new SumoBattle({
@@ -1137,7 +1151,7 @@ function saveState() {
       },
     }));
     const data = {
-      version: 7, v: '7.1', chosen, lastSeenAt: Date.now(), generation, stage,
+      version: 7, v: '8.0-glb', chosen, lastSeenAt: Date.now(), generation, stage,
       pet: { pos: { x: pet.pos.x, z: pet.pos.z }, yaw: pet.yaw, brain: pet.brain.getState() },
       genome: serializeGenome(pet.genome),
       ancestors: pet.ancestors.map(serializeGenome),
@@ -1309,6 +1323,7 @@ function frame(now) {
   } else {
     renderer.render(scene, camera);
   }
+  if (!loaderHidden) hideGlbLoader(); // v8: first frame is on screen → fade the bead loader out
 }
 
 /* ------------------------------------------------------------------ debug / test hook */
@@ -1318,7 +1333,18 @@ window.__namelessPet = {
     const c = pet.creature;
     return {
       version: 7,
-      versionTag: '7.1',
+      versionTag: '8.0-glb',
+      glb: {
+        models: Object.keys(GLB_KINDS).map((k) => {
+          const e = glbEntry(Number(k)) || {};
+          return { kind: Number(k), id: GLB_KINDS[k].id, status: e.status || 'idle', tris: e.tris || 0, loadMs: e.loadMs ?? null, bytes: e.bytes ?? null, error: e.error || null };
+        }),
+        creatureMode: c ? (c.glbMode ? 'glb' : 'procedural') : null,
+        creatureTris: c && c.glbMode ? c.glbTris : null,
+        creatureScale: c && c.glbMode ? +c.glbScale.toFixed(3) : null,
+        creatureDims: c && c.glbMode ? c.glbDims : null,
+        anchoring: 'raycast',
+      },
       opening: openingActive ? {
         active: true, kinds: OPENING_KINDS, picked: opening.picked,
         screen: opening.screenPositions(camera, window.innerWidth, window.innerHeight).map((p) => ({ kind: p.kind, x: Math.round(p.x), y: Math.round(p.y) })),
@@ -1372,6 +1398,9 @@ window.__namelessPet = {
           d: +(c.bodyMesh.geometry.boundingBox.max.z - c.bodyMesh.geometry.boundingBox.min.z).toFixed(3),
         } : null,
         limbcCount: c.limbs ? c.limbs.length : 0,
+        glbMode: !!c.glbMode,
+        // floor contact measured in the creature's own frame (world box is skewed by breathing squash)
+        bodyMinY: c.glbMode ? c.floorOffset : (c && c.bodyMeshes && c.bodyMeshes[0] ? +new THREE.Box3().setFromObject(c.group).min.y.toFixed(4) : null),
         limbRoles: c.limbs ? c.limbs.map((l) => l.role) : [],
         features: c.features ? c.features.length : 0,
         featureSway: c.features ? c.features.map((f) => ({
@@ -1441,12 +1470,25 @@ window.__namelessPet = {
   _setExpr: (name, hold = 2.4) => pet.setExpression(name, hold),
   _goRest: () => { begArmed = false; begCooldown = 30; return pet.goRest(); },
   _showBadge: showBadge,
+  _glbProbe: (kind, dir) => probeGlbPoint(kind, dir),
 };
 
 /* ------------------------------------------------------------------ boot */
+let loaderHidden = false;
+function hideGlbLoader() {
+  if (loaderHidden) return;
+  loaderHidden = true;
+  const el = document.getElementById('glb-loader');
+  if (!el) return;
+  el.classList.add('out');
+  setTimeout(() => el.classList.add('hidden'), 460);
+}
 (async function boot() {
   updateMicUI();
   syncKindUI();
+  // v8: the three `.glb` clay models are fetched first (≈2.3 MB total) behind a wordless bead pulse so the
+  // opening never flashes a procedural stand-in. A timeout / failed fetch falls back to the clay bodies.
+  try { await preloadGlbModels(7000); } catch (e) { console.warn('[glb] preload failed', e); }
   let restored = false;
   try { restored = await restoreSaved(); } catch (e) { console.warn('restore failed', e); }
   if (!restored) {

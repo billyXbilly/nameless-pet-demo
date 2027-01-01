@@ -5,6 +5,8 @@ import { matteMat } from './clay.js';
 import { CLAY_KINDS, KIND_COUNT, getBodyKind, kindIndex, kindMeta } from './bodies.js';
 import { FaceDecal } from './face.js';
 import { traitForSeed, TRAIT_IDS } from './traits.js';
+import { createGlbModel, glbReady, GLB_KINDS } from './glbmodels.js';
+import { GlbFace } from './glbface.js';
 
 /* ================================================================== v7 genome — identity-preserving clay evolution
    The creature NEVER changes its base silhouette, base clay colour or dot-eye identity:
@@ -296,9 +298,61 @@ function limbGeometry() {
   return g;
 }
 
+/* ---------------------------------------------------------------- v8 `.glb` creature (static sculpted mesh)
+   Same contract as the procedural builder: a group centred on the body with the floor at y = −bodyCenterY,
+   evolution features anchored on the real model surface, and a face layer with the same API. */
+function buildGlbCreature(genome, idx) {
+  const model = createGlbModel(idx);
+  if (!model) return null;
+  const meta = kindMeta(idx);
+  const trait = traitForSeed(genome.seed ?? 1);
+  const spec = GLB_KINDS[idx] || {};
+  const group = new THREE.Group();
+  group.add(model.wrap);
+
+  const bodyMeshes = [];
+  model.wrap.traverse((o) => { if (o.isMesh) bodyMeshes.push(o); });
+
+  // evolution attachments: sized from the .glb's real extents, placed on its real surface (ray anchors)
+  const kdGlb = { width: model.dims.width, depth: model.dims.depth, height: model.dims.height, anchors: model.anchors };
+  const features = [];
+  for (const f of genome.features || []) {
+    const node = buildFeature(f, kdGlb, idx, features.length);
+    if (!node) continue;
+    const fs = (spec.featureScale || {})[f.slot] || 1;
+    if (fs !== 1) node.holder.scale.setScalar(fs);
+    features.push(node);
+  }
+  for (let i = 0; i < features.length; i++) {
+    const fdef = (genome.features || [])[i];
+    features[i].color = fdef ? (fdef.color || (fdef.colors && fdef.colors[0])) : null;
+  }
+  for (const node of features) group.add(node.holder);
+
+  const face = new GlbFace({
+    group,
+    topY: model.dims.height * 0.5 + (spec.emoteY ?? 0.2),
+    size: spec.emoteSize ?? 0.28,
+  });
+  if (spec.emoteZ) face.sprite.position.z = spec.emoteZ;
+
+  return {
+    group, bodyMesh: bodyMeshes[0], bodyMeshes, bodyMat: model.material, face, faceMesh: null,
+    surface: model.surface, anchors: model.anchors, features, limbs: [],
+    height: model.height, bodyCenterY: model.bodyCenterY, colliderR: model.colliderR,
+    trait, kind: idx, meta, summary: genome.summary, faceSpec: null,
+    glbMode: true, glbTris: model.tris, glbScale: model.scale, glbDims: { width: model.dims.width, height: model.dims.height, depth: model.dims.depth },
+    shadow: model.shadow, floorOffset: +(model.dims.minY + model.bodyCenterY).toFixed(4),
+  };
+}
+
 /* ---------------------------------------------------------------- creature builder */
 export function buildCreature(genome) {
   const idx = kindIndex(genome.kind);
+  if (glbReady(idx)) {
+    const glbCreature = buildGlbCreature(genome, idx);
+    if (glbCreature) return glbCreature;
+  }
   const kd = getBodyKind(idx);
   const meta = kindMeta(idx);
   const trait = traitForSeed(genome.seed ?? 1);
@@ -392,7 +446,7 @@ export function disposeCreature(c) {
   if (!c) return;
   c.group.traverse((o) => {
     if (o.isMesh) {
-      if (o.geometry && o.geometry !== _limbGeo) o.geometry.dispose();
+      if (o.geometry && o.geometry !== _limbGeo && !o.geometry.userData?.shared) o.geometry.dispose();
       const mats = Array.isArray(o.material) ? o.material : [o.material];
       for (const m of mats) if (m && !m.userData?.shared) m.dispose();
     }

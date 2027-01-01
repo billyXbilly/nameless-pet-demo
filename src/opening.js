@@ -11,6 +11,9 @@ import { makeContactShadow } from './clay.js';
 
 export const OPENING_KINDS = [0, 1, 3]; // blue_pebble · green_block · cream_seed
 
+/* contact-shadow size factor per body kind (flat pebble spreads widest) */
+function shadowKind(kind) { return kind === 0 ? 1.28 : kind === 3 ? 0.95 : 1.0; }
+
 export class OpeningScene {
   constructor({ scene, effects, audio, onPick }) {
     this.scene = scene;
@@ -61,6 +64,22 @@ export class OpeningScene {
 
   _applyBase(colorHex, c) {
     void colorHex; void c;
+  }
+
+  /** v8: rebuild every candidate with the current model source (called when a .glb arrives late) */
+  refreshCreatures() {
+    for (const e of this.entries) {
+      const old = e.c;
+      if (old && old.face && old.face.dispose) old.face.dispose();
+      disposeCreature(old);
+      const c = buildCreature(e.genome);
+      e.c = c;
+      e.pivotG.position.y = c.bodyCenterY;
+      e.pivotG.add(c.group);
+      c.face.setExpr('calm', { instant: true });
+      c.face.setLook(e.lookX || 0, e.lookY || 0);
+      e.shadow.scale.setScalar(shadowKind(e.kind) * 1.02);
+    }
   }
 
   /** side-by-side layout: wide screens spread out, portrait phones tuck together so all three fit */
@@ -220,7 +239,7 @@ export class OpeningScene {
       }
 
       // contact shadow follows the hop
-      const sh = clamp(1.02 - e.hopY * 1.6, 0.6, 1.05) * (e.kind === 0 ? 1.28 : e.kind === 3 ? 0.95 : 1.0);
+      const sh = clamp(1.02 - e.hopY * 1.6, 0.6, 1.05) * shadowKind(e.kind);
       e.shadow.scale.setScalar(sh);
       e.shadow.material.opacity = clamp(0.62 - e.hopY * 1.4, 0.22, 0.7);
 
@@ -234,6 +253,7 @@ export class OpeningScene {
 
   dispose() {
     for (const e of this.entries) {
+      if (e.c && e.c.face && e.c.face.dispose) e.c.face.dispose();
       disposeCreature(e.c);
       if (e.shadow) {
         e.shadow.geometry.dispose();

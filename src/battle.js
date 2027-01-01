@@ -321,8 +321,8 @@ class Fighter {
         });
       }
     });
-    geos.forEach((g) => g.dispose());
-    mats.forEach((m) => m.dispose());
+    geos.forEach((g) => { if (!g.userData || !g.userData.shared) g.dispose(); });
+    mats.forEach((m) => { if (m && !(m.userData && m.userData.shared)) m.dispose(); });
   }
 }
 

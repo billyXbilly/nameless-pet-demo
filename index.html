@@ -6,10 +6,13 @@
     <meta name="theme-color" content="#F5EFE6" />
     <meta name="description" content="말 없는 3D 인공생명체 — 무광 클레이 생명체가 사진 속 물건을 삼키며 진화하는 장난감" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cellipse cx='32' cy='36' rx='26' ry='16' fill='%239AA6B8'/%3E%3Ccircle cx='25' cy='34' r='2.8' fill='%23262220'/%3E%3Ccircle cx='39' cy='34' r='2.8' fill='%23262220'/%3E%3C/svg%3E" />
-    <title>말 없는 3D 펫 · v7.1 클레이</title>
+    <title>말 없는 3D 펫 · v8 .glb 클레이</title>
   </head>
   <body>
     <canvas id="scene" aria-label="3D 장면 — 손가락으로 돌리고 확대할 수 있어요"></canvas>
+
+    <!-- v8: wordless three-bead pulse while the .glb clay models download (fades out after the first frame) -->
+    <div id="glb-loader" aria-hidden="true"><i></i><i></i><i></i></div>
 
     <video id="gaze-preview" class="hidden" autoplay playsinline muted aria-hidden="true"></video>
     <div id="gaze-pip" class="hidden" aria-hidden="true"><i></i></div>
