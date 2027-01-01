@@ -238,6 +238,11 @@ class Fighter {
     this.tiltX = 0; this.tiltZ = 0;
     this.spinY = 0;
     this.lungeFlash = 0;
+    this.dashKick = 0;       // v7.1.2 dash launch stretch timer
+    this.windupVis = 0;      // smoothed anticipation crouch (0..1)
+    this.stretchVis = 0;     // smoothed dash stretch (0..1)
+    this.recoilVis = 0;      // attacker bounce-back after impact
+    this.trailT = 0;
     this.falling = false;
     this.out = false;
     this.outTimer = 0;
@@ -548,13 +553,23 @@ export class SumoBattle {
         const ddx = o.x - f.x, ddz = o.z - f.z;
         const dl = Math.hypot(ddx, ddz) || 1;
         f.dashDirX = ddx / dl; f.dashDirZ = ddz / dl;
-        f.dashSpeed = (4.2 + f.speed * 0.55) * (0.85 + Math.random() * 0.3) * f.fatigue;
+        f.dashSpeed = (4.5 + f.speed * 0.6) * (0.85 + Math.random() * 0.3) * f.fatigue;
         f.vx = f.dashDirX * f.dashSpeed; f.vz = f.dashDirZ * f.dashSpeed;
         f.squashVel -= 2.6;
         f.lungeFlash = 0.25;
+        // v7.1.2 launch: stretch pop + dust kick at the takeoff foot
+        f.dashKick = 0.30;
+        f.trailT = 0;
+        this.effects.dust(new THREE.Vector3(f.x, PLATFORM_Y + 0.04, f.z), { count: 5, colors: ['#D8CBB8', '#C6B6A0', '#E4D8C6'], size: 0.26, speed: 0.6 });
         this.audio.play('boing', { pitch: 0.55 + Math.random() * 0.3 });
       }
     } else if (f.state === 'dash') {
+      // little dust trail kicked up while sliding in for the hit
+      f.trailT = (f.trailT || 0) + dt;
+      if (f.trailT > 0.055) {
+        f.trailT = 0;
+        this.effects.dust(new THREE.Vector3(f.x, PLATFORM_Y + 0.03, f.z), { count: 1, colors: ['#D8CBB8', '#C6B6A0'], size: 0.18, speed: 0.25 });
+      }
       if (f.stateT < 0.09) {
         const k = 1 - f.stateT / 0.09;
         f.dashDirX = f.dashDirX * (1 - 0.35 * k) + dx * (0.35 * k);
@@ -588,7 +603,9 @@ export class SumoBattle {
     f.state = 'windup'; f.stateT = 0;
     f.windupDur = dur ?? (CFG.windupMin + Math.random() * (CFG.windupMax - CFG.windupMin));
     f.thinkT = 0.5;
-    f.squashVel -= 1.8;
+    f.squashVel -= 2.4;
+    // telegraph dust puff under the feet so the wind-up reads as a coiled spring
+    this.effects.dust(new THREE.Vector3(f.x, PLATFORM_Y + 0.03, f.z), { count: 2, colors: ['#D8CBB8', '#E4D8C6'], size: 0.2, speed: 0.3 });
   }
 
   _chooseAction(f, o, dist) {
@@ -716,6 +733,7 @@ export class SumoBattle {
     this.hooks.onShake && this.hooks.onShake(0.32);
     this.ink.splat(new THREE.Vector3(f.x, PLATFORM_Y + 0.5, f.z), new THREE.Vector3(nx, 0, nz), 18, 1.4);
     this.effects.burst(new THREE.Vector3(f.x, PLATFORM_Y + 0.4, f.z), { count: 14, colors: ['#ffffff', '#ffd9a0', '#a01d14'], speed: 1.9, up: 1.7, size: 0.5, life: 0.85 });
+    this.effects.motes(new THREE.Vector3(f.x, PLATFORM_Y + 0.45, f.z), { count: 18, colors: ['#FFF8E2', '#FFD9A0', '#FFFFFF'], speed: 1.8, up: 1.7, size: 0.34, life: 0.9, spread: 0.2 });
   }
 
   _knock(f, nx, nz, power) {
@@ -740,8 +758,11 @@ export class SumoBattle {
     defender.fatigue = Math.max(0.6, 1 - defender.damage * 0.055);
     this._addStain(defender, 1);
     if (attacker) this._addStain(attacker, 0.45);
-    this.hitStop = Math.max(this.hitStop, heavy ? 0.06 + Math.random() * 0.015 : 0.03);
-    this.hooks.onShake && this.hooks.onShake((heavy ? 0.14 : 0.06) * power);
+    if (attacker) { attacker.squashVel -= heavy ? 3.0 : 1.4; attacker.recoilVis = 1; }
+    defender.squashVel -= heavy ? 2.2 : 1.0;
+    this.hitStop = Math.max(this.hitStop, heavy ? 0.075 + Math.random() * 0.02 : 0.038);
+    this.hooks.onShake && this.hooks.onShake((heavy ? 0.19 : 0.085) * power);
+    this.effects.ring(new THREE.Vector3(pos.x, PLATFORM_Y + 0.06, pos.z), { color: heavy ? '#FFD9A0' : '#FFF0CC', from: 0.12, to: heavy ? 1.55 : 0.95, dur: heavy ? 0.32 : 0.24, opacity: heavy ? 0.85 : 0.6 });
     this.audio.play('thud', { strength: 0.8 + power * 0.35 });
     this.audio.play('splat', { strength: 0.7 + power * 0.3 });
     this.ink.splat(pos, new THREE.Vector3(nx * 0.7, 0, nz * 0.7), heavy ? 16 : 6, 1.0 + power * 0.5);
@@ -749,6 +770,9 @@ export class SumoBattle {
     if (heavy) this.ink.addDecal(gx, gz, 0.42 + Math.random() * 0.34, false);
     this.ink.addDecal(pos.x + (Math.random() - 0.5) * 0.55, pos.z + (Math.random() - 0.5) * 0.55, 0.2 + Math.random() * 0.2, false);
     this.effects.burst(pos, { count: heavy ? 9 : 3, colors: ['#fff1c8', '#ffd28a', '#a01d14'], speed: 1.4, up: 1.2, size: 0.38, life: 0.4, spread: 0.12 });
+    // v7.1 light motes + clay dust puffs on every hit (lazy_owen studio particles, no bloom)
+    this.effects.motes(pos, { count: heavy ? 12 : 5, colors: ['#FFF8E2', '#FFE3AC', '#FFFFFF'], speed: 1.55, up: 1.35, size: 0.30, life: heavy ? 0.62 : 0.42, spread: 0.12 });
+    if (heavy) this.effects.dust(new THREE.Vector3(pos.x, PLATFORM_Y + 0.05, pos.z), { count: 6, colors: ['#D8CBB8', '#C6B6A0', '#E4D8C6'], size: 0.30, speed: 0.55 });
   }
 
   _collide(dt) {
@@ -830,6 +854,7 @@ export class SumoBattle {
       a.squashVel -= 1.4 * strength; b.squashVel -= 1.4 * strength;
       this.audio.play('hit', { strength: 0.55 + strength * 0.4, pitch: 0.65 + Math.random() * 0.4 });
       this.effects.burst(impactPos, { count: 4, colors: ['#fff1c8', '#ffd28a'], speed: 1.0, up: 0.9, size: 0.32, life: 0.35, spread: 0.1 });
+      this.effects.motes(impactPos, { count: 4, colors: ['#FFF8E2', '#FFE3AC'], speed: 1.0, up: 1.0, size: 0.26, life: 0.4, spread: 0.1 });
       this.ink.splat(impactPos, new THREE.Vector3(nx, 0, nz), 3, 0.55);
       if (strength > 0.75) {
         this.hitStop = Math.max(this.hitStop, 0.03);
@@ -973,9 +998,19 @@ export class SumoBattle {
       const d1 = 1 + dn * 0.5 * Math.cos(f.dentSeed);
       const d2 = 1 - dn * 0.38 * Math.sin(f.dentSeed);
 
-      const baseSy = clamp(1 + f.squash + Math.sin(this.time * 5 + side) * 0.01, 0.5, 1.6);
+      // v7.1.2 wind-up crouch + dash stretch + post-hit recoil (readable anticipation & impact)
+      f.dashKick = Math.max(0, (f.dashKick || 0) - dt);
+      f.recoilVis = Math.max(0, (f.recoilVis || 0) - dt * 5.5);
+      const wantWind = f.state === 'windup' ? clamp(f.stateT / Math.max(0.05, f.windupDur), 0, 1) : 0;
+      f.windupVis = damp(f.windupVis || 0, wantWind, 16, dt);
+      const wantStretch = f.state === 'dash' && f.dashKick > 0 ? clamp(f.dashKick / 0.30, 0, 1) : 0;
+      f.stretchVis = damp(f.stretchVis || 0, wantStretch, 18, dt);
+
+      const baseSy = clamp(1 + f.squash - f.windupVis * 0.15 + f.stretchVis * 0.10 + Math.sin(this.time * 5 + side) * 0.01, 0.5, 1.7);
       const baseSxz = 1 / Math.sqrt(baseSy);
-      v.squashG.scale.set(baseSxz * d1, baseSy * d2, baseSxz * d1);
+      const stretchZ = 1 + 0.30 * f.stretchVis;
+      const stretchX = 1 - 0.14 * f.stretchVis;
+      v.squashG.scale.set(baseSxz * stretchX * d1, baseSy * d2, baseSxz * stretchZ * d1);
       v.squashG.position.y = -f.lie * (c.bodyCenterY - c.colliderR * 0.8);
       v.root.position.set(f.x, f.y + f.hopY, f.z);
       v.root.rotation.y = f.yaw;
@@ -985,7 +1020,7 @@ export class SumoBattle {
         const k = clamp(1 - f.tumbleT / 0.44, 0, 1);
         tumbleAngle = easeOutCubic(k) * TAU * (side < 0 ? 1 : -1);
       }
-      v.pivotG.rotation.set(tiltX + f.lie * -1.25 + jr + tumbleAngle, f.spinY, f.tiltZ + jz + (f.falling ? f.fallSpin : 0));
+      v.pivotG.rotation.set(tiltX + f.lie * -1.25 + jr + tumbleAngle - f.windupVis * 0.30 - f.stretchVis * 0.12 - f.recoilVis * 0.16, f.spinY, f.tiltZ + jz + (f.falling ? f.fallSpin : 0));
 
       // v3 face: high-density angry 2D decal all through the fight, X-eyed "ko" on knock-out, happy for the winner
       f.eyeOpen = damp(f.eyeOpen, 1, 12, dt);
@@ -1043,6 +1078,10 @@ export class SumoBattle {
       opponentAttachments: this.opponent ? (this.opponent.genome.features || []).length : 0,
       opponentStats: this.opponent ? Object.fromEntries(Object.entries(this.opponent.stats).map(([k, v]) => [k, +v.toFixed(2)])) : null,
       playerStats: this.player ? Object.fromEntries(Object.entries(this.player.stats).map(([k, v]) => [k, +v.toFixed(2)])) : null,
+      vis: this.fighters.map((f) => ({
+        state: f.state, windup: +(f.windupVis || 0).toFixed(2), stretch: +(f.stretchVis || 0).toFixed(2),
+        recoil: +(f.recoilVis || 0).toFixed(2), lungeFlash: +(f.lungeFlash || 0).toFixed(2),
+      })),
     };
   }
 }

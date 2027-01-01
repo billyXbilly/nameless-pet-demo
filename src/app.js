@@ -18,6 +18,7 @@ import { Symbols } from './symbols.js';
 import { subscribeAI, ai, aiDebug } from './cutout.js';
 import { setupStudio, BG_COLOR } from './clay.js';
 import { reconstructFromViews, viewFromAnalysis } from './multiview3d.js';
+import { OpeningScene, OPENING_KINDS } from './opening.js';
 
 /* ------------------------------------------------------------------ renderer / scene (v7 museum matte-clay studio) */
 const canvas = document.getElementById('scene');
@@ -116,6 +117,8 @@ physics.onImpact = (body, strength) => {
 
 let stage = 0;
 let generation = 1;
+let chosen = false;       // v7.1: true once the first-visit creature choice is stored
+let openingActive = false; // v7.1: wordless 3-creature opening on the studio floor
 let showGhost = false;
 let ancestorGhosts = [];
 let ghostGroup = new THREE.Group();
@@ -170,6 +173,75 @@ const pet = new Pet({
   },
 });
 pet.getCameraPos = () => camera.position.clone();
+
+/* ------------------------------------------------------------------ v7.1 wordless first-visit opening */
+const opening = new OpeningScene({
+  scene, effects, audio,
+  onPick: (kind) => enterFromOpening(kind),
+});
+function makeOpeningCam() {
+  const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+  if (aspect < 0.8) return { pos: new THREE.Vector3(0, 2.0, 10.7), target: new THREE.Vector3(0, 0.42, 0.02) };
+  if (aspect < 1.15) return { pos: new THREE.Vector3(0, 1.48, 6.3), target: new THREE.Vector3(0, 0.42, 0.02) };
+  return { pos: new THREE.Vector3(0, 1.30, 4.72), target: new THREE.Vector3(0, 0.42, 0.03) };
+}
+let CAM_OPENING = makeOpeningCam();
+function openOpening() {
+  chosen = false;
+  openingActive = true;
+  document.body.classList.add('in-opening');
+  // hide the normal room + pet while the three candidates stand side by side on the studio floor
+  roomGroup.visible = false;
+  pet.root.visible = false;
+  pet.shadow.visible = false;
+  ghostGroup.visible = false;
+  controls.enabled = false;
+  camAnim = null;
+  opening.setLayout(window.innerWidth / Math.max(1, window.innerHeight));
+  opening.open();
+  CAM_OPENING = makeOpeningCam();
+  camera.position.copy(CAM_OPENING.pos);
+  controls.target.copy(CAM_OPENING.target);
+  controls.update();
+  panTarget.cur.copy(controls.target); panTarget.prev.copy(controls.target);
+  hideBadge();
+}
+function enterFromOpening(kind) {
+  if (!openingActive) return;
+  openingActive = false;
+  chosen = true;
+  opening.close();
+  document.body.classList.remove('in-opening');
+  const idx = kindIndex(kind);
+  const seed = ((Date.now() % 100000) + 3) >>> 0;
+  pet.resetFor(baseGenome(seed, idx));
+  stage = 0; generation = 1;
+  physics.clear();
+  absorbFx = null;
+  rebuildShelter(idx, { pop: true });
+  roomGroup.visible = true;
+  pet.root.visible = true;
+  pet.shadow.visible = true;
+  ghostGroup.visible = showGhost && pet.ancestors.length > 0;
+  controls.enabled = true;
+  CAM_HOME = makeHomeCam();
+  animateCamera(CAM_HOME.pos, CAM_HOME.target, 0.85);
+  syncKindUI();
+  refreshGhosts();
+  audio.unlock && audio.unlock();
+  audio.play('sparkle');
+  audio.play('happy');
+  effects.ring(new THREE.Vector3(pet.pos.x, 0.04, pet.pos.z), { color: '#FFE3B0', from: 0.32, to: 2.4, dur: 0.8, opacity: 0.8 });
+  effects.motes(pet._center(), { count: 14, colors: ['#FFF8E2', pet.genome.color, '#FFE7B0'], speed: 1.0, up: 1.3, size: 0.3, life: 0.9, spread: 0.25 });
+  pet.squashVel -= 1.2;
+  pet.setExpression('happy', 1.5);
+  greeted = true;
+  pet.greetCooldown = 0;
+  pet.greetWave('welcome');
+  updateUI();
+  saveSoon();
+  if (physics.bodies.length === 0) startOnboarding();
+}
 
 const initialSeed = (Date.now() % 100000) + 3;
 let bootKind = 0; // 파란 넙적이 (default #1 per user)
@@ -529,14 +601,28 @@ const camAiText = camAi ? camAi.querySelector('span') : null;
 const camAiBar = camAi ? camAi.querySelector('b') : null;
 let aiDoneAt = 0;
 let badgeHoldUntil = 0;
+let badgeHideTimer = 0;
+
+/* v7.1.2 clean studio: the badge is a small icon chip (dot + mini bar); its text stays as an aria-label */
+function scheduleBadgeHide(ms = 3200) {
+  if (badgeHideTimer) clearTimeout(badgeHideTimer);
+  badgeHoldUntil = performance.now() + ms;
+  badgeHideTimer = setTimeout(() => {
+    badgeHideTimer = 0;
+    if (performance.now() >= badgeHoldUntil - 50) hideBadge();
+  }, ms + 40);
+}
 
 function showBadge(text, cls = 'ok') {
   if (!aiBadge) return;
   aiBadge.classList.remove('hidden');
   aiBadge.dataset.cls = cls;
+  aiBadge.setAttribute('aria-label', text);
+  aiBadge.setAttribute('title', text);
   if (aiBadgeText) aiBadgeText.textContent = text;
   if (aiBadgeBar) aiBadgeBar.style.width = cls === 'ok' ? '100%' : '0%';
   aiBadge.classList.remove('indet');
+  if (cls !== 'load') scheduleBadgeHide(3400);
 }
 function hideBadge() { if (aiBadge) aiBadge.classList.add('hidden'); }
 
@@ -563,7 +649,12 @@ function renderAIStatus(st) {
     if (camAi) camAi.classList.add('hidden');
     return;
   }
-  if (st.phase === 'done') aiDoneAt = performance.now();
+  if (st.phase === 'done') {
+    aiDoneAt = performance.now();
+    if (info.cls !== 'load') scheduleBadgeHide(3200);
+  }
+  if (aiBadge) { aiBadge.setAttribute('aria-label', info.text); aiBadge.setAttribute('title', info.text); }
+  if (camAi) { camAi.setAttribute('aria-label', info.text); camAi.setAttribute('title', info.text); }
   const indeterminate = info.pct == null && info.cls === 'load';
   for (const [el, txt, bar] of [[aiBadge, aiBadgeText, aiBadgeBar], [camAi, camAiText, camAiBar]]) {
     if (!el) continue;
@@ -644,7 +735,11 @@ function updatePointerFromEvent(e) {
   pointer.y = -((e.clientY / Math.max(1, window.innerHeight)) * 2 - 1);
   pointer.lastT = elapsed;
 }
-window.addEventListener('pointermove', (e) => { updatePointerFromEvent(e); noteUserSeen('pointer'); }, { passive: true });
+window.addEventListener('pointermove', (e) => {
+  updatePointerFromEvent(e);
+  if (openingActive) opening.setPointer((e.clientX / Math.max(1, window.innerWidth)) * 2 - 1, -((e.clientY / Math.max(1, window.innerHeight)) * 2 - 1));
+  noteUserSeen('pointer');
+}, { passive: true });
 window.addEventListener('pointerdown', (e) => { updatePointerFromEvent(e); noteUserSeen('touch'); }, { passive: true });
 window.addEventListener('focus', () => { if (elapsed > 1.5) pet.greetWave('return'); });
 document.addEventListener('visibilitychange', () => {
@@ -723,9 +818,8 @@ const eggBtn = document.getElementById('btn-generation');
 const cameraBtn = document.getElementById('btn-camera');
 const micBtn = document.getElementById('btn-mic');
 const kindPill = document.getElementById('kind-pill');
-const exprPill = document.getElementById('expr-pill');
 const kindBtns = Array.from(document.querySelectorAll('#kind-pill .kind-dot'));
-const exprDots = Array.from(document.querySelectorAll('#expr-pill i'));
+const evolveSegs = Array.from(document.querySelectorAll('#btn-evolve .ring-seg'));
 
 for (const b of [micBtn, camMicBtn]) if (b) b.addEventListener('click', toggleMic);
 
@@ -752,16 +846,9 @@ function syncKindUI() {
   const cur = kindIndex(pet.genome.kind);
   kindBtns.forEach((b) => b.classList.toggle('active', parseInt(b.dataset.kind, 10) === cur));
 }
-exprPill.addEventListener('click', () => {
-  audio.unlock();
-  if (battle.active) return;
-  pet.cycleExpression();
-  syncExprUI();
-});
-function syncExprUI() {
-  const name = pet.exprName;
-  exprDots.forEach((d) => d.classList.toggle('active', d.dataset.expr === name));
-}
+/* v7.1.2 — the expression strip is gone from the clean studio UI; expressions come from living behaviour.
+   (cycleExpression stays available through the debug hook.) */
+function syncExprUI() {}
 
 cameraBtn.addEventListener('click', () => {
   audio.unlock();
@@ -782,10 +869,22 @@ battleBtn.addEventListener('click', () => {
 ghostBtn.addEventListener('click', toggleGhost);
 eggBtn.addEventListener('click', nextGeneration);
 
-/* ------------------------------------------------------------------ canvas interactions (poke / drag objects) */
+/* ------------------------------------------------------------------ canvas interactions (poke / pet / drag objects) */
 let tapDown = null;
 let dragBody = null;
+let petDrag = null;
 let dragHoverT = 0;
+
+/* screen point → floor position (for petting / dragging the creature along the studio floor) */
+const _floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.02);
+const _floorRay = new THREE.Raycaster();
+const _floorNdc = new THREE.Vector2();
+function floorPointAt(clientX, clientY) {
+  _floorNdc.set((clientX / Math.max(1, window.innerWidth)) * 2 - 1, -((clientY / Math.max(1, window.innerHeight)) * 2 - 1));
+  _floorRay.setFromCamera(_floorNdc, camera);
+  const p = new THREE.Vector3();
+  return _floorRay.ray.intersectPlane(_floorPlane, p) ? p : null;
+}
 
 function pickBodyAt(clientX, clientY) {
   let best = null, bestD = 0.62;
@@ -814,11 +913,25 @@ function petAt(clientX, clientY) {
 
 canvas.addEventListener('pointerdown', (e) => {
   audio.unlock();
+  if (openingActive) {
+    tapDown = { x: e.clientX, y: e.clientY, t: performance.now(), moved: false };
+    return;
+  }
   pet.wake();
   tapDown = { x: e.clientX, y: e.clientY, t: performance.now(), moved: false };
   if (battle.active) return;
+  // v7.1.2 — touching the pet: hold & stroke to pet it, drag to move, quick tap to poke
+  if (petAt(e.clientX, e.clientY)) {
+    const fp = floorPointAt(e.clientX, e.clientY);
+    petDrag = { startX: e.clientX, startY: e.clientY, t: performance.now(), moved: false, lastT: performance.now(), vx: 0, vz: 0 };
+    pet.beginDrag();
+    if (fp) pet.dragTo(fp.x, fp.z);
+    controls.enabled = false;
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    return;
+  }
   const b = pickBodyAt(e.clientX, e.clientY);
-  if (b && !petAt(e.clientX, e.clientY)) {
+  if (b) {
     dragBody = b;
     b.sleeping = true;
     try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
@@ -828,11 +941,46 @@ canvas.addEventListener('pointerdown', (e) => {
 canvas.addEventListener('pointermove', (e) => {
   if (!tapDown) return;
   if (Math.abs(e.clientX - tapDown.x) + Math.abs(e.clientY - tapDown.y) > 8) tapDown.moved = true;
+  if (petDrag) {
+    if (Math.hypot(e.clientX - petDrag.startX, e.clientY - petDrag.startY) > 8) petDrag.moved = true;
+    const fp = floorPointAt(e.clientX, e.clientY);
+    if (fp) {
+      const now = performance.now();
+      const dt = Math.max(0.008, (now - petDrag.lastT) / 1000);
+      petDrag.vx = petDrag.vx * 0.55 + ((fp.x - pet.pos.x) / dt) * 0.45;
+      petDrag.vz = petDrag.vz * 0.55 + ((fp.z - pet.pos.z) / dt) * 0.45;
+      petDrag.lastT = now;
+      pet.dragTo(fp.x, fp.z);
+    }
+  }
 }, { passive: true });
 
 canvas.addEventListener('pointerup', (e) => {
   const tap = tapDown;
   tapDown = null;
+  if (openingActive) {
+    if (!tap) return;
+    const moved = Math.hypot(e.clientX - tap.x, e.clientY - tap.y);
+    if (moved > 12 || performance.now() - tap.t > 700) return;
+    opening.hit(e.clientX, e.clientY, camera, window.innerWidth, window.innerHeight);
+    return;
+  }
+  if (petDrag) {
+    const pd = petDrag; petDrag = null;
+    controls.enabled = true;
+    const moved = Math.hypot(e.clientX - pd.startX, e.clientY - pd.startY);
+    if (!pd.moved && moved <= 10 && performance.now() - pd.t < 500) {
+      // quick tap → poke recoil (curious head tilt → happy hop)
+      pet.endDrag(null);
+      pet.poke();
+      if (pet.state === 'beg') pet.stopBegging();
+    } else {
+      const sp = Math.hypot(pd.vx, pd.vz);
+      pet.endDrag(sp > 0.8 ? { vx: pd.vx * 0.55, vz: pd.vz * 0.55 } : null);
+      if (sp > 0.8) audio.play('whoosh');
+    }
+    return;
+  }
   if (battle.active) return;
   // object drag/throw
   if (dragBody) {
@@ -870,7 +1018,10 @@ canvas.addEventListener('pointerup', (e) => {
     pet.turnToward(b.pos.x, b.pos.z);
   }
 });
-canvas.addEventListener('pointercancel', () => { tapDown = null; dragBody = null; });
+canvas.addEventListener('pointercancel', () => {
+  tapDown = null; dragBody = null;
+  if (petDrag) { petDrag = null; pet.endDrag(null); if (!openingActive) controls.enabled = true; }
+});
 canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); glLostCount++; }, false);
 canvas.addEventListener('webglcontextrestored', () => {
   // the PMREM studio environment is a GPU render target and does not survive a WebGL context loss —
@@ -911,16 +1062,17 @@ function updateUI() {
   evolveBtn.classList.toggle('ready', ready && pet.state === 'idle');
   evolveBtn.classList.toggle('dim', !ready);
   document.body.classList.toggle('in-battle', battle.active);
-  syncExprUI();
   if (ai.phase !== 'idle' && performance.now() >= badgeHoldUntil && ai.phase !== 'done' && ai.phase !== 'failed') renderAIStatus(ai);
-  const collected = Math.min(3, observedBodies().length);
-  const dash = 131.9;
-  const fillRing = document.querySelector('#btn-evolve .ring-fill');
-  if (fillRing) {
-    const seg = collected >= 3 ? dash : (dash / 3) * collected * 0.94;
-    fillRing.style.strokeDashoffset = String(dash - seg);
-    fillRing.style.stroke = (ready && pet.state === 'idle') ? 'rgba(255, 150, 40, 1)' : '';
-  }
+  // v7.1.2 visual evolve gauge: 3 ring segments show the evolution stages reached (no numbers);
+  // the next segment breathes with light when an observed object is ready to be absorbed
+  const stageN = Math.min(3, pet.genome.stage || 0);
+  evolveSegs.forEach((s, i) => {
+    s.classList.toggle('on', i < stageN);
+    s.classList.toggle('next', ready && i === stageN);
+  });
+  evolveBtn.classList.toggle('full', stageN >= 3);
+  // the scan button glows softly while one or more observed objects wait on the floor
+  if (cameraBtn) cameraBtn.classList.toggle('has-waiting', observedBodies().length > 0);
 }
 
 /* ------------------------------------------------------------------ resize */
@@ -932,7 +1084,15 @@ function onResize() {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(w, h);
   CAM_HOME = makeHomeCam();
-  if (!battle.active) animateCamera(CAM_HOME.pos, CAM_HOME.target, 0.35);
+  if (openingActive) {
+    opening.setLayout(w / h);
+    CAM_OPENING = makeOpeningCam();
+    camAnim = null;
+    camera.position.copy(CAM_OPENING.pos);
+    controls.target.copy(CAM_OPENING.target);
+    controls.update();
+    panTarget.cur.copy(controls.target); panTarget.prev.copy(controls.target);
+  } else if (!battle.active) animateCamera(CAM_HOME.pos, CAM_HOME.target, 0.35);
 }
 window.addEventListener('resize', onResize);
 
@@ -953,6 +1113,7 @@ function serializeGenome(g) {
   };
 }
 function saveState() {
+  if (openingActive) return; // v7.1: no save until the first creature is chosen
   try {
     const specs = physics.bodies.map((b) => ({
       id: b.spec.id, source: b.spec.source || 'scan', method: b.spec.method || null,
@@ -972,11 +1133,11 @@ function saveState() {
         roundness: b.spec.analysis?.roundness, aspect: b.spec.analysis?.aspect,
         softness: b.spec.analysis?.softness, brightness: b.spec.analysis?.brightness,
         saturation: b.spec.analysis?.saturation, foodLike: b.spec.analysis?.foodLike,
-        shape: b.spec.analysis?.shape,
+        shape: b.spec.analysis?.shape, material: b.spec.analysis?.material || null,
       },
     }));
     const data = {
-      version: 7, lastSeenAt: Date.now(), generation, stage,
+      version: 7, v: '7.1', chosen, lastSeenAt: Date.now(), generation, stage,
       pet: { pos: { x: pet.pos.x, z: pet.pos.z }, yaw: pet.yaw, brain: pet.brain.getState() },
       genome: serializeGenome(pet.genome),
       ancestors: pet.ancestors.map(serializeGenome),
@@ -987,6 +1148,7 @@ function saveState() {
   } catch (e) { /* quota or privacy mode — ignore */ }
 }
 function saveSoon() {
+  if (openingActive) return;
   if (saveTimer) return;
   saveTimer = setTimeout(() => { saveTimer = 0; saveState(); }, 400);
 }
@@ -994,7 +1156,7 @@ function saveSig() {
   const b = physics.bodies.map((x) => `${x.pos.x.toFixed(1)},${x.pos.z.toFixed(1)},${x.observed ? 1 : 0},${x.absorbed ? 1 : 0}`);
   return `${b.join('|')}#${pet.state}#${pet.genome.stage}#${pet.genome.kind}#${generation}#${showGhost ? 1 : 0}`;
 }
-function saveOnExit() { if (window.__skipUnloadSave) return; saveState(); }
+function saveOnExit() { if (openingActive) return; if (window.__skipUnloadSave) return; saveState(); }
 window.addEventListener('pagehide', saveOnExit);
 window.addEventListener('beforeunload', saveOnExit);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveOnExit(); });
@@ -1007,6 +1169,7 @@ async function restoreSaved() {
     data = JSON.parse(raw);
   } catch (e) { return false; }
   if (!data || data.version !== 7 || !data.genome) return false;
+  if (data.chosen === false) return false; // first-visit opening was not finished → show it again
 
   generation = data.generation || 1;
   stage = data.stage || 0;
@@ -1026,6 +1189,9 @@ async function restoreSaved() {
     if (!spec) continue;
     // restore saved analysis scalars (method etc.)
     Object.assign(spec.analysis, s.analysis || {}, { viewsPacked: s.viewsPacked });
+    if (s.analysis && s.analysis.material && spec._result && spec._result.material) {
+      spec._result.material = { ...spec._result.material, ...s.analysis.material };
+    }
     let group = null;
     try { group = spec.build(); } catch (e) { continue; }
     const pos = new THREE.Vector3(...(s.pos || [0, 0.35, 0]));
@@ -1071,6 +1237,8 @@ async function restoreSaved() {
 /* ------------------------------------------------------------------ main loop */
 let last = performance.now();
 let fpsAvg = 60;
+let petPaused = false; // debug/test hook: lets verification pose exact hop / touch frames
+let battlePaused = false; // debug/test hook: deterministic battle frame stepping
 let greeted = false;
 
 function frame(now) {
@@ -1084,8 +1252,11 @@ function frame(now) {
   updateFocusPan(dt);
   effects.update(dt);
 
-  if (battle.active) {
-    battle.update(dt);
+  if (openingActive) {
+    // v7.1 wordless first-visit opening: three clay creatures breathing side by side
+    opening.update(dt, camera);
+  } else if (battle.active) {
+    if (!battlePaused) battle.update(dt);
     updateBattleHpUI();
   } else {
     physics.update(dt);
@@ -1101,7 +1272,7 @@ function frame(now) {
     if (shelter) shelter.update(dt);
     updateGaze(dt);
     const hadOnboard = !!pet.onboarding;
-    pet.update(dt, camera.position);
+    if (!petPaused) pet.update(dt, camera.position);
     if (hadOnboard && !pet.onboarding && cameraBtn) cameraBtn.classList.remove('onboard');
     if (!greeted && elapsed > 0.9) {
       greeted = true;
@@ -1147,9 +1318,27 @@ window.__namelessPet = {
     const c = pet.creature;
     return {
       version: 7,
+      versionTag: '7.1',
+      opening: openingActive ? {
+        active: true, kinds: OPENING_KINDS, picked: opening.picked,
+        screen: opening.screenPositions(camera, window.innerWidth, window.innerHeight).map((p) => ({ kind: p.kind, x: Math.round(p.x), y: Math.round(p.y) })),
+      } : { active: false },
+      chosen,
       petState: pet.state,
       expr: pet.exprName,
       exprOverride: pet.exprOverride ? { name: pet.exprOverride.name, t: +pet.exprOverride.t.toFixed(2) } : null,
+      motion: {
+        hopT: +pet.hopT.toFixed(3), hopY: +pet.hopY.toFixed(3), hopDur: +pet.hopDur.toFixed(2), hopHeight: +pet.hopHeight.toFixed(3),
+        anticT: +pet.anticT.toFixed(3), airStretch: +pet.airStretch.toFixed(3), squash: +pet.squash.toFixed(3),
+        tilt: +pet.tilt.toFixed(3), anticLean: +(pet._anticLean || 0).toFixed(3), hopQueued: pet.hopQueued,
+      },
+      touch: { dragging: !!pet._dragging, strokes: pet._strokes || 0, fling: !!pet._fling, pokes: (pet.pokeTimes || []).length },
+      ui: {
+        evolveSegs: Array.from(document.querySelectorAll('#btn-evolve .ring-seg')).map((s) => (s.classList.contains('on') ? 2 : s.classList.contains('next') ? 1 : 0)),
+        evolveReady: evolveBtn.classList.contains('ready'),
+        aiBadgeHidden: aiBadge ? aiBadge.classList.contains('hidden') : true,
+        aiBadgeAria: aiBadge ? (aiBadge.getAttribute('aria-label') || '') : '',
+      },
       stage, generation,
       kind: kindIndex(pet.genome.kind),
       kindId: CLAY_KINDS[kindIndex(pet.genome.kind)].id,
@@ -1166,13 +1355,31 @@ window.__namelessPet = {
         observed: !!b.observed, absorbed: !!b.absorbed, consumed: !!b.consumed,
         x: +b.pos.x.toFixed(2), z: +b.pos.z.toFixed(2),
         viewsUsed: b.spec.analysis?.viewsUsed || null, honest: b.spec.analysis?.honest || null,
+        material: b.group && b.group.userData && b.group.userData.material ? {
+          roughness: +b.group.userData.material.roughness.toFixed(2),
+          metalness: +b.group.userData.material.metalness.toFixed(2),
+          envIntensity: +b.group.userData.material.envMapIntensity.toFixed(2),
+          bump: !!b.group.userData.material.bumpMap,
+          bumpScale: +b.group.userData.material.bumpScale.toFixed(3),
+        } : null,
       })),
       shelter: shelter ? { type: shelter.type, x: +shelter.group.position.x.toFixed(2), z: +shelter.group.position.z.toFixed(2) } : null,
       morphology: c ? {
         bodyCenterY: +c.bodyCenterY.toFixed(3), height: +c.height.toFixed(3),
+        bodyBox: c.bodyMesh && c.bodyMesh.geometry && c.bodyMesh.geometry.boundingBox ? {
+          w: +(c.bodyMesh.geometry.boundingBox.max.x - c.bodyMesh.geometry.boundingBox.min.x).toFixed(3),
+          h: +(c.bodyMesh.geometry.boundingBox.max.y - c.bodyMesh.geometry.boundingBox.min.y).toFixed(3),
+          d: +(c.bodyMesh.geometry.boundingBox.max.z - c.bodyMesh.geometry.boundingBox.min.z).toFixed(3),
+        } : null,
         limbcCount: c.limbs ? c.limbs.length : 0,
         limbRoles: c.limbs ? c.limbs.map((l) => l.role) : [],
         features: c.features ? c.features.length : 0,
+        featureSway: c.features ? c.features.map((f) => ({
+          slot: f.slot, x: +(f.swayX || 0).toFixed(3), z: +(f.swayZ || 0).toFixed(3),
+          springX: +(f.spr ? f.spr.ax : 0).toFixed(3), springZ: +(f.spr ? f.spr.az : 0).toFixed(3),
+          delay: f.spr ? f.spr.delay : 0,
+        })) : [],
+        limbPivots: c.limbs ? c.limbs.map((l) => ({ role: l.role, y: +l.basePos.y.toFixed(3) })) : [],
         faceDraws: c.face.drawCount,
         faceExpr: c.face.expr,
         flatShading: c.bodyMat.flatShading,
@@ -1202,6 +1409,10 @@ window.__namelessPet = {
     };
   },
   _pet: pet, _physics: physics, _battle: battle, _scene: scene, _floor: floor, _sun: sun,
+  _opening: opening, _openingActive: () => openingActive, _pickOpening: (i) => opening._pickIndex(i),
+  _pausePet: (v) => { petPaused = !!v; },
+  _pauseBattle: (v) => { battlePaused = !!v; },
+  _stepBattle: (n = 1, h = 1 / 60) => { for (let i = 0; i < n; i++) battle.update(h); return battle.getSummary(); },
   _camera: camera, _controls: controls, _renderer: renderer, _cameraCapture: cameraCapture, _voice: voice,
   _gazeCam: gazeCam, _gaze: gaze, _symbols: symbols, _effects: effects, _ai: ai,
   _save: saveState, _switchKind: switchCreatureKind, _evolve: requestEvolve,
@@ -1242,11 +1453,14 @@ window.__namelessPet = {
     offlineReport = null;
     pet.buildGenome(baseGenome(initialSeed, bootKind), 1);
     rebuildShelter(pet.genome.kind);
+    openOpening();
+  } else {
+    chosen = true;
   }
   lastSig = saveSig();
   syncKindUI();
   updateUI();
-  if (physics.bodies.length === 0) startOnboarding();
+  if (!openingActive && physics.bodies.length === 0) startOnboarding();
   requestAnimationFrame(frame);
-  saveSoon();
+  if (!openingActive) saveSoon();
 })();

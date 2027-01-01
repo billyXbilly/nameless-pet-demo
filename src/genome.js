@@ -162,63 +162,115 @@ function buildFeature(f, kd, kindIdx, i) {
   const softHex = '#' + soft.getHexString();
   const darkHex = '#' + raw.clone().lerp(new THREE.Color('#6E665E'), 0.35).getHexString();
   const ivory = IVORY;
-  const colorScale = clamp(kd.height / 0.72, 0.7, 1.18);
+  // v7.1: attachments are sized from the body's real extents (v7 scaled them from height only, so the flat
+  // blue pebble got 0.7× features that read as tiny thin plates). Now every attachment is a chunky clay piece.
+  const W = kd.width || 0.9;      // body width  (x)
+  const D = kd.depth || 0.9;      // body depth  (z)
+  const H = kd.height || 0.7;
 
   let holder, meshes = [];
 
   if (slot === 'side' && kindIdx === 2) {
-    // YELLOW GRAIN: ivory collar band wrapped around the neck
+    // YELLOW GRAIN: ivory collar band wrapped around the neck (thicker clay tube)
     holder = featureHolder(anchor, 'z');
     const bandMat = matteMat({ color: '#' + new THREE.Color(ivory).lerp(raw, 0.10).getHexString() });
-    const g = new THREE.TorusGeometry(0.198, 0.052, 16, 44);
-    g.scale(1, 1, 1.9); // wider along the neck axis
+    const g = new THREE.TorusGeometry(0.205, 0.064, 18, 48);
+    g.scale(1, 1, 1.85); // wider along the neck axis
     const m = new THREE.Mesh(g, bandMat);
     holder.add(m); meshes.push(m);
   } else if (slot === 'head' && kindIdx === 2) {
-    // YELLOW GRAIN: small embedded button disc on the head-top
-    holder = featureHolder(anchor, 'y');
-    holder.position.addScaledVector(anchor.normal, -0.006);
-    const discMat = matteMat({ color: softHex });
-    const rimMat = matteMat({ color: ivory });
-    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.06, 0.026, 28), discMat);
-    disc.position.y = 0.004; holder.add(disc); meshes.push(disc);
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.062, 0.016, 12, 32), rimMat);
-    rim.rotation.x = Math.PI / 2; rim.position.y = 0.012; holder.add(rim); meshes.push(rim);
-  } else if (slot === 'head') {
-    // cup-rim / recessed socket ring lying flush on the top of the body
+    // YELLOW GRAIN: chunky embedded button disc on the head-top
     holder = featureHolder(anchor, 'y');
     holder.position.addScaledVector(anchor.normal, -0.012);
-    const green = kindIdx === 1;
-    const rimHex = green
-      ? '#' + new THREE.Color('#9BA3A9').lerp(raw, 0.35).getHexString()
-      : '#' + new THREE.Color(ivory).lerp(raw, 0.06).getHexString();
+    const discMat = matteMat({ color: softHex });
+    const rimMat = matteMat({ color: ivory });
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.074, 0.078, 0.050, 30), discMat);
+    disc.position.y = 0.010; holder.add(disc); meshes.push(disc);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.080, 0.024, 14, 36), rimMat);
+    rim.rotation.x = Math.PI / 2; rim.position.y = 0.028; holder.add(rim); meshes.push(rim);
+  } else if (slot === 'head' && kindIdx === 1) {
+    // GREEN BLOCK: thick terracotta-style lid + knob sitting on the monolith crown (master sheet row 3)
+    holder = featureHolder(anchor, 'y');
+    holder.position.addScaledVector(anchor.normal, -0.028);
+    const lidMat = matteMat({ color: '#' + raw.clone().lerp(new THREE.Color('#C97A52'), 0.45).getHexString() });
+    const knobMat = matteMat({ color: ivory });
+    const lidR = W * 0.33;
+    const lid = new THREE.Mesh(new THREE.SphereGeometry(lidR, 32, 18, 0, Math.PI * 2, 0, Math.PI * 0.52), lidMat);
+    lid.scale.set(1, 0.42, 1); lid.position.y = 0.012; holder.add(lid); meshes.push(lid);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(lidR * 0.97, lidR * 0.16, 14, 40), lidMat);
+    rim.rotation.x = Math.PI / 2; rim.position.y = 0.012; holder.add(rim); meshes.push(rim);
+    const knob = new THREE.Mesh(new THREE.SphereGeometry(lidR * 0.24, 20, 14), knobMat);
+    knob.scale.set(1, 0.82, 1); knob.position.y = lidR * 0.42 + 0.012; holder.add(knob); meshes.push(knob);
+  } else if (slot === 'head') {
+    // BLUE PEBBLE / CREAM SEED: thick cream cup rim (master-sheet cup collar) with a recessed clay bottom
+    holder = featureHolder(anchor, 'y');
+    const cream = kindIdx === 3;
+    const outerR = W * (cream ? 0.30 : 0.175);   // outer radius of the rim (blue ≈ 0.236, cream ≈ 0.25)
+    const tube = outerR * (cream ? 0.27 : 0.255);
+    const R = outerR - tube;
+    holder.position.addScaledVector(anchor.normal, cream ? -0.045 : -0.030);
+    if (cream) {
+      // the sheet shows the cream seed's cup rim perched at a jaunty tilt
+      holder.quaternion.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0.10, 0, 0.24)));
+    }
+    const rimHex = '#' + new THREE.Color(ivory).lerp(raw, 0.06).getHexString();
     const rimMat = matteMat({ color: rimHex });
-    const innerMat = matteMat({ color: green ? darkHex : '#' + new THREE.Color(ivory).lerp(new THREE.Color('#8A8174'), 0.45).getHexString() });
-    const R = (green ? 0.105 : 0.115) * colorScale;
-    const tube = 0.032 * colorScale;
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(R, tube, 16, 40), rimMat);
-    rim.rotation.x = Math.PI / 2; rim.position.y = 0.014; holder.add(rim); meshes.push(rim);
-    const fill = new THREE.Mesh(new THREE.CylinderGeometry(R - tube * 0.55, R - tube * 0.55, 0.022, 36), innerMat);
-    fill.position.y = -0.006; holder.add(fill); meshes.push(fill);
+    const innerMat = matteMat({ color: '#' + new THREE.Color(ivory).lerp(new THREE.Color('#8A8174'), 0.42).getHexString() });
+    const rimGeo = new THREE.TorusGeometry(R, tube, 18, 48);
+    rimGeo.scale(1, 1, 1.62); // taller clay wall along the normal (thick cup lip, not a wire ring)
+    const rim = new THREE.Mesh(rimGeo, rimMat);
+    rim.rotation.x = Math.PI / 2; rim.position.y = tube * 0.6; holder.add(rim); meshes.push(rim);
+    const fill = new THREE.Mesh(new THREE.CylinderGeometry(R + tube * 0.15, R - tube * 0.15, tube * 1.95, 36), innerMat);
+    fill.position.y = tube * 0.35; holder.add(fill); meshes.push(fill);
   } else if (slot === 'side') {
-    // embedded clay pad on the flank (obj colour, flush, half sunk)
+    holder = featureHolder(anchor, 'y');
+    if (kindIdx === 1) {
+      // GREEN BLOCK: thick rolled scroll stuck vertically on the flank (chunky clay roll)
+      holder.position.addScaledVector(anchor.normal, -0.060);
+      const rollMat = matteMat({ color: softHex });
+      const capMat = matteMat({ color: ivory });
+      const roll = new THREE.Mesh(new THREE.CapsuleGeometry(0.092, 0.17, 10, 24), rollMat);
+      roll.rotation.z = Math.PI / 2; // capsule axis → vertical (world y) after the holder aligns y→normal
+      roll.position.y = 0.020; holder.add(roll); meshes.push(roll);
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.070, 0.070, 0.036, 24), capMat);
+      cap.rotation.z = Math.PI / 2; cap.position.set(0.018, 0.115, 0); holder.add(cap); meshes.push(cap);
+    } else if (kindIdx === 3) {
+      // CREAM SEED: thick round ribbed cap disc (the blue-grey cap of the master sheet, in object colour)
+      holder.position.addScaledVector(anchor.normal, -0.045);
+      const capMat = matteMat({ color: softHex });
+      const rimMat = matteMat({ color: '#' + raw.clone().lerp(new THREE.Color('#F0EAE0'), 0.28).getHexString() });
+      const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.128, 0.138, 0.098, 30), capMat);
+      disc.position.y = 0.052; holder.add(disc); meshes.push(disc);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.128, 0.026, 14, 40), rimMat);
+      rim.rotation.x = Math.PI / 2; rim.position.y = 0.096; holder.add(rim); meshes.push(rim);
+      // raised ribs so the silhouette reads as a chunky ridged cap
+      for (let q = 0; q < 8; q++) {
+        const a = (q / 8) * Math.PI * 2;
+        const rib = new THREE.Mesh(new THREE.CapsuleGeometry(0.016, 0.082, 4, 8), rimMat);
+        rib.position.set(Math.cos(a) * 0.132, 0.050, Math.sin(a) * 0.132);
+        holder.add(rib); meshes.push(rib);
+      }
+    } else {
+      // BLUE PEBBLE: thick wavy clay handle pad (-v7 was a 0.04 thin plate)
+      holder.position.addScaledVector(anchor.normal, -0.052);
+      const padMat = matteMat({ color: softHex });
+      const pad = new THREE.Mesh(new RoundedBoxGeometry(0.34, 0.135, 0.235, 5, 0.060), padMat);
+      pad.position.y = 0.030; holder.add(pad); meshes.push(pad);
+      // outer rolled lobe → wavy handle silhouette like the master sheet
+      const lobe = new THREE.Mesh(new THREE.SphereGeometry(0.085, 20, 14), padMat);
+      lobe.scale.set(1.55, 0.72, 1.0); lobe.position.set(0.02, 0.105, 0); holder.add(lobe); meshes.push(lobe);
+    }
+  } else {
+    // back medallion: thick ivory ring + recessed clay disc
     holder = featureHolder(anchor, 'y');
     holder.position.addScaledVector(anchor.normal, -0.022);
-    const dims = { 0: [0.34, 0.24], 1: [0.24, 0.20], 3: [0.30, 0.23] }[kindIdx] || [0.26, 0.2];
-    const padMat = matteMat({ color: softHex });
-    const pad = new THREE.Mesh(new RoundedBoxGeometry(dims[0], 0.04, dims[1], 4, 0.04), padMat);
-    pad.position.y = 0.004; holder.add(pad); meshes.push(pad);
-  } else {
-    // back medallion: ivory ring + recessed clay disc
-    holder = featureHolder(anchor, 'y');
-    holder.position.addScaledVector(anchor.normal, -0.010);
     const rimMat = matteMat({ color: '#' + new THREE.Color(ivory).lerp(raw, 0.08).getHexString() });
     const discMat = matteMat({ color: softHex });
-    const R = 0.082 * colorScale;
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(R, 0.02 * colorScale, 12, 36), rimMat);
-    rim.rotation.x = Math.PI / 2; rim.position.y = 0.01; holder.add(rim); meshes.push(rim);
-    const disc = new THREE.Mesh(new THREE.CylinderGeometry(R - 0.012, R - 0.012, 0.022, 30), discMat);
-    disc.position.y = -0.004; holder.add(disc); meshes.push(disc);
+    const R = clamp(W * 0.085, 0.085, 0.125);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(R, R * 0.36, 14, 40), rimMat);
+    rim.rotation.x = Math.PI / 2; rim.position.y = 0.020; holder.add(rim); meshes.push(rim);
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(R - R * 0.22, R - R * 0.22, 0.058, 32), discMat);
+    disc.position.y = 0.002; holder.add(disc); meshes.push(disc);
   }
 
   for (const m of meshes) { m.castShadow = true; m.receiveShadow = true; }
@@ -226,6 +278,8 @@ function buildFeature(f, kd, kindIdx, i) {
     holder, slot, index: i, label: f.label,
     basePos: holder.position.clone(), baseQuat: holder.quaternion.clone(),
     swayX: 0, swayZ: 0, velX: 0, velZ: 0,
+    // v7.1 traveling-wave spring state (damped angular spring + per-feature delay, driven in pet.js)
+    spr: { ax: 0, az: 0, vx: 0, vz: 0, delay: 0.035 + i * 0.055, k: 120 / (1 + i * 0.28), c: 9.2 },
   };
 }
 

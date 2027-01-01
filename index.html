@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#F5EFE6" />
     <meta name="description" content="말 없는 3D 인공생명체 — 무광 클레이 생명체가 사진 속 물건을 삼키며 진화하는 장난감" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cellipse cx='32' cy='36' rx='26' ry='16' fill='%239AA6B8'/%3E%3Ccircle cx='25' cy='34' r='2.8' fill='%23262220'/%3E%3Ccircle cx='39' cy='34' r='2.8' fill='%23262220'/%3E%3C/svg%3E" />
-    <title>말 없는 3D 펫 · v7 클레이</title>
+    <title>말 없는 3D 펫 · v7.1 클레이</title>
   </head>
   <body>
     <canvas id="scene" aria-label="3D 장면 — 손가락으로 돌리고 확대할 수 있어요"></canvas>
@@ -71,37 +71,31 @@
         </button>
       </div>
 
-      <!-- tiny emotion preview strip (6 expressions) -->
-      <div id="expr-pill" class="expr-pill" role="group" aria-label="표정 미리보기">
-        <i data-expr="calm" title="평온"></i>
-        <i data-expr="happy" title="기쁨"></i>
-        <i data-expr="curious" title="호기심"></i>
-        <i data-expr="sleepy" title="졸림"></i>
-        <i data-expr="sulky" title="삐짐"></i>
-        <i data-expr="angry" title="화남"></i>
-      </div>
-
-      <!-- bottom floating capsule dock: evolve (ring) · scan · battle -->
+      <!-- bottom floating capsule dock: evolve (3-segment gauge) · scan (primary) · battle -->
       <div class="dock bottom">
         <button id="btn-evolve" class="ibtn big dock-btn" aria-label="진화하기" title="진화">
-          <svg viewBox="0 0 24 24" width="25" height="25" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 3l1.7 4.9L18.5 9.5l-4.8 1.6L12 16l-1.7-4.9L5.5 9.5l4.8-1.6L12 3z" />
             <path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z" />
             <path d="M5.5 15l.5 1.4 1.4.5-1.4.5-.5 1.4-.5-1.4L3.6 17l1.4-.5.5-1.5z" />
           </svg>
           <svg class="ring" viewBox="0 0 48 48" aria-hidden="true">
             <circle class="ring-track" cx="24" cy="24" r="21" />
-            <circle class="ring-fill" cx="24" cy="24" r="21" />
+            <circle class="ring-seg" data-seg="0" cx="24" cy="24" r="21" transform="rotate(-90 24 24)" />
+            <circle class="ring-seg" data-seg="1" cx="24" cy="24" r="21" transform="rotate(30 24 24)" />
+            <circle class="ring-seg" data-seg="2" cx="24" cy="24" r="21" transform="rotate(150 24 24)" />
           </svg>
+          <i class="evolve-halo" aria-hidden="true"></i>
         </button>
         <button id="btn-camera" class="ibtn cam dock-btn" aria-label="2~3장 찍어 3D 물건 만들기" title="2~3뷰 3D 스캔">
-          <svg viewBox="0 0 24 24" width="27" height="27" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.6l1.1-1.6h5.6L15.9 6h1.6A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-8z" />
             <circle cx="12" cy="12.5" r="3.2" />
           </svg>
+          <i class="cam-halo" aria-hidden="true"></i>
         </button>
         <button id="btn-battle" class="ibtn big dock-btn" aria-label="1대1 스모 배틀" title="스모 배틀">
-          <svg viewBox="0 0 24 24" width="25" height="25" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <path d="M4.2 4.2l10.6 10.6" />
             <path d="M12.8 17.2l4.4-4.4" />
             <path d="M15 15l4.2 4.2" />

@@ -113,6 +113,39 @@ function makeGeometryFromSurface(surfaceFn) {
   return geo;
 }
 
+/* underside height of a built geometry directly below (x, z) — lets tiny nubs be planted
+   physically INTO the belly clay so they never float like loose beads */
+function undersideAt(geo, x, z, rad = 0.13) {
+  const pos = geo.attributes.position;
+  let minY = Infinity;
+  const r2 = rad * rad;
+  for (let i = 0; i < pos.count; i++) {
+    const vx = pos.getX(i), vz = pos.getZ(i);
+    const dx = vx - x, dz = vz - z;
+    if (dx * dx + dz * dz > r2) continue;
+    const vy = pos.getY(i);
+    if (vy < minY) minY = vy;
+  }
+  if (!Number.isFinite(minY)) minY = geo.boundingBox.min.y;
+  return minY;
+}
+
+/* v7.1 — build a ground-contact foot that is embedded into the belly by construction.
+   The nub's top is always pushed at least 1.25 × ry INSIDE the underside clay (max merge, no gap),
+   while its bottom reaches the floor line (body bottom − protrude). Returns { pivot, size } + drop. */
+function plantedFoot(geo, x, z, size, protrude, tiltZ = 0) {
+  const [sx, sy, sz] = size;
+  const ry = sy;
+  const bottom = geo.boundingBox.min.y;
+  const belly = undersideAt(geo, x, z, 0.14);
+  const wantCenter = bottom - protrude + ry;      // foot bottom sits `protrude` below the body bottom
+  const minCenter = belly + 0.25 * ry;            // or: top 1.25·ry buried inside the body → never detached
+  const cy = Math.max(wantCenter, minCenter);
+  const footBottom = cy - ry;
+  const drop = Math.max(0, bottom - footBottom);  // how far this foot protrudes below the flat body bottom
+  return { pivot: [x, cy, z], size: [sx, sy, sz], baseRot: [Math.abs(x) > 0.2 ? 0.08 : 0.1, 0, tiltZ], drop };
+}
+
 function computeCenter(surface0, flattenY = null, flattenK = 0.3) {
   const src = unitSphereGeo().attributes.position;
   const d = new THREE.Vector3(), p = new THREE.Vector3();
@@ -160,27 +193,35 @@ function buildBlue() {
   const surface = (dir, out) => { surface0(dir, out); out.sub(c); return out; };
   const geo = makeGeometryFromSurface(surface);
   const h = geo.boundingBox.max.y - geo.boundingBox.min.y; // ≈ 0.46
-  const legDrop = 0.08;
-  const bottom = -h / 2;
+  const width = geo.boundingBox.max.x - geo.boundingBox.min.x;
+  const depth = geo.boundingBox.max.z - geo.boundingBox.min.z;
   const mk = (dir) => { const v = new THREE.Vector3(); surface(dir, v); return { pos: v, normal: dir.clone() }; };
+  // v7.1: feet moved in under the flat belly and planted INTO the clay (v7 had them at ±0.40 where the
+  // underside curls up, so they hung beneath it like loose beads). Now each nub's top melts into the belly.
+  const feet = [
+    plantedFoot(geo, -0.31, 0.20, [0.068, 0.074, 0.072], 0.072, 0.14),
+    plantedFoot(geo, 0.31, 0.20, [0.068, 0.074, 0.072], 0.072, -0.14),
+    plantedFoot(geo, -0.30, -0.19, [0.064, 0.070, 0.068], 0.068, 0.12),
+    plantedFoot(geo, 0.30, -0.19, [0.064, 0.070, 0.068], 0.068, -0.12),
+  ];
+  const legDrop = Math.max(...feet.map((f) => f.drop), 0);
   return {
     kind: 'blue_pebble', color: '#8A9EB0',
     meshes: [{ geo, center: [0, 0, 0] }],
     surface,
-    height: h, bodyCenterY: h / 2 + legDrop, colliderR: 0.46,
-    face: { dir: norm(new THREE.Vector3(0.0, 0.0, 1)), span: 1.02, eyeGapWorld: 0.30, eyeRWorld: 0.041 },
+    height: h, width, depth, bodyCenterY: h / 2 + legDrop, colliderR: 0.46,
+    // v7.1: face nudged up onto the upper-front dome so the mouth never slips under the curved lower edge
+    // (it was getting clipped in the top-down battle camera)
+    face: { dir: norm(new THREE.Vector3(0.0, 0.30, 1)), span: 1.0, eyeGapWorld: 0.30, eyeRWorld: 0.041 },
     anchors: {
       head: mk(norm(new THREE.Vector3(0.02, 1, 0.05))),
       side: mk(norm(new THREE.Vector3(0.96, 0.22, 0.05))),
       back: mk(norm(new THREE.Vector3(-0.06, 0.24, -1))),
     },
-    limbs: [
-      // 4 tiny stubby round feet peeking under the belly (front pair + back pair)
-      { role: 'foot', pivot: [-0.40, bottom - legDrop + 0.058, 0.23], size: [0.060, 0.058, 0.064], childY: 0, baseRot: [0.12, 0, 0.16], side: -1, front: 1 },
-      { role: 'foot', pivot: [0.40, bottom - legDrop + 0.058, 0.23], size: [0.060, 0.058, 0.064], childY: 0, baseRot: [0.12, 0, -0.16], side: 1, front: 1 },
-      { role: 'foot', pivot: [-0.40, bottom - legDrop + 0.056, -0.22], size: [0.058, 0.056, 0.060], childY: 0, baseRot: [-0.12, 0, 0.14], side: -1, front: -1 },
-      { role: 'foot', pivot: [0.40, bottom - legDrop + 0.056, -0.22], size: [0.058, 0.056, 0.060], childY: 0, baseRot: [-0.12, 0, -0.14], side: 1, front: -1 },
-    ],
+    limbs: feet.map((f, i) => ({
+      role: 'foot', pivot: f.pivot, size: f.size, childY: 0, baseRot: f.baseRot,
+      side: i % 2 === 0 ? -1 : 1, front: i < 2 ? 1 : -1,
+    })),
   };
 }
 
@@ -208,6 +249,8 @@ function buildGreen() {
   const surface = (dir, out) => { surface0(dir, out); out.sub(c); return out; };
   const geo = makeGeometryFromSurface(surface);
   const h = geo.boundingBox.max.y - geo.boundingBox.min.y; // ≈ 0.94
+  const width = geo.boundingBox.max.x - geo.boundingBox.min.x;
+  const depth = geo.boundingBox.max.z - geo.boundingBox.min.z;
   const legDrop = 0.09;
   const bottom = -h / 2;
   const halfW = geo.boundingBox.max.x; // ≈ 0.41
@@ -216,7 +259,7 @@ function buildGreen() {
     kind: 'green_block', color: '#A3AF97',
     meshes: [{ geo, center: [0, 0, 0] }],
     surface,
-    height: h, bodyCenterY: h / 2 + legDrop, colliderR: clamp(h * 0.45, 0.4, 0.5),
+    height: h, width, depth, bodyCenterY: h / 2 + legDrop, colliderR: clamp(h * 0.45, 0.4, 0.5),
     face: { dir: norm(new THREE.Vector3(0.02, 0.13, 1)), span: 0.72, eyeGapWorld: 0.24, eyeRWorld: 0.038 },
     anchors: {
       head: mk(norm(new THREE.Vector3(-0.62, 0.74, 0.36))), // upper-left front corner socket
@@ -271,7 +314,7 @@ function buildYellow() {
     kind: 'yellow_grain', color: '#E0C58A',
     meshes,
     surface,
-    height, bodyCenterY: height / 2, colliderR: 0.44,
+    height, width: maxX - minX, depth: maxZ - minZ, bodyCenterY: height / 2, colliderR: 0.44,
     face: { dir: norm(new THREE.Vector3(0.4, 0.44, 0.8)), span: 0.82, eyeGapWorld: 0.09, eyeRWorld: 0.0205 },
     headCenter,
     neck: { pos: neckWorld, axis: neckAxis },
@@ -290,22 +333,28 @@ function buildYellow() {
   };
 }
 
-/* 3 ── CREAM SEED · smooth warm cream teardrop/seed + 2 short round feet */
+/* 3 ── CREAM SEED · v7.1 plump rounded rice-grain (master sheet `v7-exact-cream-seed-sheet.png`) + 2 feet
+   v7 was a pointed teardrop / peach; the master sheet is a chubby grain: broad rounded crown, full low belly,
+   height : width ≈ 1.2 : 1, a whisper of lean, tiny feet planted into the underside. */
 function buildCream() {
   const planes = icosaPlanes(1.0, 0.07, 11);
   const K = 6.0; // smooth egg with a whisper of hand-pressed facets
-  const R = 0.455;
+  const RX = 0.368, RY = 0.528, RZ = 0.340;
   const surface0 = (dir, out) => {
-    const r = softPolytopeR(planes, K, dir) * grain(dir, 3, 0.016, 0.005) * R;
+    const r = softPolytopeR(planes, K, dir) * grain(dir, 3, 0.015, 0.0045);
     const ny = dir.y;
-    // teardrop: full belly low, gently narrowing crown that leans a touch to +x
-    const wf = 1.045 - 0.30 * Math.pow(clamp((ny + 0.1) / 1.1, 0, 1), 1.35);
-    const lean = 0.075 * Math.pow(clamp((ny - 0.05) / 0.95, 0, 1), 1.6);
-    let x = dir.x * r * wf + lean * R;
-    let y = ny * r * 1.02;
-    let z = dir.z * r * wf;
-    // flatter heavy sit bottom
-    if (y < -0.33) y = -0.33 + (y + 0.33) * 0.35;
+    // master-sheet grain profile: full lower belly, soft waist around the middle, gently rounded crown (no point)
+    const crown = clamp((ny - 0.02) / 0.98, 0, 1);
+    const belly = clamp((-ny - 0.02) / 0.98, 0, 1);
+    const waist = Math.exp(-Math.pow((ny - 0.22) / 0.30, 2));
+    const wf = 1.05 - 0.16 * Math.pow(crown, 1.9) - 0.05 * Math.pow(belly, 1.8) - 0.032 * waist;
+    const lean = 0.022 * Math.pow(crown, 1.6) + 0.006 * ny;
+    let x = dir.x * r * RX * wf + lean * RX;
+    let y = ny * r * RY;
+    let z = dir.z * r * RZ * wf;
+    // heavy soft sit bottom (slightly flattened so it settles like clay)
+    const flat = -RY * 0.80;
+    if (y < flat) y = flat + (y - flat) * 0.32;
     out.set(x, y, z);
     return out;
   };
@@ -313,25 +362,29 @@ function buildCream() {
   const surface = (dir, out) => { surface0(dir, out); out.sub(c); return out; };
   const geo = makeGeometryFromSurface(surface);
   const h = geo.boundingBox.max.y - geo.boundingBox.min.y;
-  const legDrop = 0.085;
-  const bottom = -h / 2;
+  const width = geo.boundingBox.max.x - geo.boundingBox.min.x;
+  const depth = geo.boundingBox.max.z - geo.boundingBox.min.z;
   const mk = (dir) => { const v = new THREE.Vector3(); surface(dir, v); return { pos: v, normal: dir.clone() }; };
+  const feet = [
+    plantedFoot(geo, -0.125, 0.11, [0.072, 0.074, 0.078], 0.074, 0.07),
+    plantedFoot(geo, 0.125, 0.11, [0.072, 0.074, 0.078], 0.074, -0.07),
+  ];
+  const legDrop = Math.max(...feet.map((f) => f.drop), 0);
   return {
     kind: 'cream_seed', color: '#E6DCCB',
     meshes: [{ geo, center: [0, 0, 0] }],
     surface,
-    height: h, bodyCenterY: h / 2 + legDrop, colliderR: clamp(h * 0.45, 0.36, 0.5),
-    face: { dir: norm(new THREE.Vector3(0.05, 0.05, 1)), span: 0.86, eyeGapWorld: 0.205, eyeRWorld: 0.030 },
+    height: h, width, depth, bodyCenterY: h / 2 + legDrop, colliderR: clamp(h * 0.45, 0.36, 0.5),
+    face: { dir: norm(new THREE.Vector3(0.04, 0.09, 1)), span: 0.78, eyeGapWorld: 0.195, eyeRWorld: 0.0275 },
     anchors: {
       head: mk(norm(new THREE.Vector3(0.02, 1, 0.08))),
       side: mk(norm(new THREE.Vector3(0.95, 0.24, 0.12))),
       back: mk(norm(new THREE.Vector3(0.03, 0.2, -1))),
     },
-    limbs: [
-      // 2 short round feet tucked under the front belly
-      { role: 'foot', pivot: [-0.14, bottom - legDrop + 0.062, 0.14], size: [0.066, 0.062, 0.070], childY: 0, baseRot: [0.1, 0, 0.08], side: -1, front: 1 },
-      { role: 'foot', pivot: [0.14, bottom - legDrop + 0.062, 0.14], size: [0.066, 0.062, 0.070], childY: 0, baseRot: [0.1, 0, -0.08], side: 1, front: 1 },
-    ],
+    limbs: feet.map((f, i) => ({
+      role: 'foot', pivot: f.pivot, size: f.size, childY: 0, baseRot: f.baseRot,
+      side: i === 0 ? -1 : 1, front: 1,
+    })),
   };
 }
 

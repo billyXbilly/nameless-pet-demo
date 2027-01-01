@@ -197,6 +197,9 @@ export class FaceDecal {
   setPulse(v) { this.overrides.pulse = clamp(v, 0, 1); }
   setTremble(v) { this.overrides.tremble = clamp(v, 0, 2.4); }
 
+  /** v7.1.2 — force an immediate blink (tap / pet reaction feedback) */
+  blink() { this.blinkPhase = 1; this.blinkT = 2.2 + Math.random() * 2.6; }
+
   update(dt) {
     this._t += dt;
     if (this.blendT < 1) {
@@ -253,7 +256,9 @@ export class FaceDecal {
     const r = this.eyeR;
     const gap = this.eyeGap;
     const cxL = CW / 2 - gap / 2, cxR = CW / 2 + gap / 2;
-    const eyeY = CH / 2 - r * 0.35;
+    // v7.1: the whole face sits a touch higher and the mouth a little closer to the eye line, so on low
+    // flat bodies (blue pebble) the mouth never slides under the curved lower edge in the battle camera
+    const eyeY = CH / 2 - r * 0.62;
 
     const open = c.eyeOpen * (1 - blink * 0.94);
     const drawDot = (cx, raise, scale, isLeft) => {
@@ -374,7 +379,7 @@ export class FaceDecal {
     ctx.restore();
 
     // ---- mouth
-    const my = CH / 2 + r * 2.15;
+    const my = CH / 2 + r * 1.92;
     ctx.save();
     ctx.strokeStyle = MOUTH_INK;
     ctx.fillStyle = MOUTH_INK;

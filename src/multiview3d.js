@@ -321,6 +321,37 @@ export function reconstructFromViews(rawViews, opts = {}) {
   }
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
 
+  // ---- v7.1 relief UVs (planar per dominant axis: front quadrant / side quadrant) + bump canvas + PBR gloss
+  const uv = new Float32Array(nV * 2);
+  for (let v = 0; v < nV; v++) {
+    const X = px[v * 3], Y = px[v * 3 + 1], Z = px[v * 3 + 2];
+    const nx = nrm.getX(v), nz = nrm.getZ(v);
+    const useSide = !!side && Math.abs(nx) > Math.abs(nz) * 1.1 + 0.14;
+    let ox, oy;
+    if (useSide) {
+      ox = 128 + 64 + (-Z) * CANON_PX;
+      oy = 64 - Y * CANON_PX;
+    } else {
+      ox = 64 + X * CANON_PX;
+      oy = 64 - Y * CANON_PX;
+    }
+    ox = useSide ? clamp(ox, 130, 254) : clamp(ox, 2, 126);
+    oy = clamp(oy, 2, 126);
+    uv[v * 2] = ox / 256;
+    uv[v * 2 + 1] = oy / CANON_RES; // texture flipY=false → v measured from the top row
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  let reliefCanvas = null;
+  try { reliefCanvas = buildReliefCanvas(front, side); } catch (e) { reliefCanvas = null; }
+  const gloss = estimateGloss(front, side);
+  const material = {
+    gloss: +gloss.toFixed(2),
+    roughness: +(0.62 - 0.38 * gloss).toFixed(2),      // 0.62 satin → 0.24 glazed ceramic
+    metalness: +clamp((gloss - 0.60) * 0.42, 0, 0.22).toFixed(2),
+    envIntensity: +(0.82 + 0.46 * gloss).toFixed(2),
+    bumpScale: 1.4,
+  };
+
   // ---- normalize size & centre: world height = opts.height
   geo.computeBoundingBox();
   const bb = geo.boundingBox;
@@ -342,10 +373,84 @@ export function reconstructFromViews(rawViews, opts = {}) {
     colliderR: clamp(maxDim * 0.44, 0.18, 0.46),
     averageColor: '#' + avg.getHexString(),
     viewsUsed: views.map((v) => v.axis),
+    reliefCanvas, material,
     honest: method === 'single'
       ? '1뷰 대칭 추정(깊이 스캔 아님)' : method === 'hull2'
         ? '2뷰 실루엣 교차(숨은 오목면 추정 불가)' : '3뷰 실루엣 교차(숨은 오목면 추정 불가)',
   };
+}
+
+/* ================================================================== v7.1 photo relief (bump) map + material gloss estimate
+   From the reels: a 2–3 view Visual Hull should not look like a smooth matte balloon — it gets a light
+   bump/normal relief generated from the captured photo's own brightness and edges, so studio light
+   catches tiny ridges and specks on the object surface. The relief is packed as one 256×128 canvas:
+   left 128² = front-view relief, right 128² = side-view relief (or front copy when no side view). */
+function buildReliefCanvas(front, side) {
+  const R = CANON_RES;
+  const cv = document.createElement('canvas');
+  cv.width = R * 2; cv.height = R;
+  const ctx = cv.getContext('2d');
+  const img = ctx.createImageData(R * 2, R);
+  const paint = (view, xOff) => {
+    if (!view) return;
+    const lum = new Float32Array(R * R);
+    for (let i = 0; i < R * R; i++) {
+      if (!view.mask[i]) { lum[i] = 0; continue; }
+      lum[i] = (0.299 * view.rgb[i * 3] + 0.587 * view.rgb[i * 3 + 1] + 0.114 * view.rgb[i * 3 + 2]) / 255;
+    }
+    // one 3×3 masked blur removes photo noise while keeping the soft clay micro-relief
+    const bl = new Float32Array(R * R);
+    for (let y = 0; y < R; y++) for (let x = 0; x < R; x++) {
+      let s = 0, n = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= R || yy >= R) continue;
+        const i = yy * R + xx;
+        if (!view.mask[i]) continue;
+        s += lum[i]; n++;
+      }
+      bl[y * R + x] = n ? s / n : 0;
+    }
+    for (let y = 0; y < R; y++) for (let x = 0; x < R; x++) {
+      const i = y * R + x;
+      let h = 0;
+      if (view.mask[i]) {
+        const xm = x > 0 ? i - 1 : i, xp = x < R - 1 ? i + 1 : i;
+        const ym = y > 0 ? i - R : i, yp = y < R - 1 ? i + R : i;
+        // Sobel on the raw luminance → crisp micro edges; plus a high-pass grain for photo texture
+        const gx = (bl[xp] - bl[xm]) * 2 + (lum[xp] - lum[xm]);
+        const gy = (bl[yp] - bl[ym]) * 2 + (lum[yp] - lum[ym]);
+        const edge = Math.min(1, Math.hypot(gx, gy) * 4.5);
+        const grain = clamp((lum[i] - bl[i]) * 3.2, -0.35, 0.35);
+        h = clamp(0.40 + bl[i] * 0.34 + edge * 0.40 + grain, 0, 1);
+      }
+      const v = Math.round(h * 255);
+      const o = (y * R * 2 + xOff + x) * 4;
+      img.data[o] = v; img.data[o + 1] = v; img.data[o + 2] = v; img.data[o + 3] = 255;
+    }
+  };
+  paint(front, 0);
+  paint(side || front, R);
+  ctx.putImageData(img, 0, 0);
+  return cv;
+}
+
+/* glossy / satin / matte: estimated from how much bright specular area & tonal contrast the photo has */
+function estimateGloss(front, side) {
+  let n = 0, sum = 0, sum2 = 0, hi = 0;
+  const scan = (v) => {
+    if (!v) return;
+    for (let i = 0; i < CANON_RES * CANON_RES; i++) {
+      if (!v.mask[i]) continue;
+      const l = (0.299 * v.rgb[i * 3] + 0.587 * v.rgb[i * 3 + 1] + 0.114 * v.rgb[i * 3 + 2]) / 255;
+      n++; sum += l; sum2 += l * l; if (l > 0.84) hi++;
+    }
+  };
+  scan(front); scan(side);
+  if (!n) return 0.45;
+  const mean = sum / n;
+  const sd = Math.sqrt(Math.max(0, sum2 / n - mean * mean));
+  return clamp(0.18 + (hi / n) * 2.3 + clamp((sd - 0.09) * 1.0, 0, 0.42), 0, 1);
 }
 
 /* ================================================================== demo multi-view presets (no camera needed)

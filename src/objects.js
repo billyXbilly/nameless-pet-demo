@@ -13,14 +13,50 @@ import {
 
 let OBJ_UID = 1;
 
+/* v7.1: canvas relief → bump texture (photo brightness/edges, no UV seam wrap) */
+function reliefTexture(canvas) {
+  if (!canvas) return null;
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.flipY = false;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/* PBR contrast against the matte clay pet: glossy glazed ceramic / glass, semi-gloss ceramic, satin plastic */
+export function objectMaterialParams(result) {
+  const m = (result && result.material) || {};
+  return {
+    roughness: m.roughness ?? 0.42,
+    metalness: m.metalness ?? 0.03,
+    envIntensity: m.envIntensity ?? 1.0,
+    bumpScale: m.bumpScale ?? 1.4,
+  };
+}
+
 export function buildReconstructedGroup(result) {
-  const mat = matteMat({ vertexColors: true, roughness: 0.88, envIntensity: 0.55 });
+  const p = objectMaterialParams(result);
+  const mat = matteMat({
+    vertexColors: true,
+    roughness: p.roughness,
+    metalness: p.metalness,
+    envIntensity: p.envIntensity,
+    bumpMap: reliefTexture(result.reliefCanvas),
+    bumpScale: p.bumpScale,
+  });
+  mat.userData.pbr = { ...p };
   const mesh = new THREE.Mesh(result.geometry, mat);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   const g = new THREE.Group();
   g.add(mesh);
   g.userData.mesh = mesh;
+  g.userData.material = mat;
   return g;
 }
 
@@ -51,6 +87,7 @@ export function makeSpecFromResult(result, opts = {}) {
     honest: r.honest, nViews: r.nViews,
     brightness: 0.55, saturation: 0.3, foodLike: false, size: opts.size ?? 0.66,
     aiCutout: !!opts.aiCutout, cutoutMode: opts.cutoutMode || null,
+    material: r.material || null,
     viewsPacked: opts.viewsPacked || null,
   };
   return {
@@ -76,6 +113,7 @@ export function makeSpecFromResult(result, opts = {}) {
 export function makeSpecFromViews(views, opts = {}) {
   const result = reconstructFromViews(views, { height: opts.height ?? 0.66, res: opts.res });
   if (!result) return null;
+  if (opts.material && result.material) result.material = { ...result.material, ...opts.material };
   // keep the 3 small canonical view rasters with the spec so the object survives a page reload
   let packed = opts.viewsPacked || null;
   if (!packed) { try { packed = packViews(views); } catch (e) { packed = null; } }
@@ -95,6 +133,13 @@ export function makeSpecFromAnalysis(analysis, opts = {}) {
   });
 }
 
+/* demo preset PBR presets (glazed bottle/glass, semi-gloss mug, satin plastic box) */
+const DEMO_MATERIAL = {
+  bottle: { gloss: 0.92, roughness: 0.20, metalness: 0.06, envIntensity: 1.30, bumpScale: 2.2 },
+  mug: { gloss: 0.74, roughness: 0.30, metalness: 0.03, envIntensity: 1.16, bumpScale: 2.0 },
+  box: { gloss: 0.42, roughness: 0.44, metalness: 0.00, envIntensity: 0.96, bumpScale: 1.6 },
+};
+
 /** 1-tap demo action: the given preset's 2- or 3-view silhouette set → real visual hull */
 export function makeDemoSpec(preset = 'mug', nViews = 3, opts = {}) {
   const mod = preset;
@@ -106,6 +151,7 @@ export function makeDemoSpec(preset = 'mug', nViews = 3, opts = {}) {
     label: mod,
     template: mod,
     aiCutout: true,
+    material: DEMO_MATERIAL[mod] || null,
     viewsPacked,
   });
 }

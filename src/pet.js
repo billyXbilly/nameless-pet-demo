@@ -9,6 +9,16 @@ import { makeContactShadow } from './clay.js';
 
 const K_SQUASH = 190;
 const C_SQUASH = 13;
+const _swayEuler = new THREE.Euler();
+const _swayQuat = new THREE.Quaternion();
+
+/* delayed sample from the body-acceleration history (traveling-wave attachment lag) */
+function delayedSample(hist, t) {
+  if (!hist || !hist.length) return { ax: 0, ay: 0, az: 0 };
+  if (t <= hist[0].t) return hist[0];
+  for (let i = hist.length - 1; i >= 0; i--) if (hist[i].t <= t) return hist[i];
+  return hist[0];
+}
 
 /* ================================================================== v7 matte-clay creature runtime
    Motion, autonomous behaviour (behavior.js Brain), the six-expression state machine (face.js) and the
@@ -52,6 +62,11 @@ export class Pet {
     this.hopY = 0;
     this.hopT = 1; this.hopDur = 0.34; this.hopHeight = 0.16;
     this.hopQueued = 0;
+    // v7.1.2 elastic hop state: anticipation crouch → stretch launch → air arc → landing squish
+    this.anticT = 0; this.anticDurTotal = 0; this.pendingHop = null; this._anticLean = 0;
+    this.airStretch = 0; this.hopDust = false; this.hopStretchK = 1; this.hopSound = false;
+    // v7.1.2 touch: petting / dragging by the finger
+    this._dragging = false; this.dragTarget = null; this._dragStroke = 0; this._strokes = 0; this._fling = null;
 
     this.squash = 0; this.squashVel = 0;
     this.tilt = 0; this.tiltTarget = 0;
@@ -112,6 +127,8 @@ export class Pet {
     this._evolve = null;
     this._sulkyDir = { x: 0, z: 0 };
     this._swayT = 0;
+    this._driveHist = [];
+    this._prevVx = 0; this._prevVz = 0; this._prevHopVy = 0;
 
     this.buildGenome(null, 1);
   }
@@ -191,7 +208,7 @@ export class Pet {
   _doubleHop() {
     if (this.state === 'cradle' || this.state === 'evolveCharge') return;
     this.hopQueued = Math.max(this.hopQueued, 2);
-    if (this.hopT >= 1) this._startHop(0.20, 0.30);
+    if (this.hopT >= 1 && this.anticT <= 0) this._startHop(0.20, 0.30, { antic: 0.085, sound: false });
   }
 
   _scootBack() {
@@ -280,9 +297,16 @@ export class Pet {
   poke() {
     if (this.state === 'evolveCharge') return false;
     if (this.state === 'cradle') this._setState('wake', 0.6);
-    this.squashVel -= 2.4;
+    // v7.1.2 immediate touch response: squash recoil + tiny hop + forced blink + curious head tilt + sound/symbol
+    this.tiltSide = Math.random() < 0.5 ? -1 : 1;
+    this.squashVel -= 3.0;
     this.audio.play('pop');
-    this.effects.burst(this._center(), { count: 4, colors: ['#fff1c4', '#fff'], speed: 0.7, up: 0.9, size: 0.28, life: 0.5 });
+    this.audio.play('boing', { pitch: 1.15 + Math.random() * 0.2, gain: 0.32 });
+    if (this.creature && this.creature.face) this.creature.face.blink();
+    const c = this._center();
+    this.effects.burst(c, { count: 5, colors: ['#fff1c4', '#fff'], speed: 0.8, up: 1.0, size: 0.28, life: 0.5 });
+    this.effects.motes(c, { count: 4, colors: ['#FFF8E2', '#FFE7B0'], speed: 0.6, up: 0.9, size: 0.2, life: 0.5, spread: 0.2 });
+    this._startHop(0.078, 0.25, { antic: 0, dust: false, sound: false });
     this.pokeTimes.push(this.t);
     this.pokeTimes = this.pokeTimes.filter((x) => this.t - x < 4.2);
     if (this.pokeTimes.length >= 3) {
@@ -291,9 +315,84 @@ export class Pet {
       return true;
     }
     if (this.brain && this.brain.energy < 0.22) { this.startStartled(); return true; }
-    this.setExpression('happy', 1.6);
-    this.hopQueued = Math.max(this.hopQueued, 1);
+    if (this.pokeTimes.length === 1) {
+      // first touch → curious duck-head tilt (eyes follow 0.13 s later) + tiny spark
+      this.setExpression('curious', 1.25);
+      if (this.symbols) this.symbols.pop('spark', new THREE.Vector3(this.pos.x + 0.18, this.baseY + this.bodyCenterY * 2 + 0.16, this.pos.z), { scale: 0.15 });
+    } else {
+      this.setExpression('happy', 1.6);
+      this.hopQueued = Math.max(this.hopQueued, 1);
+      if (this.symbols) this.symbols.pop('note', new THREE.Vector3(this.pos.x + 0.22, this.baseY + this.bodyCenterY * 2 + 0.2, this.pos.z), { scale: 0.17 });
+    }
     return true;
+  }
+
+  /* ------------------------------------------------ v7.1.2 drag & pet (쓰다듬기) */
+  beginDrag() {
+    if (this.state === 'evolveCharge') return false;
+    if (this.state === 'cradle') this._setState('wake', 0.6);
+    this._dragging = true;
+    this._fling = null;
+    this.dragTarget = { x: this.pos.x, z: this.pos.z };
+    this._dragStroke = 0;
+    this._anticT = 0; this.anticT = 0; this.pendingHop = null;
+    this._setExpr('curious');
+    this.exprOverride = { name: 'curious', t: 0.8 };
+    this.squashVel -= 1.2;
+    this.audio.play('curious');
+    return true;
+  }
+  dragTo(x, z) {
+    if (!this._dragging) return;
+    this.dragTarget = { x: clamp(x, -2.4, 2.4), z: clamp(z, -1.8, 1.6) };
+  }
+  endDrag(fling = null) {
+    if (!this._dragging) return;
+    this._dragging = false;
+    this.tiltTarget = 0;
+    this._thinkPause = 0.4;
+    if (fling && Math.hypot(fling.vx, fling.vz) > 0.6) {
+      this._fling = { vx: clamp(fling.vx, -3.2, 3.2), vz: clamp(fling.vz, -3.2, 3.2) };
+      this._startHop(0.12, 0.3, { antic: 0, dust: false, sound: false });
+      this.setExpression('curious', 0.9);
+    } else {
+      this.squashVel -= 1.6;
+      this.effects.dust(new THREE.Vector3(this.pos.x, 0.02, this.pos.z), { count: 3, colors: ['#D8CBB8', '#C9B9A2'], size: 0.22, speed: 0.4 });
+    }
+  }
+  _applyDrag(dt) {
+    const tgt = this.dragTarget;
+    if (tgt) {
+      const k = 1 - Math.exp(-18 * dt);
+      const nx = clamp(lerp(this.pos.x, tgt.x, k), -2.4, 2.4);
+      const nz = clamp(lerp(this.pos.z, tgt.z, k), -1.8, 1.6);
+      const dx = nx - this.pos.x, dz = nz - this.pos.z;
+      const dist = Math.hypot(dx, dz);
+      this.pos.x = nx; this.pos.z = nz;
+      this._dragStroke += dist;
+      const iv = 1 / Math.max(1e-4, dt);
+      const wvx = dx * iv, wvz = dz * iv;
+      const cosD = Math.cos(-this.yaw), sinD = Math.sin(-this.yaw);
+      const lvx = wvx * cosD + wvz * sinD;
+      const lvz = -wvx * sinD + wvz * cosD;
+      // dangling lean opposite the drag direction + eyes up at the finger
+      this.tiltTarget = clamp(-lvx * 0.048, -0.42, 0.42);
+      if (dist > 1e-4) this.targetYaw = this.yaw + clamp(lvx * 0.5, -0.7, 0.7) * dt * 2.0;
+      if (this._dragStroke > 0.62) { this._dragStroke = 0; this._petStroke(); }
+    }
+    // held body stretches a little downward like soft clay
+    this.squash = damp(this.squash, -0.035, 8, dt);
+  }
+  _petStroke() {
+    // stroking along the pet: delighted wiggle + sparkles + soft giggle
+    this.audio.play('giggle');
+    this.setExpression('happy', 1.0);
+    this.squashVel += 2.2;
+    const c = this._center();
+    this.effects.motes(c, { count: 6, colors: ['#FFF8E2', '#FFE7B0', '#FFFFFF'], speed: 0.7, up: 1.0, size: 0.22, life: 0.7, spread: 0.24 });
+    if (this.symbols) this.symbols.pop('spark', new THREE.Vector3(this.pos.x + 0.16, this.baseY + this.hopY + this.bodyCenterY * 2 + 0.1, this.pos.z), { scale: 0.15 });
+    this._strokes = (this._strokes || 0) + 1;
+    this.brain.notify && this.brain.notify('petted');
   }
 
   lookAtPoint(x, y, z) { this.lookAt = new THREE.Vector3(x, y, z); }
@@ -346,7 +445,7 @@ export class Pet {
     this._setExpr('curious');
     this.exprOverride = { name: 'curious', t: 0.6 };
     const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
-    this.hopT = 0; this.hopDur = 0.3; this.hopHeight = 0.1;
+    this._startHop(0.11, 0.30, { antic: 0.045, dust: false, sound: false });
     this.vel.x -= fx * 0.9; this.vel.z -= fz * 0.9;
   }
 
@@ -395,10 +494,19 @@ export class Pet {
       this.genome = this.pendingGenome || this.genome;
       this._attachModel(this.genome);
       const c = this._center();
-      // soft clay dust + sparkle ring so the evolution is unmistakable
+      // soft clay dust + light motes + sparkle ring so the evolution is unmistakable
       this.effects.burst(c, {
         count: 26, colors: [this.genome.color, '#' + oldColor.getHexString(), '#EFE6D6', '#D8CBB6'],
         speed: 1.7, up: 1.9, size: 0.42, life: 1.0, spread: 0.3,
+      });
+      // v7.1: light particles + clay dust puffs around the absorb beat (lazy_owen studio particles, no bloom)
+      this.effects.motes(c, {
+        count: 18, colors: ['#FFF8E2', this.genome.color, '#FFE7B0'],
+        speed: 1.15, up: 1.35, size: 0.26, life: 0.95, spread: 0.26,
+      });
+      this.effects.dust(this._ground(), {
+        count: 12, colors: [this.genome.color, '#EFE6D6', '#D8CBB6'],
+        size: 0.38, speed: 0.75, spread: 0.34,
       });
       this.effects.ring(this._ground(), { color: '#E7D9BF', from: 0.35, to: 2.8, dur: 0.85, opacity: 0.8 });
       this.audio.play('sparkle');
@@ -421,6 +529,8 @@ export class Pet {
     this.pendingGenome = null;
     this._evolve = null;
     this.queue = [];
+    this._dragging = false; this.dragTarget = null; this._fling = null;
+    this.anticT = 0; this.pendingHop = null; this.airStretch = 0; this._anticLean = 0;
     this.pos.x = this.home.x; this.pos.z = this.home.z;
     this.baseY = 0; this.baseYTarget = 0;
     this._setState('idle', 0);
@@ -569,10 +679,26 @@ export class Pet {
     }
 
     // brain drives
-    const activity = { idle: 'idle', wander: 'walk', playhop: 'play', cradle: 'rest', curio: 'curio', stare: 'idle', beg: 'curio' }[this.state] || 'idle';
-    this.brain.update(dt, activity);
+    const activity = ({ idle: 'idle', wander: 'walk', playhop: 'play', cradle: 'rest', curio: 'curio', stare: 'idle', beg: 'curio' }[this.state] || 'idle');
+    this.brain.update(dt, this._dragging ? 'curio' : activity);
 
-    switch (this.state) {
+    // v7.1.2 thrown pet: short slide with friction until it settles with a squish + dust
+    if (!this._dragging && this._fling) {
+      const f = this._fling;
+      this.pos.x = clamp(this.pos.x + f.vx * dt, -2.4, 2.4);
+      this.pos.z = clamp(this.pos.z + f.vz * dt, -1.8, 1.6);
+      const dec = Math.exp(-4.6 * dt);
+      f.vx *= dec; f.vz *= dec;
+      if (Math.hypot(f.vx, f.vz) < 0.24) {
+        this._fling = null;
+        this.squashVel -= 2.6;
+        this.effects.dust(new THREE.Vector3(this.pos.x, 0.02, this.pos.z), { count: 4, colors: ['#D8CBB8', '#C9B9A2', '#E4D8C6'], size: 0.24, speed: 0.5 });
+      }
+    }
+
+    if (this._dragging) {
+      // held by the finger: the autonomous state machine pauses (drag follow / petting lives in _applyDrag)
+    } else switch (this.state) {
       case 'idle': {
         this.idleT += dt;
         this._thinkPause -= dt;
@@ -630,11 +756,11 @@ export class Pet {
         if (this.tilt === 0) this.tiltTarget = 0;
         if (this.phase.next <= 0 && this.phase.hops < 3) {
           this.phase.hops++;
-          this.phase.next = 0.62;
-          this.hopT = 0; this.hopDur = 0.34; this.hopHeight = 0.22;
-          this.squashVel += 1.6;
-          // hop around in a little arc
+          this.phase.next = 0.66;
+          // elastic play hop: crouch anticipation → stretch launch → arc → squish + dust
           const ang = this.yaw + (Math.random() - 0.5) * 1.2;
+          this._startHop(0.22 + Math.random() * 0.03, 0.36, { antic: 0.085, sound: true, push: { x: Math.sin(ang) * 0.95, z: Math.cos(ang) * 0.95 } });
+          // hop around in a little arc
           this.vel.x += Math.sin(ang) * 1.4; this.vel.z += Math.cos(ang) * 1.4;
           if (this.symbols) this.symbols.pop('note', new THREE.Vector3(this.pos.x + 0.22, this.baseY + this.bodyCenterY * 2 + 0.2, this.pos.z), { scale: 0.2 });
           if (this.phase.hops >= 2) this.audio.play('happy');
@@ -733,18 +859,22 @@ export class Pet {
     }
 
     // gentle idle: when no explicit expression holds, follow the state baseline
-    if (!this.exprOverride && !this._pendingExpr) {
+    if (!this._dragging && !this.exprOverride && !this._pendingExpr) {
       const want = this._deriveExpr();
       if (want !== this.exprName) this._setExpr(want);
     }
 
     // posture targets for the current expression baseline
-    if (this.state !== 'sulky' && this.state !== 'curio' && this.state !== 'startled') {
-      if (this._pendingExpr == null) this.tiltTarget = damp(this.tiltTarget, 0, 4, dt);
+    if (!this._dragging) {
+      if (this.state !== 'sulky' && this.state !== 'curio' && this.state !== 'startled') {
+        if (this._pendingExpr == null) this.tiltTarget = damp(this.tiltTarget, 0, 4, dt);
+      }
+      if (this.exprOverride && this.exprOverride.name === 'curious') this.tiltTarget = 0.17 * this.tiltSide;
+      else if (this.pokeTimes && this.exprOverride && this.exprOverride.name === 'sleepy') this._settleWant = 1;
+      else if (this.exprOverride && this.exprOverride.name !== 'sulky') this._settleWant = 0;
+    } else {
+      this._applyDrag(dt);
     }
-    if (this.exprOverride && this.exprOverride.name === 'curious') this.tiltTarget = 0.17 * this.tiltSide;
-    else if (this.pokeTimes && this.exprOverride && this.exprOverride.name === 'sleepy') this._settleWant = 1;
-    else if (this.exprOverride && this.exprOverride.name !== 'sulky') this._settleWant = 0;
 
     this.tilt = damp(this.tilt, this.tiltTarget, 5.5, dt);
     if (!(this.state === 'cradle' || this.state === 'toRest')) this.settle = damp(this.settle, this._settleWant || 0, 3.2, dt);
@@ -768,8 +898,26 @@ export class Pet {
     this._updateMotion(dt, cameraPos);
   }
 
-  _startHop(h, dur) {
-    this.hopT = 0; this.hopDur = dur; this.hopHeight = h;
+  _startHop(h, dur, opts = {}) {
+    if (this.state === 'cradle' || this.state === 'evolveCharge') return;
+    const antic = opts.antic ?? (h >= 0.12 ? 0.085 : 0);
+    if (antic > 0 && this.hopT >= 1 && this.anticT <= 0) {
+      // crouch first: squash spring pulls down, body leans back a touch, then launches
+      this.anticT = antic; this.anticDurTotal = antic;
+      this.pendingHop = { h, dur, dust: opts.dust !== false, stretch: opts.stretch ?? 1, sound: opts.sound !== false, push: opts.push || null };
+      this.squashVel -= 2.8;
+      return;
+    }
+    this._launchHop({ h, dur, dust: opts.dust !== false, stretch: opts.stretch ?? 1, sound: opts.sound !== false, push: opts.push || null });
+  }
+
+  _launchHop(p) {
+    this.hopT = 0; this.hopDur = p.dur; this.hopHeight = p.h;
+    this.hopDust = p.dust; this.hopStretchK = p.stretch; this.hopSound = !!p.sound;
+    this.squashVel += 6.5; // stretch pop
+    this._airVx = p.push ? p.push.x : 0; this._airVz = p.push ? p.push.z : 0;
+    if (p.dust) this.effects.dust(new THREE.Vector3(this.pos.x, 0.02, this.pos.z), { count: 3, colors: ['#D8CBB8', '#C9B9A2', '#E4D8C6'], size: 0.20, speed: 0.45 });
+    if (p.sound) this.audio.play('boing', { pitch: 1.05 + Math.random() * 0.25, gain: 0.22 });
   }
 
   _walkToward(tx, tz, speed, dt, stopDist = 0.06) {
@@ -780,12 +928,12 @@ export class Pet {
     const step = Math.min(dist - stopDist * 0.5, speed * dt);
     this.pos.x += (dx / dist) * step;
     this.pos.z += (dz / dist) * step;
-    // little waddle bob: hop every ~0.32 s while walking
+    // little waddle bob: hop every ~0.32 s while walking (no anticipation, no dust — tiny and springy)
     this._walkT = (this._walkT || 0) + dt;
-    if (this._walkT > 0.34 && this.hopT >= 1) {
+    if (this._walkT > 0.32 && this.hopT >= 1 && this.anticT <= 0) {
       this._walkT = 0;
-      this._startHop(0.055, 0.26);
-      this.squashVel -= 0.7;
+      this._startHop(0.06, 0.24, { antic: 0, dust: false, stretch: 0.6, sound: false });
+      this.squashVel -= 0.9;
     }
     return false;
   }
@@ -796,24 +944,60 @@ export class Pet {
     // velocity (for secondary sway of embedded features)
     const vx = (this.pos.x - this._prevPos.x) / Math.max(1e-4, dt);
     const vz = (this.pos.z - this._prevPos.z) / Math.max(1e-4, dt);
+    // body acceleration in the pet's local frame → drive signal for the attachment springs
+    const hopVyNow = (this.hopY - (this._prevHopY || 0)) / Math.max(1e-4, dt);
+    const aWx = clamp((vx - this._prevVx) / Math.max(1e-3, dt), -26, 26);
+    const aWz = clamp((vz - this._prevVz) / Math.max(1e-3, dt), -26, 26);
+    const aVy = clamp((hopVyNow - this._prevHopVy) / Math.max(1e-3, dt), -46, 46);
+    this._prevVx = vx; this._prevVz = vz; this._prevHopVy = hopVyNow; this._prevHopY = this.hopY;
+    const cosD = Math.cos(-this.yaw), sinD = Math.sin(-this.yaw);
+    const laX = aWx * cosD + aWz * sinD;
+    const laZ = -aWx * sinD + aWz * cosD;
+    this._driveHist.push({ t: this.t, ax: laX, ay: aVy, az: laZ });
+    while (this._driveHist.length && this.t - this._driveHist[0].t > 0.45) this._driveHist.shift();
 
-    // hops
-    if (this.hopT < 1) {
+    // ---- v7.1.2 elastic hop: anticipation crouch → stretch launch → air arc → landing squish + dust
+    if (this.anticT > 0) {
+      this.anticT -= dt;
+      const k = 1 - clamp(this.anticT / Math.max(0.01, this.anticDurTotal), 0, 1);
+      // hold the crouch down and lean back a touch — the coil before the spring
+      this.squashVel -= 30 * dt * (1 - k * 0.45);
+      this._anticLean = damp(this._anticLean, -0.17 * Math.sin(Math.min(1, k) * Math.PI * 0.5), 20, dt);
+      if (this.anticT <= 0) {
+        const p = this.pendingHop || { h: 0.18, dur: 0.3, dust: true, stretch: 1, sound: false, push: null };
+        this.pendingHop = null;
+        this._anticLean = 0.09; // whips forward into the launch, then decays
+        this._launchHop(p);
+      }
+    } else if (this.hopT < 1) {
+      this._anticLean = damp(this._anticLean || 0, 0, 12, dt);
       this.hopT += dt / this.hopDur;
       const k = clamp(this.hopT, 0, 1);
-      this.hopY = Math.sin(k * Math.PI) * this.hopHeight;
+      // snappy takeoff, slightly hanging apex, soft drop
+      this.hopY = Math.pow(Math.sin(Math.pow(k, 0.92) * Math.PI), 0.96) * this.hopHeight;
+      // motion stretch along flight: stretch on the rise, gentle tuck on the fall
+      const vy = Math.cos(k * Math.PI);
+      this.airStretch = clamp(vy * 0.17 * (this.hopHeight / 0.2), -0.09, 0.24) * (this.hopStretchK ?? 1);
+      if (this._airVx || this._airVz) {
+        // short airborne drift so play hops visibly travel a little arc
+        this.pos.x = clamp(this.pos.x + (this._airVx || 0) * dt * Math.sin(k * Math.PI), -2.3, 2.3);
+        this.pos.z = clamp(this.pos.z + (this._airVz || 0) * dt * Math.sin(k * Math.PI), -1.7, 1.5);
+      }
       if (k >= 1) {
-        this.hopT = 1; this.hopY = 0;
-        this.squashVel -= 2.0;
-        if (this.symbols && this.hopHeight > 0.1) this.effects.dust(new THREE.Vector3(this.pos.x, 0.02, this.pos.z), { count: 3, colors: ['#D8CBB8', '#C9B9A2', '#E4D8C6'], size: 0.24 });
-        if (this.hopQueued > 0 && this.hopT >= 1) {
+        this.hopT = 1; this.hopY = 0; this.airStretch = 0; this._airVx = 0; this._airVz = 0;
+        // landing squish: deeper for bigger hops, then the spring bounces back
+        this.squashVel -= 3.0 + this.hopHeight * 4.5;
+        if (this.hopDust !== false && this.hopHeight > 0.075) {
+          this.effects.dust(new THREE.Vector3(this.pos.x, 0.02, this.pos.z), { count: this.hopHeight > 0.15 ? 5 : 3, colors: ['#D8CBB8', '#C9B9A2', '#E4D8C6'], size: 0.24, speed: 0.5 });
+        }
+        if (this.hopQueued > 0) {
           this.hopQueued -= 1;
-          if (['playhop', 'startled'].includes(this.state) || this.exprOverride) this._startHop(0.19, 0.30);
+          if (['playhop', 'startled'].includes(this.state) || this.exprOverride) this._startHop(0.19 + Math.random() * 0.03, 0.30, { antic: 0.075, sound: false });
         }
       }
     } else if (this.hopQueued > 0 && ['playhop'].includes(this.state)) {
       this.hopQueued -= 1;
-      this._startHop(0.2, 0.32);
+      this._startHop(0.2, 0.32, { antic: 0.08, sound: true });
     }
 
     // squash spring
@@ -828,10 +1012,10 @@ export class Pet {
     this.root.rotation.y = this.yaw;
 
     const slotSquash = (this.state === 'cradle' && this.creature && this.creature.kind === 0) ? 0.11 * this.settle : 0;
-    const sy = clamp(1 + this.squash + Math.sin(this.breath) * breathAmp - 0.055 * this.settle - slotSquash, 0.55, 1.55);
+    const sy = clamp(1 + this.squash + Math.sin(this.breath) * breathAmp - 0.055 * this.settle - slotSquash + (this.airStretch || 0), 0.55, 1.55);
     const sxz = 1 / Math.sqrt(sy);
     this.squashG.scale.set(sxz, sy, sxz);
-    this.pivotG.rotation.x = this.tilt * 0.72 + 0.05 * this.settle;
+    this.pivotG.rotation.x = this.tilt * 0.72 + 0.05 * this.settle + (this._anticLean || 0);
     this.pivotG.rotation.z = this.tilt * 0.55;
 
     // contact shadow follows on the floor
@@ -870,21 +1054,28 @@ export class Pet {
       c.face.update(dt);
     }
 
-    // ---- feature secondary sway (staggered soft spring lag ~1px)
+    // ---- feature secondary sway (v7.1 traveling-wave delayed springs)
+    // every attachment is a damped angular spring chasing the body's acceleration from a per-feature
+    // delayed history (0.035 s → 0.07 s → 0.145 s) → the cup rim / pad / cap lags behind the body through
+    // walks, hops and reactions and keeps wobbling a beat after the body has settled.
     if (c && c.features && c.features.length) {
-      const cosY = Math.cos(-this.yaw), sinY = Math.sin(-this.yaw);
-      const lvx = vx * cosY + vz * sinY;
-      const lvz = -vx * sinY + vz * cosY;
       for (let i = 0; i < c.features.length; i++) {
         const node = c.features[i];
-        const lag = 1 + i * 0.35;
-        const k = 1 - Math.exp(-9 * dt / lag);
-        const targetZ = clamp(-lvx * 0.055, -0.14, 0.14) + Math.sin(this.t * 3 + i) * 0.012;
-        const targetX = clamp(lvz * 0.05, -0.12, 0.12) + this.squash * 0.05;
-        node.swayZ += (targetZ - node.swayZ) * k;
-        node.swayX += (targetX - node.swayX) * k;
-        const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(node.swayX, 0, node.swayZ));
-        node.holder.quaternion.copy(node.baseQuat).multiply(q);
+        const sp = node.spr || (node.spr = { ax: 0, az: 0, vx: 0, vz: 0, delay: 0.035 + i * 0.055, k: 120 / (1 + i * 0.28), c: 9.2 });
+        const drv = delayedSample(this._driveHist, this.t - sp.delay);
+        // delayed acceleration + squash kick → desired lean angles (clay lag behind the body)
+        const tgtZ = clamp(-drv.ax * 0.015 - this.squash * 0.30, -0.36, 0.36);
+        const tgtX = clamp(drv.az * 0.014 + drv.ay * 0.0095, -0.34, 0.34);
+        const sub = 2, h = dt / sub;
+        for (let s2 = 0; s2 < sub; s2++) {
+          sp.vx += (-sp.k * (sp.ax - tgtX) - sp.c * sp.vx) * h;
+          sp.vz += (-sp.k * (sp.az - tgtZ) - sp.c * sp.vz) * h;
+          sp.ax += sp.vx * h; sp.az += sp.vz * h;
+        }
+        sp.ax = clamp(sp.ax, -0.55, 0.55); sp.az = clamp(sp.az, -0.55, 0.55);
+        node.swayX = sp.ax; node.swayZ = sp.az;
+        _swayQuat.setFromEuler(_swayEuler.set(sp.ax, 0, sp.az));
+        node.holder.quaternion.copy(node.baseQuat).multiply(_swayQuat);
       }
     }
 

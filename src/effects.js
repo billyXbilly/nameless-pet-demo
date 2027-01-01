@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { TAU, makeCanvasTexture, registerCanvasRedraw } from './utils.js';
 
 function starTexture() {
-  return makeCanvasTexture(64, 64, (ctx, w, h) => {
+  const tex = makeCanvasTexture(64, 64, (ctx, w, h) => {
     ctx.clearRect(0, 0, w, h);
     const g = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
     g.addColorStop(0, 'rgba(255,255,255,1)');
@@ -18,6 +18,10 @@ function starTexture() {
     ctx.moveTo(4, h / 2); ctx.lineTo(w - 4, h / 2);
     ctx.stroke();
   });
+  // point sprites sample without screen-space derivatives → mipmaps made the spark read as blocky pixels
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter;
+  return tex;
 }
 
 /* soft round clay-dust puff (radial gradient, linear filtered — no square pixels) */
@@ -31,6 +35,29 @@ function dustColorTexture() {
     g.addColorStop(0, 'rgba(255,255,255,0.95)');
     g.addColorStop(0.55, 'rgba(255,255,255,0.75)');
     g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 32, 32);
+  };
+  paint();
+  const tex = new THREE.CanvasTexture(cv);
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter;
+  registerCanvasRedraw(() => { paint(); tex.needsUpdate = true; });
+  return tex;
+}
+
+/* soft round light mote (radial glow, additive — v7.1 "가법운 빛 입자", no bloom pass) */
+function moteColorTexture() {
+  const cv = document.createElement('canvas');
+  cv.width = 32; cv.height = 32;
+  const ctx = cv.getContext('2d');
+  const paint = () => {
+    ctx.clearRect(0, 0, 32, 32);
+    const g = ctx.createRadialGradient(16, 16, 0, 16, 16, 15);
+    g.addColorStop(0, 'rgba(255,255,255,1)');
+    g.addColorStop(0.35, 'rgba(255,250,235,0.9)');
+    g.addColorStop(0.7, 'rgba(255,238,205,0.35)');
+    g.addColorStop(1, 'rgba(255,230,180,0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 32, 32);
   };
@@ -124,6 +151,43 @@ export class Effects {
     this.dustPoints.frustumCulled = false;
     scene.add(this.dustPoints);
 
+    /* ---- v7.1 light motes (soft round additive light particles) ---- */
+    this.mmax = 90;
+    this.motesP = [];
+    const mgeo = new THREE.BufferGeometry();
+    this.mPos = new Float32Array(this.mmax * 3);
+    this.mCol = new Float32Array(this.mmax * 3);
+    this.mSize = new Float32Array(this.mmax);
+    this.mAlpha = new Float32Array(this.mmax);
+    mgeo.setAttribute('position', new THREE.BufferAttribute(this.mPos, 3));
+    mgeo.setAttribute('pcolor', new THREE.BufferAttribute(this.mCol, 3));
+    mgeo.setAttribute('psize', new THREE.BufferAttribute(this.mSize, 1));
+    mgeo.setAttribute('palpha', new THREE.BufferAttribute(this.mAlpha, 1));
+    this.mgeo = mgeo;
+    const mmat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      uniforms: { map: { value: moteColorTexture() } },
+      vertexShader: `
+        attribute vec3 pcolor; attribute float psize; attribute float palpha;
+        varying vec3 vColor; varying float vAlpha;
+        void main() {
+          vColor = pcolor; vAlpha = palpha;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = psize * (150.0 / max(0.1, -mv.z));
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `
+        uniform sampler2D map; varying vec3 vColor; varying float vAlpha;
+        void main() {
+          vec4 t = texture2D(map, gl_PointCoord);
+          gl_FragColor = vec4(vColor * t.rgb * 1.12, t.a * vAlpha);
+          if (gl_FragColor.a < 0.01) discard;
+        }`,
+    });
+    this.motePoints = new THREE.Points(mgeo, mmat);
+    this.motePoints.frustumCulled = false;
+    scene.add(this.motePoints);
+
     // pulsing rings
     this.rings = [];
     for (let i = 0; i < 5; i++) {
@@ -192,6 +256,35 @@ export class Effects {
     }
   }
 
+  /* v7.1 light motes: tiny warm glowing specks that drift up & fade (evolution absorb, battle impact, pick) */
+  motes(pos, opt = {}) {
+    const count = opt.count ?? 8;
+    const colors = opt.colors ?? ['#FFF7E0', '#FFE8B8', '#FFFFFF'];
+    const speed = opt.speed ?? 0.9;
+    const up = opt.up ?? 1.2;
+    const size = opt.size ?? 0.28;
+    const life = opt.life ?? 0.8;
+    const spread = opt.spread ?? 0.14;
+    for (let i = 0; i < count; i++) {
+      if (this.motesP.length >= this.mmax) this.motesP.shift();
+      const a = Math.random() * TAU;
+      const el = Math.random() * 1.1;
+      const sp = speed * (0.35 + Math.random() * 0.85);
+      const col = new THREE.Color(colors[Math.floor(Math.random() * colors.length)]);
+      this.motesP.push({
+        pos: new THREE.Vector3(
+          pos.x + (Math.random() - 0.5) * spread,
+          pos.y + (Math.random() - 0.5) * spread,
+          pos.z + (Math.random() - 0.5) * spread
+        ),
+        vel: new THREE.Vector3(Math.cos(a) * Math.cos(el) * sp, up * (0.45 + Math.random() * 0.85), Math.sin(a) * Math.cos(el) * sp),
+        life: 0, maxLife: life * (0.6 + Math.random() * 0.7),
+        size: size * (0.55 + Math.random() * 0.9),
+        col, grav: opt.gravity ?? 0.5, drag: opt.drag ?? 1.7,
+      });
+    }
+  }
+
   ring(pos, opt = {}) {
     const r = this.rings.find((x) => x.t >= x.dur) || this.rings[0];
     r.mesh.position.copy(pos);
@@ -255,6 +348,32 @@ export class Effects {
     this.dgeo.attributes.pcolor.needsUpdate = true;
     this.dgeo.attributes.psize.needsUpdate = true;
     this.dgeo.attributes.palpha.needsUpdate = true;
+
+    // light motes
+    for (let i = this.motesP.length - 1; i >= 0; i--) {
+      const p = this.motesP[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) { this.motesP.splice(i, 1); continue; }
+      p.vel.y -= p.grav * dt;
+      p.vel.multiplyScalar(Math.exp(-p.drag * dt));
+      p.pos.addScaledVector(p.vel, dt);
+    }
+    for (let i = 0; i < this.mmax; i++) {
+      if (i < this.motesP.length) {
+        const p = this.motesP[i];
+        const k = p.life / p.maxLife;
+        this.mPos[i * 3] = p.pos.x; this.mPos[i * 3 + 1] = p.pos.y; this.mPos[i * 3 + 2] = p.pos.z;
+        this.mCol[i * 3] = p.col.r; this.mCol[i * 3 + 1] = p.col.g; this.mCol[i * 3 + 2] = p.col.b;
+        this.mSize[i] = p.size * (0.7 + 0.5 * Math.sin(k * Math.PI));
+        this.mAlpha[i] = Math.sin(Math.min(1, k * 1.05) * Math.PI);
+      } else {
+        this.mSize[i] = 0; this.mAlpha[i] = 0;
+      }
+    }
+    this.mgeo.attributes.position.needsUpdate = true;
+    this.mgeo.attributes.pcolor.needsUpdate = true;
+    this.mgeo.attributes.psize.needsUpdate = true;
+    this.mgeo.attributes.palpha.needsUpdate = true;
 
     for (const r of this.rings) {
       if (r.t >= r.dur) { r.mesh.visible = false; continue; }

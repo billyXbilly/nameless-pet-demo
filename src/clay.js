@@ -25,17 +25,19 @@ export function setupStudio(renderer, scene) {
   return env;
 }
 
-/** the single matte-clay material factory */
+/** the single matte-clay material factory (also serves the semi-gloss PBR object materials via opts) */
 export function matteMat(opts = {}) {
   const m = new THREE.MeshStandardMaterial({
     color: opts.color ?? '#ffffff',
     roughness: opts.roughness ?? 0.95,
-    metalness: 0,
+    metalness: opts.metalness ?? 0,
     vertexColors: !!opts.vertexColors,
     transparent: !!opts.transparent,
     opacity: opts.opacity ?? 1,
     side: opts.side ?? THREE.FrontSide,
     map: opts.map || null,
+    bumpMap: opts.bumpMap || null,
+    bumpScale: opts.bumpScale ?? 1,
     flatShading: false,
   });
   m.envMapIntensity = opts.envIntensity ?? 0.55;
