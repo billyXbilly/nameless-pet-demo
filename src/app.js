@@ -236,8 +236,8 @@ function focusOpeningPreview(i) {
   if (!e) return;
   const a = window.innerWidth / Math.max(1, window.innerHeight);
   const base = makeOpeningCam();
-  const pos = new THREE.Vector3(base.pos.x + e.x * 0.46, base.pos.y * (a < 0.8 ? 0.97 : 0.90), base.pos.z * (a < 0.8 ? 0.86 : 0.82));
-  const tgt = new THREE.Vector3(e.x * 0.82, 0.45, 0.08);
+  const pos = new THREE.Vector3(base.pos.x + e.x * 0.40, base.pos.y * (a < 0.8 ? 0.99 : 0.94), base.pos.z * (a < 0.8 ? 0.94 : 0.90));
+  const tgt = new THREE.Vector3(e.x * 0.78, 0.52, 0.08);
   animateCamera(pos, tgt, 0.65);
 }
 function resetOpeningCamera(dur = 0.55) {
@@ -814,7 +814,7 @@ const pointer = { x: 0, y: 0, lastT: -999, seen: false };
 const gazeCam = new GazeCamera({ videoEl: gazePreview, onPresence: () => { updateUI(); } });
 const gaze = { active: false, source: 'none', x: 0, y: 0, sx: 0, sy: 0, camPresent: false };
 function noteUserSeen(source) {
-  if (pointer.seen) return;
+  if (pointer.seen || openingActive) return;   // v8.1: no stray pixel-spark over the pick-a-friend line-up
   pointer.seen = true;
   pet.greetWave(source);
 }
@@ -829,9 +829,9 @@ window.addEventListener('pointermove', (e) => {
   noteUserSeen('pointer');
 }, { passive: true });
 window.addEventListener('pointerdown', (e) => { updatePointerFromEvent(e); noteUserSeen('touch'); }, { passive: true });
-window.addEventListener('focus', () => { if (elapsed > 1.5) pet.greetWave('return'); });
+window.addEventListener('focus', () => { if (elapsed > 1.5 && !openingActive) pet.greetWave('return'); });
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && elapsed > 1.5) pet.greetWave('return');
+  if (document.visibilityState === 'visible' && elapsed > 1.5 && !openingActive) pet.greetWave('return');
 });
 function syncGazeUI() {
   if (!gazeBtn) return;

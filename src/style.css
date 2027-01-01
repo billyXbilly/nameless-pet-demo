@@ -246,6 +246,8 @@ body.in-opening .opening-ui { opacity: 1; }
   position: absolute; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 26px); transform: translateX(-50%);
   text-align: center; width: min(92vw, 560px);
 }
+.op-top { transition: opacity 0.32s ease, transform 0.36s var(--ease-out); }
+body.op-selected .op-top { opacity: 0; transform: translateX(-50%) translateY(-10px); }
 .op-top h1 {
   margin: 0; font-size: clamp(24px, 5.6vw, 34px); font-weight: 800; letter-spacing: -0.01em;
   color: #463a30; text-shadow: 0 2px 0 rgba(255,255,255,0.75), 0 6px 18px rgba(90, 74, 56, 0.14);
