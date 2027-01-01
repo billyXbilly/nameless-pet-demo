@@ -18,6 +18,7 @@ import { Symbols } from './symbols.js';
 import { subscribeAI, ai, aiDebug } from './cutout.js';
 import { setupStudio, BG_COLOR } from './clay.js';
 import { reconstructFromViews, viewFromAnalysis } from './multiview3d.js';
+import { supportY } from './grounding.js';
 
 /* ------------------------------------------------------------------ renderer / scene (v7 museum matte-clay studio) */
 const canvas = document.getElementById('scene');
@@ -42,12 +43,17 @@ scene.fog = new THREE.Fog(BG_COLOR, 16, 38);
 setupStudio(renderer, scene);
 
 const camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.1, 60);
-const CAM_BATTLE = { pos: new THREE.Vector3(0, 2.55, 5.0), target: new THREE.Vector3(0, 0.48, 0) };
+function makeBattleCam() {
+  const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+  const fov = aspectFov(aspect);
+  const dist = Math.max(6.7, 5.9 / (2 * Math.tan(fov * Math.PI / 360) * aspect));
+  return {pos:new THREE.Vector3(0, 0.48+dist*0.42, dist*0.91),target:new THREE.Vector3(0,0.48,0)};
+}
 function aspectFov(aspect) { return aspect < 0.8 ? 44 : 36; }
 function makeHomeCam() {
   const aspect = window.innerWidth / Math.max(1, window.innerHeight);
   // portrait phones: pull back & widen so the creature AND its whole shelter stay in frame side by side
-  if (aspect < 0.8) return { pos: new THREE.Vector3(0.40, 2.25, 8.7), target: new THREE.Vector3(0.36, 0.34, 0.02) };
+  if (aspect < 0.8) return { pos: new THREE.Vector3(0.36, 2.35, 9.5), target: new THREE.Vector3(0.36, 0.34, 0.02) };
   if (aspect < 1.15) return { pos: new THREE.Vector3(0.55, 1.62, 6.0), target: new THREE.Vector3(0.32, 0.36, 0.05) };
   return { pos: new THREE.Vector3(0.55, 1.50, 5.35), target: new THREE.Vector3(0.32, 0.36, 0.05) };
 }
@@ -62,7 +68,7 @@ controls.enableDamping = true;
 controls.dampingFactor = 0.08;
 controls.enablePan = false;
 controls.minDistance = 2.3;
-controls.maxDistance = 12;
+controls.maxDistance = 24;
 controls.minPolarAngle = 0.2;
 controls.maxPolarAngle = 1.5;
 controls.rotateSpeed = 0.85;
@@ -187,7 +193,9 @@ const battle = new SumoBattle({
       ghostGroup.visible = false;
       document.body.classList.add('in-battle');
       battleBtn.classList.add('active');
-      animateCamera(CAM_BATTLE.pos, CAM_BATTLE.target, 1.0);
+      battleBtn.setAttribute('aria-label','배틀 나가기');
+      const cam = makeBattleCam();
+      animateCamera(cam.pos, cam.target, 0.9);
       updateUI();
     },
     onExit: () => {
@@ -197,6 +205,7 @@ const battle = new SumoBattle({
       ghostGroup.visible = showGhost;
       document.body.classList.remove('in-battle');
       battleBtn.classList.remove('active');
+      battleBtn.setAttribute('aria-label','1대1 스모 배틀');
       animateCamera(CAM_HOME.pos, CAM_HOME.target, 0.9);
       pet.onReturnFromBattle();
       updateUI();
@@ -326,8 +335,7 @@ function spawnObject(spec, group) {
 
 /* ------------------------------------------------------------------ evolution: absorb beat */
 let absorbFx = null;
-function startAbsorbFx() {
-  const targets = physics.bodies.filter((b) => !b.consumed);
+function startAbsorbFx(targets) {
   absorbFx = {
     t: 0, dur: 1.15,
     items: targets.map((b, i) => {
@@ -371,15 +379,15 @@ function requestEvolve() {
     pet.setExpression('curious', 1.4);
     return;
   }
-  const specs = physics.bodies.filter((b) => !b.consumed && !b.absorbed).map((b) => b.spec);
+  const chosen = obs[0];
+  const specs = [chosen.spec];
   const nextGenome = deriveGenome(pet.genome, specs, { seed: pet.genome.seed, kind: pet.genome.kind });
   if (nextGenome.stage === (pet.genome.stage || 0)) {
     // already fully embedded (3 features) → just happy
     pet.setExpression('happy', 1.6);
     return;
   }
-  for (const b of physics.bodies) if (!b.consumed) b.absorbed = true;
-  startAbsorbFx();
+  startAbsorbFx([chosen]);
   pet.startEvolve(nextGenome);
   stage = nextGenome.stage;
   updateUI();
@@ -515,6 +523,7 @@ function showScanBadge(spec) {
   const an = spec.analysis || {};
   const n = an.nViews || 1;
   const methodTxt = n >= 3 ? '3뷰 3D 복원' : n === 2 ? '2뷰 3D 복원' : '1뷰 대칭 추정';
+  if (spec.source === 'demo') {showBadge('✓ 예시 '+methodTxt+' · '+(an.aiLabel||'사물'), 'ok');return;}
   const aiTxt = an.aiCutout ? 'AI 누끼' : 'AI offline · 색 누끼';
   const labelTxt = an.aiLabel ? ` · ${an.aiLabel}` : '';
   showBadge(`✓ ${methodTxt} · ${aiTxt}${labelTxt}`, an.aiCutout ? 'ok' : 'warn');
@@ -725,7 +734,8 @@ const micBtn = document.getElementById('btn-mic');
 const kindPill = document.getElementById('kind-pill');
 const exprPill = document.getElementById('expr-pill');
 const kindBtns = Array.from(document.querySelectorAll('#kind-pill .kind-dot'));
-const exprDots = Array.from(document.querySelectorAll('#expr-pill i'));
+const exprDots = Array.from(document.querySelectorAll('#expr-pill button[data-expr]'));
+const stageMarkers = Array.from(document.querySelectorAll('.stage-markers i'));
 
 for (const b of [micBtn, camMicBtn]) if (b) b.addEventListener('click', toggleMic);
 
@@ -752,15 +762,19 @@ function syncKindUI() {
   const cur = kindIndex(pet.genome.kind);
   kindBtns.forEach((b) => b.classList.toggle('active', parseInt(b.dataset.kind, 10) === cur));
 }
-exprPill.addEventListener('click', () => {
+exprDots.forEach(b => b.addEventListener('click', () => {
   audio.unlock();
   if (battle.active) return;
-  pet.cycleExpression();
+  pet.setExpression(b.dataset.expr, 2.6);
   syncExprUI();
-});
+}));
 function syncExprUI() {
   const name = pet.exprName;
-  exprDots.forEach((d) => d.classList.toggle('active', d.dataset.expr === name));
+  exprDots.forEach(d => {
+    const selected = d.dataset.expr === name;
+    d.classList.toggle('active', selected);
+    d.setAttribute('aria-pressed', String(selected));
+  });
 }
 
 cameraBtn.addEventListener('click', () => {
@@ -787,36 +801,47 @@ let tapDown = null;
 let dragBody = null;
 let dragHoverT = 0;
 
+const touchRay = new THREE.Raycaster();
+function castAt(x, y) {
+  touchRay.setFromCamera(new THREE.Vector2(x / window.innerWidth * 2 - 1, 1 - y / window.innerHeight * 2), camera);
+}
 function pickBodyAt(clientX, clientY) {
-  let best = null, bestD = 0.62;
+  castAt(clientX, clientY);
+  let best = null, nearest = Infinity;
   for (const b of physics.bodies) {
-    if (b.consumed || b.absorbed) continue;
-    const p = new THREE.Vector3(b.pos.x, b.pos.y, b.pos.z).project(camera);
-    if (p.z >= 1) continue;
-    const sx = (p.x * 0.5 + 0.5) * window.innerWidth;
-    const sy = (-p.y * 0.5 + 0.5) * window.innerHeight;
-    const d = Math.hypot(clientX - sx, clientY - sy);
-    if (d < bestD) { bestD = d; best = b; }
+    if (b.consumed || b.absorbed || !b.group.visible) continue;
+    const hits = touchRay.intersectObject(b.group, true);
+    if (hits.length && hits[0].distance < nearest) { best = b; nearest = hits[0].distance; }
   }
   return best;
 }
 function petAt(clientX, clientY) {
-  try {
-    const p = new THREE.Vector3(pet.pos.x, pet.baseY + pet.hopY + pet.bodyCenterY, pet.pos.z);
-    p.project(camera);
-    if (p.z >= 1) return false;
-    const sx = (p.x * 0.5 + 0.5) * window.innerWidth;
-    const sy = (-p.y * 0.5 + 0.5) * window.innerHeight;
-    const radius = Math.max(72, window.innerHeight * 0.16);
-    return Math.hypot(clientX - sx, clientY - sy) < radius;
-  } catch (err) { return false; }
+  if (!pet.creature) return false;
+  castAt(clientX, clientY);
+  const pickable = [...pet.creature.bodyMeshes, ...pet.creature.limbs.map(l => l.mesh)];
+  return touchRay.intersectObjects(pickable, false).length > 0;
 }
-
+let touchPointer = null, priorControls = true;
+function releaseTouch() {
+  if (touchPointer != null) {
+    controls.enabled = priorControls;
+    try { if (canvas.hasPointerCapture(touchPointer)) canvas.releasePointerCapture(touchPointer); } catch {}
+    touchPointer = null;
+  }
+}
 canvas.addEventListener('pointerdown', (e) => {
+  if (touchPointer !== null && touchPointer !== e.pointerId) return;
   audio.unlock();
   pet.wake();
-  tapDown = { x: e.clientX, y: e.clientY, t: performance.now(), moved: false };
+  const onPet = !battle.active && petAt(e.clientX, e.clientY);
+  tapDown = { x: e.clientX, y: e.clientY, lastX:e.clientX, lastY:e.clientY, path:0,
+    pointerId:e.pointerId, t: performance.now(), moved: false, onPet };
   if (battle.active) return;
+  if (onPet) {
+    touchPointer = e.pointerId; priorControls = controls.enabled; controls.enabled = false;
+    try { canvas.setPointerCapture(e.pointerId); } catch {}
+    return;
+  }
   const b = pickBodyAt(e.clientX, e.clientY);
   if (b && !petAt(e.clientX, e.clientY)) {
     dragBody = b;
@@ -826,14 +851,23 @@ canvas.addEventListener('pointerdown', (e) => {
 }, { passive: true });
 
 canvas.addEventListener('pointermove', (e) => {
-  if (!tapDown) return;
-  if (Math.abs(e.clientX - tapDown.x) + Math.abs(e.clientY - tapDown.y) > 8) tapDown.moved = true;
+  if (!tapDown || e.pointerId !== tapDown.pointerId) return;
+  tapDown.path += Math.hypot(e.clientX-tapDown.lastX, e.clientY-tapDown.lastY);
+  tapDown.lastX=e.clientX; tapDown.lastY=e.clientY;
+  if (tapDown.path > 8) tapDown.moved = true;
 }, { passive: true });
 
 canvas.addEventListener('pointerup', (e) => {
   const tap = tapDown;
+  if (tap && e.pointerId !== tap.pointerId) return;
   tapDown = null;
+  releaseTouch();
   if (battle.active) return;
+  if (tap && tap.onPet) {
+    if (tap.path >= 18 && performance.now()-tap.t > 90) pet.reactTouch();
+    else if (tap.path < 10) pet.poke();
+    return;
+  }
   // object drag/throw
   if (dragBody) {
     const b = dragBody; dragBody = null;
@@ -870,7 +904,7 @@ canvas.addEventListener('pointerup', (e) => {
     pet.turnToward(b.pos.x, b.pos.z);
   }
 });
-canvas.addEventListener('pointercancel', () => { tapDown = null; dragBody = null; });
+canvas.addEventListener('pointercancel', (e) => { if (tapDown && tapDown.pointerId !== e.pointerId) return; tapDown = null; if (dragBody) dragBody.sleeping = false; dragBody = null; releaseTouch(); });
 canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); glLostCount++; }, false);
 canvas.addEventListener('webglcontextrestored', () => {
   // the PMREM studio environment is a GPU render target and does not survive a WebGL context loss —
@@ -910,6 +944,9 @@ function updateUI() {
   const ready = observedBodies().length >= 1 && pet.state !== 'evolveCharge' && (pet.genome.stage || 0) < 3;
   evolveBtn.classList.toggle('ready', ready && pet.state === 'idle');
   evolveBtn.classList.toggle('dim', !ready);
+  evolveBtn.dataset.state = pet.genome.stage >= 3 ? 'full' : ready ? 'ready' : 'waiting';
+  stageMarkers.forEach((m,i)=>m.classList.toggle('filled',i<(pet.genome.stage || 0)));
+  document.querySelector('.stage-markers').setAttribute('aria-label', '진화 진행 '+(pet.genome.stage || 0)+'/3');
   document.body.classList.toggle('in-battle', battle.active);
   syncExprUI();
   if (ai.phase !== 'idle' && performance.now() >= badgeHoldUntil && ai.phase !== 'done' && ai.phase !== 'failed') renderAIStatus(ai);
@@ -933,6 +970,7 @@ function onResize() {
   renderer.setSize(w, h);
   CAM_HOME = makeHomeCam();
   if (!battle.active) animateCamera(CAM_HOME.pos, CAM_HOME.target, 0.35);
+  else {const cam=makeBattleCam();animateCamera(cam.pos,cam.target,0.35);}
 }
 window.addEventListener('resize', onResize);
 
@@ -1103,7 +1141,7 @@ function frame(now) {
     const hadOnboard = !!pet.onboarding;
     pet.update(dt, camera.position);
     if (hadOnboard && !pet.onboarding && cameraBtn) cameraBtn.classList.remove('onboard');
-    if (!greeted && elapsed > 0.9) {
+    if (!greeted && elapsed > 0.9 && !pet.exprOverride) {
       greeted = true;
       pet.squashVel -= 0.9;
       effects.burst(new THREE.Vector3(pet.pos.x, 0.6, pet.pos.z), { count: 6, colors: ['#EFE6D6', '#fff'], speed: 0.7, up: 1.0, size: 0.3, life: 0.8 });
@@ -1198,6 +1236,7 @@ window.__namelessPet = {
       glLost: glLostCount,
       cam: camera.position.toArray().map((v) => +v.toFixed(2)),
       petPos: { x: +pet.pos.x.toFixed(2), z: +pet.pos.z.toFixed(2) },
+      motion: {phase:pet.hopPhase, hopY:pet.hopY, supportY:supportY(c), planeY:pet.baseY+pet.hopY},
       savedAt: lastSavedAt ? 1 : 0,
     };
   },

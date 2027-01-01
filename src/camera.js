@@ -419,7 +419,7 @@ export class CameraCapture {
     }
     if (this.okBtn) this.okBtn.classList.toggle('show', this.shots.length >= 1 && !this.busy);
     if (this.shutterBtn) this.shutterBtn.classList.toggle('disabled', this.busy || this.shots.length >= 3 || (!this._sourceReady() && !this.busy));
-    if (this.statusEl) this.statusEl.textContent = this.busy ? '…' : '';
+    if (this.statusEl) this.statusEl.textContent = this.busy ? '…' : this.mode === 'empty' ? '카메라 대기 · 사진 선택 또는 예시' : '';
   }
 
   getSceneHint() { return null; }

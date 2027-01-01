@@ -187,15 +187,15 @@ function buildFeature(f, kd, kindIdx, i) {
   } else if (slot === 'head') {
     // cup-rim / recessed socket ring lying flush on the top of the body
     holder = featureHolder(anchor, 'y');
-    holder.position.addScaledVector(anchor.normal, -0.012);
+    holder.position.addScaledVector(anchor.normal, -0.017);
     const green = kindIdx === 1;
     const rimHex = green
       ? '#' + new THREE.Color('#9BA3A9').lerp(raw, 0.35).getHexString()
       : '#' + new THREE.Color(ivory).lerp(raw, 0.06).getHexString();
     const rimMat = matteMat({ color: rimHex });
     const innerMat = matteMat({ color: green ? darkHex : '#' + new THREE.Color(ivory).lerp(new THREE.Color('#8A8174'), 0.45).getHexString() });
-    const R = (green ? 0.105 : 0.115) * colorScale;
-    const tube = 0.032 * colorScale;
+    const R = (green ? 0.092 : 0.098) * colorScale;
+    const tube = 0.024 * colorScale;
     const rim = new THREE.Mesh(new THREE.TorusGeometry(R, tube, 16, 40), rimMat);
     rim.rotation.x = Math.PI / 2; rim.position.y = 0.014; holder.add(rim); meshes.push(rim);
     const fill = new THREE.Mesh(new THREE.CylinderGeometry(R - tube * 0.55, R - tube * 0.55, 0.022, 36), innerMat);
@@ -203,8 +203,8 @@ function buildFeature(f, kd, kindIdx, i) {
   } else if (slot === 'side') {
     // embedded clay pad on the flank (obj colour, flush, half sunk)
     holder = featureHolder(anchor, 'y');
-    holder.position.addScaledVector(anchor.normal, -0.022);
-    const dims = { 0: [0.34, 0.24], 1: [0.24, 0.20], 3: [0.30, 0.23] }[kindIdx] || [0.26, 0.2];
+    holder.position.addScaledVector(anchor.normal, -0.016);
+    const dims = { 0: [0.28, 0.19], 1: [0.24, 0.20], 3: [0.25, 0.19] }[kindIdx] || [0.26, 0.2];
     const padMat = matteMat({ color: softHex });
     const pad = new THREE.Mesh(new RoundedBoxGeometry(dims[0], 0.04, dims[1], 4, 0.04), padMat);
     pad.position.y = 0.004; holder.add(pad); meshes.push(pad);
@@ -223,7 +223,7 @@ function buildFeature(f, kd, kindIdx, i) {
 
   for (const m of meshes) { m.castShadow = true; m.receiveShadow = true; }
   return {
-    holder, slot, index: i, label: f.label,
+    holder, slot, index: i, label: f.label, color: f.color,
     basePos: holder.position.clone(), baseQuat: holder.quaternion.clone(),
     swayX: 0, swayZ: 0, velX: 0, velZ: 0,
   };

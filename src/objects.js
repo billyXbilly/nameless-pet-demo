@@ -105,7 +105,8 @@ export function makeDemoSpec(preset = 'mug', nViews = 3, opts = {}) {
     source: 'demo',
     label: mod,
     template: mod,
-    aiCutout: true,
+    aiCutout: false,
+    cutoutMode: 'synthetic',
     viewsPacked,
   });
 }

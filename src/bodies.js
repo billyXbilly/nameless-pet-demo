@@ -44,7 +44,7 @@ const PHI = (1 + Math.sqrt(5)) / 2;
 let _unitGeo = null;
 function unitSphereGeo() {
   if (_unitGeo) return _unitGeo;
-  let g = new THREE.IcosahedronGeometry(1, 4); // 2562 verts / 5120 tris, indexed
+  let g = new THREE.IcosahedronGeometry(1, 12); // 1690-ish vertices / 3380 faces after merge; smooth silhouettes
   g.deleteAttribute('uv');
   g.deleteAttribute('normal');
   g = mergeVertices(g, 1e-4);
@@ -147,20 +147,23 @@ function ellipsoidSurface(center, radii, rz, seed) {
 
 /* 0 ── BLUE FLAT PEBBLE · wide smooth dusty-blue pebble + 4 tiny stubby legs */
 function buildBlue() {
-  const planes = icosaPlanes(1.0, 0.06, 23);
-  const K = 6.4; // nearly smooth with very soft facet hints
-  const rx = 0.675, ry = 0.255, rz = 0.50;
-  const surface0 = (dir, out) => {
-    const r = softPolytopeR(planes, K, dir) * grain(dir, 5, 0.02, 0.005);
-    out.set(dir.x * r * rx, dir.y * r * ry, dir.z * r * rz);
-    flattenBottom(out, -ry * 0.82, 0.28);
+  // Continuous symmetric rounded pebble; no random plane bias or sharp crown.
+  const rx = 0.64, ry = 0.264, rz = 0.475;
+  const power = 2.22;
+  const surface0 = (d, out) => {
+    const r = 1 / Math.pow(Math.abs(d.x / rx) ** power +
+      Math.abs(d.y / ry) ** power + Math.abs(d.z / rz) ** power, 1 / power);
+    out.set(d.x * r, d.y * r, d.z * r);
+    // Continuously flatten the underside with zero abrupt corner at the transition.
+    const drop = Math.max(0, -out.y - ry * 0.58);
+    out.y += 0.62 * drop * drop / (ry * 0.42);
     return out;
   };
   const { c } = computeCenter(surface0);
   const surface = (dir, out) => { surface0(dir, out); out.sub(c); return out; };
   const geo = makeGeometryFromSurface(surface);
   const h = geo.boundingBox.max.y - geo.boundingBox.min.y; // ≈ 0.46
-  const legDrop = 0.08;
+  const legDrop = 0.050;
   const bottom = -h / 2;
   const mk = (dir) => { const v = new THREE.Vector3(); surface(dir, v); return { pos: v, normal: dir.clone() }; };
   return {
@@ -168,18 +171,17 @@ function buildBlue() {
     meshes: [{ geo, center: [0, 0, 0] }],
     surface,
     height: h, bodyCenterY: h / 2 + legDrop, colliderR: 0.46,
-    face: { dir: norm(new THREE.Vector3(0.0, 0.0, 1)), span: 1.02, eyeGapWorld: 0.30, eyeRWorld: 0.041 },
+    face: { dir: norm(new THREE.Vector3(0.0, 0.0, 1)), span: 1.02, eyeGapWorld: 0.33, eyeRWorld: 0.044 },
     anchors: {
       head: mk(norm(new THREE.Vector3(0.02, 1, 0.05))),
       side: mk(norm(new THREE.Vector3(0.96, 0.22, 0.05))),
       back: mk(norm(new THREE.Vector3(-0.06, 0.24, -1))),
     },
     limbs: [
-      // 4 tiny stubby round feet peeking under the belly (front pair + back pair)
-      { role: 'foot', pivot: [-0.40, bottom - legDrop + 0.058, 0.23], size: [0.060, 0.058, 0.064], childY: 0, baseRot: [0.12, 0, 0.16], side: -1, front: 1 },
-      { role: 'foot', pivot: [0.40, bottom - legDrop + 0.058, 0.23], size: [0.060, 0.058, 0.064], childY: 0, baseRot: [0.12, 0, -0.16], side: 1, front: 1 },
-      { role: 'foot', pivot: [-0.40, bottom - legDrop + 0.056, -0.22], size: [0.058, 0.056, 0.060], childY: 0, baseRot: [-0.12, 0, 0.14], side: -1, front: -1 },
-      { role: 'foot', pivot: [0.40, bottom - legDrop + 0.056, -0.22], size: [0.058, 0.056, 0.060], childY: 0, baseRot: [-0.12, 0, -0.14], side: 1, front: -1 },
+      ...[-1, 1].flatMap(side => [-1, 1].map(front => ({
+        role: 'foot', pivot: [side * 0.32, bottom + 0.016, front * 0.19],
+        size: [0.082, 0.078, 0.080], childY: 0, baseRot: [0.03 * front, 0, 0.04 * side], side, front,
+      }))),
     ],
   };
 }
@@ -225,8 +227,8 @@ function buildGreen() {
     },
     limbs: [
       // 2 short round legs under the front
-      { role: 'foot', pivot: [-0.17, bottom - legDrop + 0.070, 0.08], size: [0.076, 0.070, 0.080], childY: 0, baseRot: [0.04, 0, 0.03], side: -1, front: 1 },
-      { role: 'foot', pivot: [0.17, bottom - legDrop + 0.070, 0.08], size: [0.076, 0.070, 0.080], childY: 0, baseRot: [0.04, 0, -0.03], side: 1, front: 1 },
+      { role: 'foot', pivot: [-0.17, bottom + 0.018, 0.08], size: [0.084, 0.088, 0.084], childY: 0, baseRot: [0.04, 0, 0.03], side: -1, front: 1 },
+      { role: 'foot', pivot: [0.17, bottom + 0.018, 0.08], size: [0.084, 0.088, 0.084], childY: 0, baseRot: [0.04, 0, -0.03], side: 1, front: 1 },
       // 2 tiny stubby arms hanging from the shoulders at the flanks (half sunk into the clay)
       { role: 'arm', pivot: [-(halfW + 0.015), 0.0, 0.05], size: [0.062, 0.128, 0.068], childY: -0.09, baseRot: [0.06, 0, -0.26], side: -1, front: 1 },
       { role: 'arm', pivot: [halfW + 0.015, 0.0, 0.05], size: [0.062, 0.128, 0.068], childY: -0.09, baseRot: [0.06, 0, 0.26], side: 1, front: 1 },
@@ -292,36 +294,31 @@ function buildYellow() {
 
 /* 3 ── CREAM SEED · smooth warm cream teardrop/seed + 2 short round feet */
 function buildCream() {
-  const planes = icosaPlanes(1.0, 0.07, 11);
-  const K = 6.0; // smooth egg with a whisper of hand-pressed facets
-  const R = 0.455;
-  const surface0 = (dir, out) => {
-    const r = softPolytopeR(planes, K, dir) * grain(dir, 3, 0.016, 0.005) * R;
-    const ny = dir.y;
-    // teardrop: full belly low, gently narrowing crown that leans a touch to +x
-    const wf = 1.045 - 0.30 * Math.pow(clamp((ny + 0.1) / 1.1, 0, 1), 1.35);
-    const lean = 0.075 * Math.pow(clamp((ny - 0.05) / 0.95, 0, 1), 1.6);
-    let x = dir.x * r * wf + lean * R;
-    let y = ny * r * 1.02;
-    let z = dir.z * r * wf;
-    // flatter heavy sit bottom
-    if (y < -0.33) y = -0.33 + (y + 0.33) * 0.35;
-    out.set(x, y, z);
+  // Low mochi seed: symmetric super-ellipsoid, smooth contour in all orthographic views.
+  // Width:depth:height ≈ 1.28:1.12:1 before the slight underside compression.
+  const rx = 0.505, ry = 0.405, rz = 0.442;
+  const power = 2.15;
+  const surface0 = (d, out) => {
+    const r = Math.pow(Math.abs(d.x / rx) ** power + Math.abs(d.y / ry) ** power +
+      Math.abs(d.z / rz) ** power, -1 / power);
+    out.set(d.x * r, d.y * r, d.z * r);
+    const drop = Math.max(0, -out.y - ry * 0.65);
+    out.y += 0.35 * drop * drop / (ry * 0.35);
     return out;
   };
   const { c } = computeCenter(surface0, null);
   const surface = (dir, out) => { surface0(dir, out); out.sub(c); return out; };
   const geo = makeGeometryFromSurface(surface);
   const h = geo.boundingBox.max.y - geo.boundingBox.min.y;
-  const legDrop = 0.085;
+  const legDrop = 0.05;
   const bottom = -h / 2;
   const mk = (dir) => { const v = new THREE.Vector3(); surface(dir, v); return { pos: v, normal: dir.clone() }; };
   return {
-    kind: 'cream_seed', color: '#E6DCCB',
+    kind: 'cream_seed', color: '#F3E7D2',
     meshes: [{ geo, center: [0, 0, 0] }],
     surface,
     height: h, bodyCenterY: h / 2 + legDrop, colliderR: clamp(h * 0.45, 0.36, 0.5),
-    face: { dir: norm(new THREE.Vector3(0.05, 0.05, 1)), span: 0.86, eyeGapWorld: 0.205, eyeRWorld: 0.030 },
+    face: { dir: norm(new THREE.Vector3(0, 0.11, 1)), span: 0.86, eyeGapWorld: 0.26, eyeRWorld: 0.035 },
     anchors: {
       head: mk(norm(new THREE.Vector3(0.02, 1, 0.08))),
       side: mk(norm(new THREE.Vector3(0.95, 0.24, 0.12))),
@@ -329,8 +326,8 @@ function buildCream() {
     },
     limbs: [
       // 2 short round feet tucked under the front belly
-      { role: 'foot', pivot: [-0.14, bottom - legDrop + 0.062, 0.14], size: [0.066, 0.062, 0.070], childY: 0, baseRot: [0.1, 0, 0.08], side: -1, front: 1 },
-      { role: 'foot', pivot: [0.14, bottom - legDrop + 0.062, 0.14], size: [0.066, 0.062, 0.070], childY: 0, baseRot: [0.1, 0, -0.08], side: 1, front: 1 },
+      { role: 'foot', pivot: [-0.15, bottom + 0.022, 0.12], size: [0.084, 0.078, 0.086], childY: 0, baseRot: [0.1, 0, 0.08], side: -1, front: 1 },
+      { role: 'foot', pivot: [0.15, bottom + 0.022, 0.12], size: [0.084, 0.078, 0.086], childY: 0, baseRot: [0.1, 0, -0.08], side: 1, front: 1 },
     ],
   };
 }

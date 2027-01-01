@@ -30,17 +30,17 @@ const ZERO = {
 
 export const EXPR_TARGETS = {
   calm: { ...ZERO },
-  happy: { ...ZERO, eyeArc: 1, mouthSmile: 1 },
-  curious: { ...ZERO, eyeRaiseL: 15, eyeScaleL: 1.0, eyeScaleR: 1.16, eyeArc: 0, mouthO: 1, browCurious: 0.85, lookX: 6 },
-  sleepy: { ...ZERO, eyeFlat: 1, eyeOpen: 0.15, mouthFlat: 1 },
-  sulky: { ...ZERO, eyeHalf: 1, mouthFrown: 1, browTilt: 1, lookX: -13, eyeRaiseL: -2, eyeRaiseR: -2 },
+  happy: { ...ZERO, eyeArc: 1 },
+  curious: { ...ZERO, eyeRaiseL: -11, eyeScaleL: 1.0, eyeScaleR: 1.16, eyeArc: 0, mouthO: 0, browCurious: 0.55, lookX: 6 },
+  sleepy: { ...ZERO, eyeFlat: 1, eyeOpen: 0.15 },
+  sulky: { ...ZERO, eyeHalf: 1, browTilt: 0.8, lookX: -13, eyeRaiseL: -2, eyeRaiseR: -2 },
   angry: { ...ZERO, eyeScaleL: 1.06, eyeScaleR: 1.06, browAngle: 1, mouthGrit: 1, vein: 0.9, pulse: 1 },
   ko: { ...ZERO, ko: 1, mouthFlat: 1 },
 };
 
 // canvas-space ink constants
 const CW = 512, CH = 512;
-const INK = EYE_INK;
+const INK = '#514037';
 const MOUTH_INK = '#2b2522';
 const TEETH_FILL = '#F4EEE4';
 const VEIN_RED = '#C2452F';
@@ -126,8 +126,10 @@ export class FaceDecal {
         const k = (j * (N + 1) + i) * 3;
         verts[k] = samples[k]; verts[k + 1] = samples[k + 1]; verts[k + 2] = samples[k + 2];
         const k2 = (j * (N + 1) + i) * 2;
-        uvs[k2] = 0.5 + (u * wHalf / S) * 0.5;
-        uvs[k2 + 1] = 0.5 + (v * hHalf / S) * 0.5;
+        // Map decals to projected physical surface coordinates; less stretched apparent eyes.
+        const point = new THREE.Vector3(samples[k], samples[k+1], samples[k+2]).sub(p00);
+        uvs[k2] = 0.5 + point.dot(right) / (2*S);
+        uvs[k2 + 1] = 0.5 + point.dot(up) / (2*S);
       }
     }
     void maxDx; void maxDy;
@@ -227,7 +229,7 @@ export class FaceDecal {
     const c = this.cur, ov = this.overrides;
     const lookX = (c.lookX || 0) + (ov.lookX != null ? ov.lookX * 12 : 0);
     const lookY = (c.lookY || 0) - (ov.lookY != null ? ov.lookY * 6 : 0);
-    const pulse = (c.pulse || 0) + (ov.pulse || 0) * 0.0;
+    const pulse = (c.pulse || 0) + (ov.pulse || 0) * 0.35;
     const tremble = (c.tremble || 0) + (ov.tremble || 0);
     const blink = this.blinkVal;
     // signature to skip identical redraws

@@ -1,0 +1,11 @@
+# Andrew — v7 independent implementation comparison
+Base: `cf2d4cb9ac987cf225b73c20405cb48524c54256`. Local experiment only; no remote push or deploy, no paid API, no secret files.
+Run `npm ci && npm run dev` or `npm run build && npm run preview`.
+Core changes:
+- Smooth continuous symmetrical rounded blue/cream mesh, increased mesh detail; existing four character families retained. Cream actual width/depth/height ≈1.009/0.883/0.760 world units before feet (1.33:1.16:1). Existing virtual studio light, background #F5EFE6.
+- Ground placement derives from actual world-transformed body and feet after squash/tilt/limb animation. Static center-ray overlap test confirms foot/body stitching for blue, green, cream; one foot may lift during motion. Not a full shelter/object physics intersection proof.
+- Directly selectable six wordless expression icons, softer flush face, simple non-battle mouthless expressions, preparation/jump/landing; actual pointer tap & stroke distinct; corrected wander phase and one-observed-object evolution consumption; reduced attached feature wiggle.
+- Original base core mesh retained through each evolution. Actual controlled 4-view silhouette IoU from 640x640 screenshot masks using RGB distance >9 from background (approximate, not photogrammetry or geometry equivalence); all core capture views >97%.
+- Mobile UI: stage markers, camera wait cue, honest synthetic demo label, full portrait battle ring camera, separated HUD, visible exit, non-bloody clay-tone feedback.
+- Legacy real photo 2–3 view visual hull not changed; synthetic 3-view demo verified, not real camera or AI cutout. No real device timings, production deployment, deterministic server-authoritative fairness certification, or complete shelter navigation QA. Battle physics remain base logic; ring/HP visuals not a claim of fair competitive play.
+- QA script `qa/verify.py` with baseline build path and locally supported Chromium/SwiftShader. `qa/final_ui.py` retests the final UI fixes separately. Core and final mobile reports are separate; core screenshots of fixed cameras use same #F5EFE6, studio lighting, 640×640 viewport. Final live screen captures are labeled FINAL and use real user entry/buttons. Controlled capture harness disables effects/simulation for identical views, not in production. No rendered reference-art images used.

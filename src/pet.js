@@ -6,6 +6,7 @@ import { buildCreature, disposeCreature, baseGenome } from './genome.js';
 import { Brain } from './behavior.js';
 import { traitForGenome } from './traits.js';
 import { makeContactShadow } from './clay.js';
+import { placeOnGround } from './grounding.js';
 
 const K_SQUASH = 190;
 const C_SQUASH = 13;
@@ -51,7 +52,7 @@ export class Pet {
     this.baseYTarget = 0;
     this.hopY = 0;
     this.hopT = 1; this.hopDur = 0.34; this.hopHeight = 0.16;
-    this.hopQueued = 0;
+    this.hopQueued = 0; this.hopPrep = 0; this.hopPhase = "landed";
 
     this.squash = 0; this.squashVel = 0;
     this.tilt = 0; this.tiltTarget = 0;
@@ -190,8 +191,8 @@ export class Pet {
 
   _doubleHop() {
     if (this.state === 'cradle' || this.state === 'evolveCharge') return;
-    this.hopQueued = Math.max(this.hopQueued, 2);
-    if (this.hopT >= 1) this._startHop(0.20, 0.30);
+    this.hopQueued = Math.max(this.hopQueued, 1);
+    if (this.hopT >= 1) this._startHop(0.20, 0.36);
   }
 
   _scootBack() {
@@ -346,7 +347,7 @@ export class Pet {
     this._setExpr('curious');
     this.exprOverride = { name: 'curious', t: 0.6 };
     const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
-    this.hopT = 0; this.hopDur = 0.3; this.hopHeight = 0.1;
+    this._startHop(0.10, 0.30);
     this.vel.x -= fx * 0.9; this.vel.z -= fz * 0.9;
   }
 
@@ -507,8 +508,8 @@ export class Pet {
       break;
     }
     if (!spot) spot = { x: this.home.x + (Math.random() < 0.5 ? -0.5 : 0.5), z: this.home.z + 0.3 };
-    this.phase = { target: spot };
     this._setState('wander', 5.0);
+    this.phase = { target: spot };
   }
 
   _pickPlay() {
@@ -631,8 +632,7 @@ export class Pet {
         if (this.phase.next <= 0 && this.phase.hops < 3) {
           this.phase.hops++;
           this.phase.next = 0.62;
-          this.hopT = 0; this.hopDur = 0.34; this.hopHeight = 0.22;
-          this.squashVel += 1.6;
+          this._startHop(0.22, 0.37);
           // hop around in a little arc
           const ang = this.yaw + (Math.random() - 0.5) * 1.2;
           this.vel.x += Math.sin(ang) * 1.4; this.vel.z += Math.cos(ang) * 1.4;
@@ -770,6 +770,9 @@ export class Pet {
 
   _startHop(h, dur) {
     this.hopT = 0; this.hopDur = dur; this.hopHeight = h;
+    this.hopPrep = h > 0.10 ? 0.10 : 0;
+    this.hopPhase = this.hopPrep ? "prepare" : "air";
+    if (this.hopPrep) this.squashVel -= 1.2;
   }
 
   _walkToward(tx, tz, speed, dt, stopDist = 0.06) {
@@ -798,12 +801,19 @@ export class Pet {
     const vz = (this.pos.z - this._prevPos.z) / Math.max(1e-4, dt);
 
     // hops
-    if (this.hopT < 1) {
+    if (this.hopPrep > 0) {
+      this.hopPrep = Math.max(0, this.hopPrep - dt);
+      this.hopY = 0;
+      this.hopPhase = "prepare";
+      this.squash = lerp(this.squash, -0.15, Math.min(1, dt * 17));
+      if (!this.hopPrep) this.squashVel += 1.9;
+    } else if (this.hopT < 1) {
+      this.hopPhase = "air";
       this.hopT += dt / this.hopDur;
       const k = clamp(this.hopT, 0, 1);
-      this.hopY = Math.sin(k * Math.PI) * this.hopHeight;
+      this.hopY = 4 * k * (1-k) * this.hopHeight;
       if (k >= 1) {
-        this.hopT = 1; this.hopY = 0;
+        this.hopT = 1; this.hopY = 0; this.hopPhase = "landed";
         this.squashVel -= 2.0;
         if (this.symbols && this.hopHeight > 0.1) this.effects.dust(new THREE.Vector3(this.pos.x, 0.02, this.pos.z), { count: 3, colors: ['#D8CBB8', '#C9B9A2', '#E4D8C6'], size: 0.24 });
         if (this.hopQueued > 0 && this.hopT >= 1) {
@@ -879,8 +889,8 @@ export class Pet {
         const node = c.features[i];
         const lag = 1 + i * 0.35;
         const k = 1 - Math.exp(-9 * dt / lag);
-        const targetZ = clamp(-lvx * 0.055, -0.14, 0.14) + Math.sin(this.t * 3 + i) * 0.012;
-        const targetX = clamp(lvz * 0.05, -0.12, 0.12) + this.squash * 0.05;
+        const targetZ = clamp(-lvx * 0.026, -0.045, 0.045) + Math.sin(this.t * 3 + i) * 0.012;
+        const targetX = clamp(lvz * 0.024, -0.045, 0.045) + this.squash * 0.05;
         node.swayZ += (targetZ - node.swayZ) * k;
         node.swayX += (targetX - node.swayX) * k;
         const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(node.swayX, 0, node.swayZ));
@@ -920,6 +930,9 @@ export class Pet {
         limb.mesh.scale.z += (limb.baseScale.z * sxMul - limb.mesh.scale.z) * kLimb;
       }
     }
+
+    // Recompute support after all expression/limb deformation to eliminate floating and floor clipping.
+    placeOnGround(this.root, c, this.baseY + this.hopY);
 
     // body emissive for mood / anger
     if (c && c.bodyMat) {

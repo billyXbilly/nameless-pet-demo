@@ -321,3 +321,43 @@ body.in-battle #battle-hp { opacity: 1; transform: translateX(-50%) translateY(0
 .wf-card p { margin: 0 0 22px; font-size: 13.5px; line-height: 1.65; color: #7a6857; word-break: keep-all; }
 #webgl-reload { appearance: none; border: 1px solid rgba(255, 205, 130, 0.9); background: rgba(255, 242, 208, 0.96); color: #8a4b12; font: inherit; font-size: 15px; font-weight: 600; padding: 11px 26px; border-radius: 999px; cursor: pointer; box-shadow: 0 5px 18px rgba(80, 66, 50, 0.16); transition: transform 0.14s ease; }
 #webgl-reload:active { transform: scale(0.94); }
+
+/* Andrew experiment · a compact, icon-only, directly selectable expression palette. */
+.expr-pill { gap: 2px; padding: 4px 5px; bottom: calc(env(safe-area-inset-bottom, 0px) + 133px); }
+.expr-pill button { appearance:none; width:42px; height:42px; border-radius:50%; display:grid;
+  place-items:center; border:1px solid transparent; padding:0; background:transparent;
+  color:#6f5c48; cursor:pointer; transition:background .18s, transform .18s, border-color .18s; }
+.expr-pill button svg { width:26px; height:26px; }
+.expr-pill button.active { background:#E8DDCA; border-color:#A48C72; color:#514037; }
+.expr-pill button:active { transform:scale(.92); }
+.expr-pill button:focus-visible, .ibtn:focus-visible, .kind-dot:focus-visible { outline:2px solid #79604C; outline-offset:2px; }
+.stage-markers { position:absolute; left:50%; transform:translateX(-50%); bottom:calc(env(safe-area-inset-bottom,0px) + 103px); display:flex; gap:6px; }
+.stage-markers i { width:13px; height:5px; border:1px solid #AA9580; border-radius:8px; background:transparent; }
+.stage-markers i.filled { background:#80694F; border-color:#80694F; }
+body.in-battle .stage-markers {display:none;}
+.dock { align-items:center; }
+#btn-evolve[data-state="full"]::after { content:"✓"; position:absolute; top:-3px; right:-3px;
+  width:20px; height:20px; background:#778B72; color:white; font-size:13px; border-radius:50%; display:grid; place-items:center;}
+#btn-evolve.ready { color:#6B4E21; background:#F5DFB8; border-color:#A58966; }
+@media(max-width:360px){ .expr-pill button {width:38px;height:42px;} }
+@media (prefers-reduced-motion: reduce) {
+  .ibtn.ready,.dock .ibtn.cam.onboard { animation:none; }
+  .expr-pill button,.ibtn,.kind-dot { transition:none; }
+}
+
+/* Independent comparison: full ring fit on portrait, separated HUD, explicit battle exit. */
+body.in-battle .dock { opacity:1; pointer-events:none; }
+body.in-battle .dock::before { display:none; }
+body.in-battle .dock #btn-evolve, body.in-battle .dock #btn-camera { display:none; }
+body.in-battle .dock #btn-battle { pointer-events:auto; opacity:1; }
+body.in-battle .dock #btn-battle svg {display:none;}
+body.in-battle .dock #btn-battle::after {content:"×";font-size:29px;font-weight:400;line-height:1;}
+body.in-battle #battle-hp {top:calc(env(safe-area-inset-top,0px) + 78px);width:min(600px,86vw);}
+body.in-battle .ai-badge {display:none;}
+#scan-status {letter-spacing:0;max-width:90vw;width:max-content;font-size:13px;color:#F6EBCD;}
+@media(max-width:600px) {
+ .corner #btn-history,.corner #btn-generation {position:absolute;top:56px;}
+ .corner #btn-history {right:0;}
+ .corner #btn-generation {right:50px;}
+ .ai-badge {top:calc(env(safe-area-inset-top,0px) + 108px);max-width:85vw;}
+}

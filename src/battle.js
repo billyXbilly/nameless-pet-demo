@@ -4,6 +4,7 @@ import {
 } from './utils.js';
 import { buildCreature, randomGenome } from './genome.js';
 import { matteMat } from './clay.js';
+import { placeOnGround } from './grounding.js';
 
 /* ==================================================================
    1:1 sumo battle — long back-and-forth (≥ 15 s), grotesque splatter twist.
@@ -46,7 +47,7 @@ function makeSplatTexture(seed) {
   cv.width = 128; cv.height = 128;
   const ctx = cv.getContext('2d');
   const rng = mulberry32(seed);
-  const cols = ['#8f1710', '#a82018', '#740f0b'];
+  const cols = ['#AB916C', '#D4B990', '#B59A73'];
   const blobs = 5 + Math.floor(rng() * 4);
   for (let i = 0; i < blobs; i++) {
     const ang = rng() * TAU;
@@ -100,7 +101,7 @@ class InkFX {
     this.maxDrops = 96;
     // v4: smooth high-segment teardrop droplets (round bottom, soft tapered tip) instead of faceted icosahedrons
     const geo = makeDropletGeometry(0.04);
-    const mat = matteMat({ color: '#A81C13' });
+    const mat = matteMat({ color: '#D0B083' });
     this.mesh = new THREE.InstancedMesh(geo, mat, this.maxDrops);
     this.mesh.frustumCulled = false;
     this.dummy = new THREE.Object3D();
@@ -274,8 +275,8 @@ class Fighter {
 
     // red bruise / scratch marks hidden until hits accumulate (placed on the actual clay surface)
     this.stainMeshes = [];
-    const stainMatA = matteMat({ color: '#AB1C13' });
-    const stainMatB = matteMat({ color: '#84130D' });
+    const stainMatA = matteMat({ color: '#BC9F77' });
+    const stainMatB = matteMat({ color: '#D5BB94' });
     const surf = this.visual.c.surface;
     for (let i = 0; i < 12; i++) {
       const t = (i + 0.5) / 12;
@@ -715,7 +716,7 @@ export class SumoBattle {
     this.audio.play('ko');
     this.hooks.onShake && this.hooks.onShake(0.32);
     this.ink.splat(new THREE.Vector3(f.x, PLATFORM_Y + 0.5, f.z), new THREE.Vector3(nx, 0, nz), 18, 1.4);
-    this.effects.burst(new THREE.Vector3(f.x, PLATFORM_Y + 0.4, f.z), { count: 14, colors: ['#ffffff', '#ffd9a0', '#a01d14'], speed: 1.9, up: 1.7, size: 0.5, life: 0.85 });
+    this.effects.burst(new THREE.Vector3(f.x, PLATFORM_Y + 0.4, f.z), { count: 14, colors: ['#ffffff', '#ffd9a0', '#D0B083'], speed: 1.9, up: 1.7, size: 0.5, life: 0.85 });
   }
 
   _knock(f, nx, nz, power) {
@@ -740,15 +741,18 @@ export class SumoBattle {
     defender.fatigue = Math.max(0.6, 1 - defender.damage * 0.055);
     this._addStain(defender, 1);
     if (attacker) this._addStain(attacker, 0.45);
-    this.hitStop = Math.max(this.hitStop, heavy ? 0.06 + Math.random() * 0.015 : 0.03);
+    this.hitStop = Math.max(this.hitStop, heavy ? 0.075 : 0.035);
     this.hooks.onShake && this.hooks.onShake((heavy ? 0.14 : 0.06) * power);
     this.audio.play('thud', { strength: 0.8 + power * 0.35 });
-    this.audio.play('splat', { strength: 0.7 + power * 0.3 });
+    this.audio.play('plop', { strength: 0.7 + power * 0.3 });
     this.ink.splat(pos, new THREE.Vector3(nx * 0.7, 0, nz * 0.7), heavy ? 16 : 6, 1.0 + power * 0.5);
+    // A small readable contact halo complements the impulse at short mobile viewing distances.
+    if (heavy) this.effects.ring(new THREE.Vector3(pos.x, PLATFORM_Y + 0.015, pos.z),
+      {color:'#DFC89F', from:0.20, to:0.82, dur:0.22, opacity:0.62});
     const gx = pos.x + nx * 0.3, gz = pos.z + nz * 0.3;
     if (heavy) this.ink.addDecal(gx, gz, 0.42 + Math.random() * 0.34, false);
     this.ink.addDecal(pos.x + (Math.random() - 0.5) * 0.55, pos.z + (Math.random() - 0.5) * 0.55, 0.2 + Math.random() * 0.2, false);
-    this.effects.burst(pos, { count: heavy ? 9 : 3, colors: ['#fff1c8', '#ffd28a', '#a01d14'], speed: 1.4, up: 1.2, size: 0.38, life: 0.4, spread: 0.12 });
+    this.effects.burst(pos, { count: heavy ? 9 : 3, colors: ['#fff1c8', '#ffd28a', '#D0B083'], speed: 1.4, up: 1.2, size: 0.38, life: 0.4, spread: 0.12 });
   }
 
   _collide(dt) {
@@ -987,6 +991,9 @@ export class SumoBattle {
       }
       v.pivotG.rotation.set(tiltX + f.lie * -1.25 + jr + tumbleAngle, f.spinY, f.tiltZ + jz + (f.falling ? f.fallSpin : 0));
 
+      if (!f.falling) placeOnGround(v.root, c, f.y + f.hopY);
+      else if (f.out) placeOnGround(v.root, c, 0);
+
       // v3 face: high-density angry 2D decal all through the fight, X-eyed "ko" on knock-out, happy for the winner
       f.eyeOpen = damp(f.eyeOpen, 1, 12, dt);
       const dx = o.x - f.x, dz = o.z - f.z;
@@ -1014,7 +1021,7 @@ export class SumoBattle {
 
       // body emissive: hit flash (crimson) else faint mood glow
       if (f.hitFlash > 0) {
-        c.bodyMat.emissive.set('#c81e12');
+        c.bodyMat.emissive.set('#D8AD70');
         c.bodyMat.emissiveIntensity = f.hitFlash * 0.9;
       } else if (this.state === 'fight' && !f.falling) {
         c.bodyMat.emissive.set('#fff0d8');
