@@ -4,6 +4,7 @@ import {
 } from './utils.js';
 import { buildCreature, randomGenome } from './genome.js';
 import { matteMat } from './clay.js';
+import { registerCanvasRedraw } from './utils.js';
 
 /* ==================================================================
    1:1 sumo battle — long back-and-forth (≥ 15 s), grotesque splatter twist.
@@ -45,7 +46,10 @@ function makeSplatTexture(seed) {
   const cv = document.createElement('canvas');
   cv.width = 128; cv.height = 128;
   const ctx = cv.getContext('2d');
-  const rng = mulberry32(seed);
+  const rngMul = (r) => { let x = r >>> 0; return () => { x = (x + 0x6D2B79F5) >>> 0; let t = Math.imul(x ^ (x >>> 15), 1 | x); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
+  const paint = () => {
+  const rng = rngMul(seed);
+  ctx.clearRect(0, 0, 128, 128);
   // v8.1: cute clay crumbs & star sprinkles (was crimson blood splat)
   const cols = ['#EFE0C8', '#E7D3B6', '#F7EFE0'];
   const blobs = 3 + Math.floor(rng() * 3);
@@ -82,8 +86,11 @@ function makeSplatTexture(seed) {
     ctx.fillStyle = i % 3 === 0 ? '#FFE38F' : cols[Math.floor(rng() * cols.length)];
     star(cx, cy, 3 + rng() * 5);
   }
+  };
+  paint();
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
+  registerCanvasRedraw(() => { paint(); tex.needsUpdate = true; });
   return tex;
 }
 

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { clamp, easeOutBack } from './utils.js';
+import { clamp, easeOutBack, registerCanvasRedraw } from './utils.js';
 
 /* ================================================================== v8.1 — expression layer for the static `.glb` creatures
    The `.glb` models are one baked clay mesh whose eyes are painted into the texture, so the procedural
@@ -232,14 +232,20 @@ function artTexture(name) {
   const cv = document.createElement('canvas');
   cv.width = 256; cv.height = 256;
   const ctx = cv.getContext('2d');
-  ctx.clearRect(0, 0, 256, 256);
-  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-  (ART[name] || ART.ask)(ctx);
+  const paint = () => {
+    ctx.clearRect(0, 0, 256, 256);
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    (ART[name] || ART.ask)(ctx);
+  };
+  paint();
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearFilter;
   tex.generateMipmaps = false;
+  // v8.1: re-paint on the shared canvas-texture guard — a long session (or a WebGL context loss) can
+  // evict a 2D canvas backing store, which silently blanked the mood sprites before
+  registerCanvasRedraw(() => { paint(); tex.needsUpdate = true; });
   _texCache[name] = tex;
   return tex;
 }
