@@ -1009,16 +1009,27 @@ export class Pet {
     this.breath += dt * (this.state === 'cradle' ? 1.5 : 2.3);
     const breathAmp = this.state === 'cradle' ? 0.018 : 0.011;
 
+    // v8.1 gap-moe: quiet everyday breathing, but a violent shake when angry and a bouncy wiggle when happy
+    const exprMood = this.exprOverride ? this.exprOverride.name : this.exprName;
+    const glbMood = this.creature && this.creature.glbMode;
+    const rage = exprMood === 'angry' ? (glbMood ? 1 : 0.45) : 0;
+    const joy = exprMood === 'happy' ? (glbMood ? 1 : 0.4) : 0;
+    this._joyB = damp(this._joyB || 0, joy, 7, dt);
+    this._rageJ = damp(this._rageJ || 0, rage, 9, dt);
+    const rageShake = (Math.sin(this.t * 47.3) * 0.075 + Math.sin(this.t * 39.1 + 1.1) * 0.045) * this._rageJ;
+    const joyBounce = Math.abs(Math.sin(this.t * 7.4)) * 0.115 * this._joyB * (this.hopT >= 1 ? 1 : 0.4);
+    const joySway = Math.sin(this.t * 9.3) * 0.085 * this._joyB;
+
     // root placement
-    this.root.position.set(this.pos.x, this.baseY + this.hopY, this.pos.z);
+    this.root.position.set(this.pos.x, this.baseY + this.hopY + joyBounce, this.pos.z);
     this.root.rotation.y = this.yaw;
 
     const slotSquash = (this.state === 'cradle' && this.creature && this.creature.kind === 0) ? 0.11 * this.settle : 0;
-    const sy = clamp(1 + this.squash + Math.sin(this.breath) * breathAmp - 0.055 * this.settle - slotSquash + (this.airStretch || 0), 0.55, 1.55);
+    const sy = clamp(1 + this.squash + Math.sin(this.breath) * breathAmp - 0.055 * this.settle - slotSquash + (this.airStretch || 0) + rageShake * 0.55, 0.55, 1.55);
     const sxz = 1 / Math.sqrt(sy);
     this.squashG.scale.set(sxz, sy, sxz);
-    this.pivotG.rotation.x = this.tilt * 0.72 + 0.05 * this.settle + (this._anticLean || 0);
-    this.pivotG.rotation.z = this.tilt * 0.55;
+    this.pivotG.rotation.x = this.tilt * 0.72 + 0.05 * this.settle + (this._anticLean || 0) + rageShake * 0.5 + Math.sin(this.t * 6.2) * 0.05 * this._joyB;
+    this.pivotG.rotation.z = this.tilt * 0.55 + joySway + rageShake * 0.8;
 
     // contact shadow follows on the floor
     const shScale = clamp(1.05 - this.hopY * 0.9, 0.55, 1.1);
@@ -1062,6 +1073,15 @@ export class Pet {
         c.face.setTremble(0);
       }
       c.face.update(dt);
+    }
+
+    // ---- v8.1 soft-body vertex layer (`.glb` clay): upper body lags + ripples with hops, taps and rage
+    if (c && c.soft) {
+      const exprNow = this.exprOverride ? this.exprOverride.name : this.exprName;
+      const angry = exprNow === 'angry' ? 1 : 0;
+      const happy = exprNow === 'happy' ? 1 : (this.state === 'playhop' ? 0.45 : 0);
+      const energy = clamp(Math.hypot(laX, laZ) / 16 + Math.abs(aVy) / 34 + Math.abs(this.squash) * 1.6 + (this.hopT < 1 ? 0.35 : 0), 0, 1);
+      c.soft.step(dt, { ax: laX, az: laZ, squash: this.squash + (this.airStretch || 0), energy, angry, happy, breathe: this.breath });
     }
 
     // ---- feature secondary sway (v7.1 traveling-wave delayed springs)

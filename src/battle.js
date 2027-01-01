@@ -9,8 +9,8 @@ import { matteMat } from './clay.js';
    1:1 sumo battle — long back-and-forth (≥ 15 s), grotesque splatter twist.
    · early: ring cushion keeps both in the ring while they push, dash, dodge, counter, tumble
    · late (~14 s): the ring slowly shrinks until someone is shoved off
-   · strong hits: hit-stop, camera shake, heavy thud, crimson clay/ink droplets that splat
-     on the platform/floor as persistent decals, and red bruises/scratches/dents accumulate on the body
+   · strong hits: hit-stop, camera shake, heavy thud, soft clay chips + star sparkles + dust puffs
+     (v8.1: the old crimson gore was toned down to cute pastel clay crumbs & blush marks)
    · knockout: big recoil, particles, X / unfocused eyes, sprawled on the white floor
    No HP bars, no words — the stains and dents ARE the fight's trace.
 ================================================================== */
@@ -46,32 +46,41 @@ function makeSplatTexture(seed) {
   cv.width = 128; cv.height = 128;
   const ctx = cv.getContext('2d');
   const rng = mulberry32(seed);
-  const cols = ['#8f1710', '#a82018', '#740f0b'];
-  const blobs = 5 + Math.floor(rng() * 4);
+  // v8.1: cute clay crumbs & star sprinkles (was crimson blood splat)
+  const cols = ['#EFE0C8', '#E7D3B6', '#F7EFE0'];
+  const blobs = 3 + Math.floor(rng() * 3);
   for (let i = 0; i < blobs; i++) {
     const ang = rng() * TAU;
-    const r = i === 0 ? 0 : 10 + rng() * 22;
+    const r = i === 0 ? 0 : 12 + rng() * 20;
     const cx = 64 + Math.cos(ang) * r, cy = 64 + Math.sin(ang) * r;
-    const rad = i === 0 ? 24 + rng() * 8 : 8 + rng() * 12;
+    const rad = i === 0 ? 15 + rng() * 6 : 6 + rng() * 8;
     ctx.fillStyle = cols[Math.floor(rng() * cols.length)];
     ctx.beginPath();
-    for (let k = 0; k <= 12; k++) {
-      const a = (k / 12) * TAU;
-      const rr = rad * (0.72 + rng() * 0.5);
+    for (let k = 0; k <= 10; k++) {
+      const a = (k / 10) * TAU;
+      const rr = rad * (0.78 + rng() * 0.36);
       const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr;
       if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
     ctx.closePath();
     ctx.fill();
   }
-  for (let i = 0; i < 14; i++) {
-    const ang = rng() * TAU;
-    const r = 24 + rng() * 34;
-    const cx = 64 + Math.cos(ang) * r, cy = 64 + Math.sin(ang) * r;
-    ctx.fillStyle = cols[Math.floor(rng() * cols.length)];
+  // tiny 4-point stars around the crumbs
+  const star = (cx, cy, R) => {
     ctx.beginPath();
-    ctx.arc(cx, cy, 1.5 + rng() * 4, 0, TAU);
-    ctx.fill();
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * TAU - Math.PI / 2, rr = k % 2 === 0 ? R : R * 0.34;
+      const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr;
+      if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.closePath(); ctx.fill();
+  };
+  for (let i = 0; i < 7; i++) {
+    const ang = rng() * TAU;
+    const r = 26 + rng() * 34;
+    const cx = 64 + Math.cos(ang) * r, cy = 64 + Math.sin(ang) * r;
+    ctx.fillStyle = i % 3 === 0 ? '#FFE38F' : cols[Math.floor(rng() * cols.length)];
+    star(cx, cy, 3 + rng() * 5);
   }
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -99,8 +108,8 @@ class InkFX {
     this.scene = scene;
     this.maxDrops = 96;
     // v4: smooth high-segment teardrop droplets (round bottom, soft tapered tip) instead of faceted icosahedrons
-    const geo = makeDropletGeometry(0.04);
-    const mat = matteMat({ color: '#A81C13' });
+    const geo = makeDropletGeometry(0.034);
+    const mat = matteMat({ color: '#EBD9BC' });   // v8.1 soft clay chip colour (set per hit)
     this.mesh = new THREE.InstancedMesh(geo, mat, this.maxDrops);
     this.mesh.frustumCulled = false;
     this.dummy = new THREE.Object3D();
@@ -120,7 +129,7 @@ class InkFX {
     const decalGeo = new THREE.PlaneGeometry(1, 1);
     for (let i = 0; i < this.maxDecals; i++) {
       const m = new THREE.Mesh(decalGeo, new THREE.MeshBasicMaterial({
-        map: this.splatTextures[i % 4], transparent: true, depthWrite: false, opacity: 0.9,
+        map: this.splatTextures[i % 4], transparent: true, depthWrite: false, opacity: 0.62,
         polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
       }));
       m.rotation.x = -Math.PI / 2;
@@ -148,7 +157,8 @@ class InkFX {
     this.mesh.instanceMatrix.needsUpdate = true;
   }
 
-  splat(pos, dir, count = 12, power = 1) {
+  splat(pos, dir, count = 12, power = 1, tint = null) {
+    if (tint) this.mesh.material.color.set(tint);
     let spawned = 0;
     for (let i = 0; i < this.maxDrops && spawned < count; i++) {
       const d = this.drops[i];
@@ -195,7 +205,7 @@ class InkFX {
       }
       if (d.alive) {
         this.dummy.position.copy(d.pos);
-        this.dummy.scale.setScalar(d.size * 1.6);
+        this.dummy.scale.setScalar(d.size * 1.35);
         this.dummy.rotation.set(d.life * 3, d.life * 2, 0);
       } else {
         this.dummy.position.set(0, -50, 0);
@@ -277,10 +287,12 @@ class Fighter {
     this.hp = 100;
     this.hpFlash = 0;
 
-    // red bruise / scratch marks hidden until hits accumulate (placed on the actual clay surface)
+    // v8.1: soft blush 'clay smudge' marks hidden until hits accumulate (was crimson bruises/scratches)
     this.stainMeshes = [];
-    const stainMatA = matteMat({ color: '#AB1C13' });
-    const stainMatB = matteMat({ color: '#84130D' });
+    const stainMatA = matteMat({ color: '#E2AC9F' });
+    const stainMatB = matteMat({ color: '#CE9386' });
+    stainMatA.transparent = true; stainMatA.opacity = 0.88;
+    stainMatB.transparent = true; stainMatB.opacity = 0.88;
     const surf = this.visual.c.surface;
     for (let i = 0; i < 12; i++) {
       const t = (i + 0.5) / 12;
@@ -295,8 +307,8 @@ class Fighter {
       if (this.visual.c.anchors && this.visual.c.kind === 2) pos.multiplyScalar(0.75);
       const isScratch = i % 4 === 3;
       const m = isScratch
-        ? new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.022, 0.02), i % 2 ? stainMatA : stainMatB)
-        : new THREE.Mesh(new THREE.SphereGeometry(0.07 + (i % 3) * 0.014, 20, 14), i % 2 ? stainMatA : stainMatB);
+        ? new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.017, 0.016), i % 2 ? stainMatA : stainMatB)
+        : new THREE.Mesh(new THREE.SphereGeometry(0.050 + (i % 3) * 0.010, 20, 14), i % 2 ? stainMatA : stainMatB);
       m.position.copy(pos);
       m.lookAt(pos.clone().multiplyScalar(2));
       if (!isScratch) m.scale.set(1.15, 0.9, 0.22);
@@ -731,8 +743,8 @@ export class SumoBattle {
     this.t = 0;
     this.audio.play('ko');
     this.hooks.onShake && this.hooks.onShake(0.32);
-    this.ink.splat(new THREE.Vector3(f.x, PLATFORM_Y + 0.5, f.z), new THREE.Vector3(nx, 0, nz), 18, 1.4);
-    this.effects.burst(new THREE.Vector3(f.x, PLATFORM_Y + 0.4, f.z), { count: 14, colors: ['#ffffff', '#ffd9a0', '#a01d14'], speed: 1.9, up: 1.7, size: 0.5, life: 0.85 });
+    this.ink.splat(new THREE.Vector3(f.x, PLATFORM_Y + 0.5, f.z), new THREE.Vector3(nx, 0, nz), 9, 1.25, '#F0DFC4');
+    this.effects.burst(new THREE.Vector3(f.x, PLATFORM_Y + 0.4, f.z), { count: 16, colors: ['#ffffff', '#ffd9a0', '#E9D3B2'], speed: 1.9, up: 1.7, size: 0.5, life: 0.85 });
     this.effects.motes(new THREE.Vector3(f.x, PLATFORM_Y + 0.45, f.z), { count: 18, colors: ['#FFF8E2', '#FFD9A0', '#FFFFFF'], speed: 1.8, up: 1.7, size: 0.34, life: 0.9, spread: 0.2 });
   }
 
@@ -756,8 +768,8 @@ export class SumoBattle {
     defender.dentSeed = Math.random() * TAU;
     defender.counterT = 0.2 + Math.random() * 0.12;
     defender.fatigue = Math.max(0.6, 1 - defender.damage * 0.055);
-    this._addStain(defender, 1);
-    if (attacker) this._addStain(attacker, 0.45);
+    this._addStain(defender, 0.85);
+    if (attacker) this._addStain(attacker, 0.35);
     if (attacker) { attacker.squashVel -= heavy ? 3.0 : 1.4; attacker.recoilVis = 1; }
     defender.squashVel -= heavy ? 2.2 : 1.0;
     this.hitStop = Math.max(this.hitStop, heavy ? 0.075 + Math.random() * 0.02 : 0.038);
@@ -765,14 +777,20 @@ export class SumoBattle {
     this.effects.ring(new THREE.Vector3(pos.x, PLATFORM_Y + 0.06, pos.z), { color: heavy ? '#FFD9A0' : '#FFF0CC', from: 0.12, to: heavy ? 1.55 : 0.95, dur: heavy ? 0.32 : 0.24, opacity: heavy ? 0.85 : 0.6 });
     this.audio.play('thud', { strength: 0.8 + power * 0.35 });
     this.audio.play('splat', { strength: 0.7 + power * 0.3 });
-    this.ink.splat(pos, new THREE.Vector3(nx * 0.7, 0, nz * 0.7), heavy ? 16 : 6, 1.0 + power * 0.5);
+    // v8.1: clay chips fly in the struck buddy's own clay colour, fewer & softer than the old blood droplets
+    const chipHex = defender && defender.genome && defender.genome.color ? defender.genome.color : '#EBD9BC';
+    this.ink.splat(pos, new THREE.Vector3(nx * 0.7, 0, nz * 0.7), heavy ? 8 : 3, 0.9 + power * 0.35, chipHex);
     const gx = pos.x + nx * 0.3, gz = pos.z + nz * 0.3;
-    if (heavy) this.ink.addDecal(gx, gz, 0.42 + Math.random() * 0.34, false);
-    this.ink.addDecal(pos.x + (Math.random() - 0.5) * 0.55, pos.z + (Math.random() - 0.5) * 0.55, 0.2 + Math.random() * 0.2, false);
-    this.effects.burst(pos, { count: heavy ? 9 : 3, colors: ['#fff1c8', '#ffd28a', '#a01d14'], speed: 1.4, up: 1.2, size: 0.38, life: 0.4, spread: 0.12 });
-    // v7.1 light motes + clay dust puffs on every hit (lazy_owen studio particles, no bloom)
+    if (heavy) this.ink.addDecal(gx, gz, 0.26 + Math.random() * 0.18, false);
+    this.ink.addDecal(pos.x + (Math.random() - 0.5) * 0.55, pos.z + (Math.random() - 0.5) * 0.55, 0.13 + Math.random() * 0.12, false);
+    // stars + warm sparkles burst on the impact (cute 'pow' instead of gore)
+    this.effects.burst(pos, { count: heavy ? 14 : 5, colors: ['#fff1c8', '#ffd28a', '#FFE38F', '#FFFFFF'], speed: 1.5, up: 1.25, size: 0.42, life: 0.45, spread: 0.12 });
+    // light motes + clay dust puffs on every hit (lazy_owen studio particles, no bloom)
     this.effects.motes(pos, { count: heavy ? 12 : 5, colors: ['#FFF8E2', '#FFE3AC', '#FFFFFF'], speed: 1.55, up: 1.35, size: 0.30, life: heavy ? 0.62 : 0.42, spread: 0.12 });
-    if (heavy) this.effects.dust(new THREE.Vector3(pos.x, PLATFORM_Y + 0.05, pos.z), { count: 6, colors: ['#D8CBB8', '#C6B6A0', '#E4D8C6'], size: 0.30, speed: 0.55 });
+    if (heavy) {
+      this.effects.dust(new THREE.Vector3(pos.x, PLATFORM_Y + 0.05, pos.z), { count: 7, colors: ['#D8CBB8', '#C6B6A0', '#E4D8C6'], size: 0.30, speed: 0.55 });
+      this.effects.dust(new THREE.Vector3(pos.x, PLATFORM_Y + 0.25, pos.z), { count: 4, colors: ['#EFE0C8', '#F7EFE0'], size: 0.24, speed: 0.7 });
+    }
   }
 
   _collide(dt) {
@@ -855,7 +873,7 @@ export class SumoBattle {
       this.audio.play('hit', { strength: 0.55 + strength * 0.4, pitch: 0.65 + Math.random() * 0.4 });
       this.effects.burst(impactPos, { count: 4, colors: ['#fff1c8', '#ffd28a'], speed: 1.0, up: 0.9, size: 0.32, life: 0.35, spread: 0.1 });
       this.effects.motes(impactPos, { count: 4, colors: ['#FFF8E2', '#FFE3AC'], speed: 1.0, up: 1.0, size: 0.26, life: 0.4, spread: 0.1 });
-      this.ink.splat(impactPos, new THREE.Vector3(nx, 0, nz), 3, 0.55);
+      this.ink.splat(impactPos, new THREE.Vector3(nx, 0, nz), 2, 0.5, this.player ? this.player.genome.color : null);
       if (strength > 0.75) {
         this.hitStop = Math.max(this.hitStop, 0.03);
         this.hooks.onShake && this.hooks.onShake(0.05);
@@ -895,8 +913,8 @@ export class SumoBattle {
             f.landed = true;
             this.audio.play('thud', { strength: 0.75 });
             this.hooks.onShake && this.hooks.onShake(0.12);
-            this.ink.splat(new THREE.Vector3(f.x, 0.18, f.z), new THREE.Vector3(f.vx, 0, f.vz).normalize(), 10, 1.0);
-            this.ink.addDecal(f.x, f.z, 0.55, true);
+            this.ink.splat(new THREE.Vector3(f.x, 0.18, f.z), new THREE.Vector3(f.vx, 0, f.vz).normalize(), 5, 0.9, f.genome.color);
+            this.ink.addDecal(f.x, f.z, 0.32, true);
           }
           f.outTimer += dt;
           if (f.outTimer > 0.35) f.out = true;
@@ -1044,13 +1062,29 @@ export class SumoBattle {
         c.face.update(dt);
       }
 
+      // v8.1 soft-body clay: battle rage shakes the upper body, dashes stretch and lag it
+      if (c.soft) {
+        const pv = f._softPrev || (f._softPrev = { vx: f.vx, vz: f.vz });
+        const axw = clamp((f.vx - pv.vx) / Math.max(1e-3, dt), -34, 34);
+        const azw = clamp((f.vz - pv.vz) / Math.max(1e-3, dt), -34, 34);
+        pv.vx = f.vx; pv.vz = f.vz;
+        const cosD = Math.cos(-f.yaw), sinD = Math.sin(-f.yaw);
+        const lax = axw * cosD + azw * sinD;
+        const laz = -axw * sinD + azw * cosD;
+        const cheering = this.state === 'result' && f.cheer > 0;
+        c.soft.step(dt, {
+          ax: lax, az: laz, squash: f.squash + f.stretchVis * 0.12 - f.windupVis * 0.14,
+          energy: 1, angry: fainted || cheering ? 0 : 1, happy: cheering ? 1 : 0, breathe: this.time * 5,
+        });
+      }
+
       if (c.tail) c.tail.rotation.y = Math.sin(this.time * 8 + side) * 0.3 * (0.5 + sp * 0.2);
       // v4.1: no arms on the concept creature — the battle rage is carried by the face and the shaking body
 
       // body emissive: hit flash (crimson) else faint mood glow
       if (f.hitFlash > 0) {
-        c.bodyMat.emissive.set('#c81e12');
-        c.bodyMat.emissiveIntensity = f.hitFlash * 0.9;
+        c.bodyMat.emissive.set('#ff9a70');            // v8.1: warm coral flash (was crimson)
+        c.bodyMat.emissiveIntensity = f.hitFlash * 0.7;
       } else if (this.state === 'fight' && !f.falling) {
         c.bodyMat.emissive.set('#fff0d8');
         c.bodyMat.emissiveIntensity = 0.03 + (f.lungeFlash > 0 ? 0.14 : 0);

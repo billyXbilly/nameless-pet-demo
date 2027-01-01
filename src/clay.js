@@ -19,7 +19,7 @@ export function setupStudio(renderer, scene) {
   pmrem.compileEquirectangularShader();
   const env = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
   scene.environment = env;
-  scene.environmentIntensity = 0.42;
+  scene.environmentIntensity = 0.52;
   scene.background = new THREE.Color(BG_COLOR);
   pmrem.dispose();
   return env;

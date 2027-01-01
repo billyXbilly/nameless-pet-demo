@@ -37,6 +37,10 @@ export class CameraCapture {
     this.demoBtn = document.getElementById('scan-demo');
     this.dotsEl = document.getElementById('scan-dots');
     this.statusEl = document.getElementById('scan-status');
+    this.stepEl = document.getElementById('scan-step');
+    this.tipEl = document.getElementById('scan-tip');
+    this.guideEl = document.getElementById('scan-guide');
+    this._lastStep = '';
 
     this.video = document.createElement('video');
     this.video.playsInline = true;
@@ -90,6 +94,7 @@ export class CameraCapture {
     this.mode = 'empty';
     this.lastResult = null;
     this.demoIdx = 0;
+    this._lastStep = '';
     this._syncUI();
     this.onOpenChange && this.onOpenChange(true);
     this._loopStart();
@@ -268,27 +273,45 @@ export class CameraCapture {
     // guide: ghost silhouette of the previous shot (stage >= 1) or a first-shot framing ellipse
     const dots = this._dotsForStage(this.shots.length);
     ctx.lineCap = 'round';
-    if (this.shots.length === 0) {
-      // framing guide: dashed rounded rectangle where the object should fill the frame
-      const gw = Math.min(W * 0.62, H * 0.5), gh = gw * 0.9;
-      ctx.setLineDash([10 * k, 12 * k]);
-      ctx.lineWidth = 2.5 * k;
-      ctx.strokeStyle = 'rgba(255,250,240,0.52)';
-      ctx.strokeRect((W - gw) / 2, (H - gh) / 2, gw, gh);
+    // v8.1 scan guide: a soft translucent circular frame in the middle of the viewfinder
+    const gR = Math.min(W, H) * 0.30;
+    const gx = W / 2, gy = H * 0.49;
+    const drawRing = (R, alpha = 1) => {
+      ctx.save();
+      ctx.setLineDash([14 * k, 12 * k]);
+      ctx.lineWidth = 3 * k; ctx.strokeStyle = `rgba(255,250,240,${0.82 * alpha})`;
+      ctx.beginPath(); ctx.arc(gx, gy, R, 0, Math.PI * 2); ctx.stroke();
       ctx.setLineDash([]);
+      ctx.lineWidth = 2 * k; ctx.strokeStyle = `rgba(255,250,240,${0.26 * alpha})`;
+      ctx.beginPath(); ctx.arc(gx, gy, R * 0.56, 0, Math.PI * 2); ctx.stroke();
+      // 4 amber ticks on the ring
+      ctx.strokeStyle = `rgba(255,228,174,${0.95 * alpha})`; ctx.lineWidth = 4 * k; ctx.lineCap = 'round';
+      for (let q = 0; q < 4; q++) {
+        const a = q * Math.PI / 2 + Math.PI / 4;
+        ctx.beginPath();
+        ctx.moveTo(gx + Math.cos(a) * (R - 13 * k), gy + Math.sin(a) * (R - 13 * k));
+        ctx.lineTo(gx + Math.cos(a) * (R + 13 * k), gy + Math.sin(a) * (R + 13 * k));
+        ctx.stroke();
+      }
+      ctx.restore();
+    };
+    // soft spotlight so the circle reads on any background
+    const lens = ctx.createRadialGradient(gx, gy, gR * 0.15, gx, gy, gR * 1.55);
+    lens.addColorStop(0, 'rgba(255,250,240,0.07)');
+    lens.addColorStop(0.65, 'rgba(255,250,240,0.10)');
+    lens.addColorStop(1, 'rgba(255,250,240,0)');
+    ctx.fillStyle = lens; ctx.beginPath(); ctx.arc(gx, gy, gR * 1.55, 0, Math.PI * 2); ctx.fill();
+    if (this.shots.length === 0) {
+      drawRing(gR, 1);
     } else if (this.shots.length < 3) {
+      // ghost silhouette of the previous shot inside the circle + thin ring so the next angle lines up
       const ghost = this._ghostOf(this.shots[this.shots.length - 1]);
+      drawRing(gR, 0.75);
       if (ghost) {
-        const gh = Math.min(H * 0.56, W * 0.62);
-        const gw = gh * ghost.aspect;
-        ctx.globalAlpha = 0.75;
-        ctx.drawImage(ghost.canvas, (W - gw) / 2, (H - gh) / 2, gw, gh);
+        const gh = gR * 1.62, gw = gh * ghost.aspect;
+        ctx.globalAlpha = 0.72;
+        ctx.drawImage(ghost.canvas, gx - gw / 2, gy - gh / 2, gw, gh);
         ctx.globalAlpha = 1;
-        ctx.setLineDash([9 * k, 9 * k]);
-        ctx.lineWidth = 2.5 * k;
-        ctx.strokeStyle = 'rgba(255,248,232,0.85)';
-        ctx.strokeRect((W - gw) / 2, (H - gh) / 2, gw, gh);
-        ctx.setLineDash([]);
       }
     }
     // busy spinner ring
@@ -420,12 +443,47 @@ export class CameraCapture {
     if (this.okBtn) this.okBtn.classList.toggle('show', this.shots.length >= 1 && !this.busy);
     if (this.shutterBtn) this.shutterBtn.classList.toggle('disabled', this.busy || this.shots.length >= 3 || (!this._sourceReady() && !this.busy));
     if (this.statusEl) this.statusEl.textContent = this.busy ? '…' : '';
+    this._updateGuide();
+  }
+
+  /** v8.1: short step-by-step English guide above the viewfinder */
+  _updateGuide() {
+    if (!this.stepEl) return;
+    const n = this.shots.length;
+    const ready = this._sourceReady();
+    let step, tip;
+    if (n === 0) {
+      step = '1/3 · Front';
+      tip = this.busy ? 'Working on your photo…' : ready ? 'Fit the toy inside the circle' : 'Tap Photo to pick one, or try Demo';
+    } else if (n === 1) {
+      step = '2/3 · Turn side (90°)';
+      tip = this.busy ? 'Working on your photo…' : 'Line it up with the ghost, or tap Done';
+    } else if (n === 2) {
+      step = '3/3 · Top or back';
+      tip = this.busy ? 'Working on your photo…' : 'Last one — top or back view';
+    } else {
+      step = 'All 3 done';
+      tip = this.busy ? 'Working on your photo…' : 'Tap Done to build your toy';
+    }
+    if (this.busy && n < 3) tip = 'Working on your photo…';
+    if (step !== this._lastStep) {
+      this._lastStep = step;
+      this.stepEl.textContent = step;
+      if (this.guideEl) {
+        this.guideEl.classList.remove('flash');
+        void this.guideEl.offsetWidth;
+        this.guideEl.classList.add('flash');
+      }
+    }
+    if (this.tipEl) this.tipEl.textContent = tip;
   }
 
   getSceneHint() { return null; }
 
   getDebug() {
     return {
+      step: this.stepEl ? this.stepEl.textContent : null,
+      tip: this.tipEl ? this.tipEl.textContent : null,
       open: this.open, mode: this.mode, busy: this.busy,
       shots: this.shots.length, axes: this.shots.map((s) => s.axis),
       hasPhoto: !!this.photoImg,

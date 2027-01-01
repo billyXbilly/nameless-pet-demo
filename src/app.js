@@ -18,7 +18,7 @@ import { Symbols } from './symbols.js';
 import { subscribeAI, ai, aiDebug } from './cutout.js';
 import { setupStudio, BG_COLOR } from './clay.js';
 import { reconstructFromViews, viewFromAnalysis } from './multiview3d.js';
-import { OpeningScene, OPENING_KINDS } from './opening.js';
+import { OpeningScene, OPENING_KINDS, OPENING_META } from './opening.js';
 import { preloadGlbModels, glbEntry, glbReady, onGlbUpdate, GLB_KINDS, probeGlbPoint } from './glbmodels.js';
 
 /* ------------------------------------------------------------------ renderer / scene (v7 museum matte-clay studio) */
@@ -44,8 +44,17 @@ scene.fog = new THREE.Fog(BG_COLOR, 16, 38);
 setupStudio(renderer, scene);
 
 const camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.1, 60);
-const CAM_BATTLE = { pos: new THREE.Vector3(0, 2.55, 5.0), target: new THREE.Vector3(0, 0.48, 0) };
 function aspectFov(aspect) { return aspect < 0.8 ? 44 : 36; }
+/* v8.1: the battle camera sits far enough back that both whole bodies, their shadows and the whole
+   dash distance stay in frame — also on portrait phones (wider battle FOV + higher, further rig). */
+function makeBattleCam() {
+  const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+  if (aspect < 0.8) return { pos: new THREE.Vector3(0, 4.05, 9.8), target: new THREE.Vector3(0, 0.30, 0.05) };
+  if (aspect < 1.15) return { pos: new THREE.Vector3(0, 3.55, 7.9), target: new THREE.Vector3(0, 0.38, 0) };
+  return { pos: new THREE.Vector3(0, 3.15, 6.95), target: new THREE.Vector3(0, 0.42, 0) };
+}
+function battleFov(aspect) { return aspect < 0.8 ? 56 : aspect < 1.15 ? 44 : 38; }
+let CAM_BATTLE = makeBattleCam();
 function makeHomeCam() {
   const aspect = window.innerWidth / Math.max(1, window.innerHeight);
   // portrait phones: pull back & widen so the creature AND its whole shelter stay in frame side by side
@@ -80,9 +89,9 @@ floor.receiveShadow = true;
 scene.add(floor);
 
 /* soft studio lights for the matte clay (RoomEnvironment env map does the rest) */
-const hemi = new THREE.HemisphereLight('#FFFDF8', '#D9CBB8', 0.30);
+const hemi = new THREE.HemisphereLight('#FFFDF8', '#D9CBB8', 0.40);
 scene.add(hemi);
-const sun = new THREE.DirectionalLight('#FFF9EE', 0.84);
+const sun = new THREE.DirectionalLight('#FFF9EE', 0.92);
 sun.position.set(-3.4, 6.4, 4.8);
 sun.castShadow = true;
 sun.shadow.mapSize.set(1024, 1024);
@@ -93,10 +102,10 @@ sun.shadow.bias = -0.0006;
 sun.shadow.normalBias = 0.04;
 sun.shadow.radius = 4;
 scene.add(sun);
-const fill = new THREE.DirectionalLight('#FFFFFF', 0.12);
+const fill = new THREE.DirectionalLight('#FFFFFF', 0.32);
 fill.position.set(4.6, 2.6, -2.8);
 scene.add(fill);
-const backRim = new THREE.DirectionalLight('#FFEEDC', 0.10);
+const backRim = new THREE.DirectionalLight('#FFEEDC', 0.18);
 backRim.position.set(1.5, 3.2, -4.5);
 scene.add(backRim);
 
@@ -179,7 +188,64 @@ pet.getCameraPos = () => camera.position.clone();
 const opening = new OpeningScene({
   scene, effects, audio,
   onPick: (kind) => enterFromOpening(kind),
+  onSelect: (i, kind) => {
+    showOpeningCard(i, kind);
+    if (i >= 0) focusOpeningPreview(i); else resetOpeningCamera();
+    updateUI();
+  },
 });
+/* ---- v8.1 guided opening DOM: “Pick a friend” · name card · Back / Pick */
+const openingUI = {
+  title: document.getElementById('op-title'),
+  sub: document.getElementById('op-sub'),
+  hint: document.getElementById('op-hint'),
+  card: document.getElementById('pick-card'),
+  avatar: document.getElementById('pick-avatar'),
+  name: document.getElementById('pick-name'),
+  trait: document.getElementById('pick-trait'),
+  ok: document.getElementById('pick-ok'),
+  back: document.getElementById('pick-back'),
+};
+const KIND_UI = {
+  0: { name: 'Pebble', color: '#9AA6B8', shape: '50% / 44%', w: '38px', h: '27px' },
+  1: { name: 'Blocky', color: '#A3AF97', shape: '26%', w: '30px', h: '33px' },
+  2: { name: 'Grain', color: '#E0C58A', shape: '50% 50% 42% 46%', w: '34px', h: '24px' },
+  3: { name: 'Seed', color: '#EAE1D4', shape: '46%', w: '29px', h: '32px' },
+};
+function showOpeningCard(idx, kind) {
+  const meta = OPENING_META[kind] || KIND_UI[kind];
+  if (idx < 0 || !meta || !openingUI.card) {
+    document.body.classList.remove('op-selected');
+    if (openingUI.card) { openingUI.card.classList.remove('show'); openingUI.card.setAttribute('aria-hidden', 'true'); }
+    return;
+  }
+  const k = KIND_UI[kind] || { color: '#9AA6B8' };
+  openingUI.name.textContent = meta.name;
+  openingUI.trait.textContent = meta.trait;
+  if (openingUI.avatar) {
+    openingUI.avatar.style.setProperty('--c', k.color);
+    const av = openingUI.avatar.firstElementChild;
+    if (av) { av.style.width = k.w; av.style.height = k.h; av.style.borderRadius = k.shape; }
+  }
+  document.body.classList.add('op-selected');
+  openingUI.card.classList.add('show');
+  openingUI.card.setAttribute('aria-hidden', 'false');
+}
+function focusOpeningPreview(i) {
+  const e = opening.entries[i];
+  if (!e) return;
+  const a = window.innerWidth / Math.max(1, window.innerHeight);
+  const base = makeOpeningCam();
+  const pos = new THREE.Vector3(base.pos.x + e.x * 0.46, base.pos.y * (a < 0.8 ? 0.97 : 0.90), base.pos.z * (a < 0.8 ? 0.86 : 0.82));
+  const tgt = new THREE.Vector3(e.x * 0.82, 0.45, 0.08);
+  animateCamera(pos, tgt, 0.65);
+}
+function resetOpeningCamera(dur = 0.55) {
+  const b = makeOpeningCam();
+  animateCamera(b.pos, b.target, dur);
+}
+if (openingUI.ok) openingUI.ok.addEventListener('click', () => { audio.unlock(); opening.confirm(); });
+if (openingUI.back) openingUI.back.addEventListener('click', () => { audio.unlock(); opening.cancel(); });
 function makeOpeningCam() {
   const aspect = window.innerWidth / Math.max(1, window.innerHeight);
   if (aspect < 0.8) return { pos: new THREE.Vector3(0, 2.0, 10.7), target: new THREE.Vector3(0, 0.42, 0.02) };
@@ -200,6 +266,7 @@ function openOpening() {
   camAnim = null;
   opening.setLayout(window.innerWidth / Math.max(1, window.innerHeight));
   opening.open();
+  showOpeningCard(-1, null);
   CAM_OPENING = makeOpeningCam();
   camera.position.copy(CAM_OPENING.pos);
   controls.target.copy(CAM_OPENING.target);
@@ -213,6 +280,8 @@ function enterFromOpening(kind) {
   chosen = true;
   opening.close();
   document.body.classList.remove('in-opening');
+  document.body.classList.remove('op-selected');
+  showOpeningCard(-1, null);
   const idx = kindIndex(kind);
   const seed = ((Date.now() % 100000) + 3) >>> 0;
   pet.resetFor(baseGenome(seed, idx));
@@ -273,6 +342,9 @@ const battle = new SumoBattle({
       ghostGroup.visible = false;
       document.body.classList.add('in-battle');
       battleBtn.classList.add('active');
+      CAM_BATTLE = makeBattleCam();
+      camera.fov = battleFov(window.innerWidth / Math.max(1, window.innerHeight));
+      camera.updateProjectionMatrix();
       animateCamera(CAM_BATTLE.pos, CAM_BATTLE.target, 1.0);
       updateUI();
     },
@@ -283,6 +355,8 @@ const battle = new SumoBattle({
       ghostGroup.visible = showGhost;
       document.body.classList.remove('in-battle');
       battleBtn.classList.remove('active');
+      camera.fov = aspectFov(window.innerWidth / Math.max(1, window.innerHeight));
+      camera.updateProjectionMatrix();
       animateCamera(CAM_HOME.pos, CAM_HOME.target, 0.9);
       pet.onReturnFromBattle();
       updateUI();
@@ -315,7 +389,7 @@ function updateCameraAnim(dt) {
 }
 let focusLock = false;
 function updateFocusPan(dt) {
-  if (battle.active || camAnim || focusLock) return;
+  if (battle.active || camAnim || focusLock || openingActive) return;
   const home = new THREE.Vector3(CAM_HOME.target.x, CAM_HOME.target.y, CAM_HOME.target.z);
   let desired = home;
   const pr = Math.hypot(pet.pos.x, pet.pos.z);
@@ -600,8 +674,8 @@ const cameraCapture = new CameraCapture({
 function showScanBadge(spec) {
   const an = spec.analysis || {};
   const n = an.nViews || 1;
-  const methodTxt = n >= 3 ? '3뷰 3D 복원' : n === 2 ? '2뷰 3D 복원' : '1뷰 대칭 추정';
-  const aiTxt = an.aiCutout ? 'AI 누끼' : 'AI offline · 색 누끼';
+  const methodTxt = n >= 3 ? '3-photo 3D' : n === 2 ? '2-photo 3D' : '1-photo guess';
+  const aiTxt = an.aiCutout ? 'AI cutout' : 'AI offline · color cutout';
   const labelTxt = an.aiLabel ? ` · ${an.aiLabel}` : '';
   showBadge(`✓ ${methodTxt} · ${aiTxt}${labelTxt}`, an.aiCutout ? 'ok' : 'warn');
 }
@@ -642,14 +716,14 @@ function hideBadge() { if (aiBadge) aiBadge.classList.add('hidden'); }
 
 function aiBadgeInfo(st) {
   switch (st.phase) {
-    case 'runtime': return { text: 'AI 엔진 준비 중…', pct: null, cls: 'load' };
-    case 'seg-model': return { text: `AI 누끼 모델 준비 ${st.pct ?? 0}%`, pct: st.pct ?? 0, cls: 'load' };
-    case 'segment': return { text: 'AI 누끼 분석 중…', pct: null, cls: 'load' };
-    case 'cls-model': return { text: `사물 인식 모델 준비 ${st.pct ?? 0}%`, pct: st.pct ?? 0, cls: 'load' };
-    case 'classify': return { text: '사물 인식 중…', pct: null, cls: 'load' };
+    case 'runtime': return { text: 'AI starting…', pct: null, cls: 'load' };
+    case 'seg-model': return { text: `AI cutout model ${st.pct ?? 0}%`, pct: st.pct ?? 0, cls: 'load' };
+    case 'segment': return { text: 'AI cutting out…', pct: null, cls: 'load' };
+    case 'cls-model': return { text: `AI object model ${st.pct ?? 0}%`, pct: st.pct ?? 0, cls: 'load' };
+    case 'classify': return { text: 'AI naming the object…', pct: null, cls: 'load' };
     case 'done': {
-      if (st.cutout === 'ai-matte') return { text: `AI ✓ ${st.label || '누끼'}`, pct: 100, cls: 'ok' };
-      return { text: `AI 누끼 offline · fallback${st.label ? ' · ' + st.label : ''}`, pct: 100, cls: 'warn' };
+      if (st.cutout === 'ai-matte') return { text: `AI ✓ ${st.label || 'cutout'}`, pct: 100, cls: 'ok' };
+      return { text: `AI offline · color cutout${st.label ? ' · ' + st.label : ''}`, pct: 100, cls: 'warn' };
     }
     case 'failed': return { text: 'AI offline · fallback', pct: null, cls: 'fail' };
     default: return null;
@@ -841,11 +915,12 @@ const ICONS = {
   soundOn: '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.2L12 18.5v-13L7.2 9.5H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6"/><path d="M18 6.5a7.6 7.6 0 0 1 0 11"/></svg>',
   soundOff: '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.2L12 18.5v-13L7.2 9.5H4z"/><path d="M16 9.5l5 5"/><path d="M21 9.5l-5 5"/></svg>',
 };
-soundBtn.innerHTML = ICONS.soundOn;
+const soundIco = soundBtn.querySelector('.ico') || soundBtn;
+soundIco.innerHTML = ICONS.soundOn;
 soundBtn.addEventListener('click', () => {
   audio.unlock();
   const on = audio.toggle();
-  soundBtn.innerHTML = on ? ICONS.soundOn : ICONS.soundOff;
+  soundIco.innerHTML = on ? ICONS.soundOn : ICONS.soundOff;
   soundBtn.classList.toggle('off', !on);
   if (on) audio.play('pop');
 });
@@ -882,6 +957,8 @@ battleBtn.addEventListener('click', () => {
 });
 ghostBtn.addEventListener('click', toggleGhost);
 eggBtn.addEventListener('click', nextGeneration);
+const battleHomeBtn = document.getElementById('btn-battle-home');
+if (battleHomeBtn) battleHomeBtn.addEventListener('click', () => { audio.unlock(); if (battle.active) battle.exit(); });
 
 /* ------------------------------------------------------------------ canvas interactions (poke / pet / drag objects) */
 let tapDown = null;
@@ -1067,6 +1144,24 @@ function updateObjectDrag(dt) {
 }
 
 /* ------------------------------------------------------------------ UI refresh */
+const hintEl = document.getElementById('hint');
+let lastHintText = '';
+function updateHint(ready) {
+  if (!hintEl) return;
+  let txt = '';
+  if (!battle.active && !openingActive) {
+    if (pet.state === 'evolveCharge') txt = 'Growing…';
+    else if (ready) txt = 'Tap Evolve to grow!';
+    else if ((pet.genome.stage || 0) >= 3) txt = 'All grown up! Try Battle';
+    else if (physics.bodies.length === 0) txt = 'Tap Scan to add a toy';
+    else if (observedBodies().length === 0) txt = 'Your buddy is looking at the toy…';
+  }
+  if (txt !== lastHintText) {
+    lastHintText = txt;
+    hintEl.textContent = txt;
+    hintEl.classList.toggle('show', !!txt);
+  }
+}
 function updateUI() {
   const hasAncestors = pet.ancestors.length > 0;
   ghostBtn.classList.toggle('hidden', !hasAncestors);
@@ -1075,6 +1170,7 @@ function updateUI() {
   const ready = observedBodies().length >= 1 && pet.state !== 'evolveCharge' && (pet.genome.stage || 0) < 3;
   evolveBtn.classList.toggle('ready', ready && pet.state === 'idle');
   evolveBtn.classList.toggle('dim', !ready);
+  updateHint(ready);
   document.body.classList.toggle('in-battle', battle.active);
   if (ai.phase !== 'idle' && performance.now() >= badgeHoldUntil && ai.phase !== 'done' && ai.phase !== 'failed') renderAIStatus(ai);
   // v7.1.2 visual evolve gauge: 3 ring segments show the evolution stages reached (no numbers);
@@ -1098,7 +1194,15 @@ function onResize() {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(w, h);
   CAM_HOME = makeHomeCam();
-  if (openingActive) {
+  if (battle.active) {
+    CAM_BATTLE = makeBattleCam();
+    camera.fov = battleFov(w / h);
+    camera.updateProjectionMatrix();
+    camera.position.copy(CAM_BATTLE.pos);
+    controls.target.copy(CAM_BATTLE.target);
+    controls.update();
+    panTarget.cur.copy(controls.target); panTarget.prev.copy(controls.target);
+  } else if (openingActive) {
     opening.setLayout(w / h);
     CAM_OPENING = makeOpeningCam();
     camAnim = null;
@@ -1151,7 +1255,7 @@ function saveState() {
       },
     }));
     const data = {
-      version: 7, v: '8.0-glb', chosen, lastSeenAt: Date.now(), generation, stage,
+      version: 7, v: '8.1', chosen, lastSeenAt: Date.now(), generation, stage,
       pet: { pos: { x: pet.pos.x, z: pet.pos.z }, yaw: pet.yaw, brain: pet.brain.getState() },
       genome: serializeGenome(pet.genome),
       ancestors: pet.ancestors.map(serializeGenome),
@@ -1333,7 +1437,7 @@ window.__namelessPet = {
     const c = pet.creature;
     return {
       version: 7,
-      versionTag: '8.0-glb',
+      versionTag: '8.1',
       glb: {
         models: Object.keys(GLB_KINDS).map((k) => {
           const e = glbEntry(Number(k)) || {};
@@ -1347,6 +1451,12 @@ window.__namelessPet = {
       },
       opening: openingActive ? {
         active: true, kinds: OPENING_KINDS, picked: opening.picked,
+        preview: opening.previewIndex(), previewKind: opening.previewKind(),
+        cardShown: !!(openingUI.card && openingUI.card.classList.contains('show')),
+        cardName: openingUI.name ? openingUI.name.textContent : '',
+        cardTrait: openingUI.trait ? openingUI.trait.textContent : '',
+        title: openingUI.title ? openingUI.title.textContent : '',
+        hint: openingUI.hint ? openingUI.hint.textContent : '',
         screen: opening.screenPositions(camera, window.innerWidth, window.innerHeight).map((p) => ({ kind: p.kind, x: Math.round(p.x), y: Math.round(p.y) })),
       } : { active: false },
       chosen,
@@ -1360,6 +1470,9 @@ window.__namelessPet = {
       },
       touch: { dragging: !!pet._dragging, strokes: pet._strokes || 0, fling: !!pet._fling, pokes: (pet.pokeTimes || []).length },
       ui: {
+        hint: hintEl ? hintEl.textContent : '',
+        hintShown: !!(hintEl && hintEl.classList.contains('show')),
+        dockLabels: Array.from(document.querySelectorAll('.dock-lbl')).map((e) => e.textContent),
         evolveSegs: Array.from(document.querySelectorAll('#btn-evolve .ring-seg')).map((s) => (s.classList.contains('on') ? 2 : s.classList.contains('next') ? 1 : 0)),
         evolveReady: evolveBtn.classList.contains('ready'),
         aiBadgeHidden: aiBadge ? aiBadge.classList.contains('hidden') : true,
@@ -1439,6 +1552,7 @@ window.__namelessPet = {
   },
   _pet: pet, _physics: physics, _battle: battle, _scene: scene, _floor: floor, _sun: sun,
   _opening: opening, _openingActive: () => openingActive, _pickOpening: (i) => opening._pickIndex(i),
+  _selectOpening: (i) => opening.select(i), _confirmPick: () => opening.confirm(), _cancelPick: () => opening.cancel(),
   _pausePet: (v) => { petPaused = !!v; },
   _pauseBattle: (v) => { battlePaused = !!v; },
   _stepBattle: (n = 1, h = 1 / 60) => { for (let i = 0; i < n; i++) battle.update(h); return battle.getSummary(); },

@@ -155,14 +155,26 @@ function featureHolder(anchor, alignAxis = 'y') {
   return holder;
 }
 
+/* v8.1 — pastel clay tone for the code-built evolution attachments: every absorbed-object colour is pulled
+   toward warm ivory and its saturation/lightness clamped so the caps, rims and pads sit in the same soft
+   matte family as the brightened `.glb` clay instead of popping out as dark, saturated plastic. */
+const _ivoryCol = new THREE.Color('#E7DCC8');   // v8.1 warm cream clay (was stark near-white #EDE4D5)
+function pastelize(c, mix = 0.34, maxS = 0.27, minL = 0.52, maxL = 0.84) {
+  const o = c.clone().lerp(_ivoryCol, mix);
+  const hsl = { h: 0, s: 0, l: 0 };
+  o.getHSL(hsl);
+  o.setHSL(hsl.h, Math.min(hsl.s, maxS), Math.min(maxL, Math.max(hsl.l, minL)));
+  return o;
+}
+
 function buildFeature(f, kd, kindIdx, i) {
   const slot = f.slot;
   if (!kd.anchors[slot]) return null;
   const anchor = kd.anchors[slot];
   const raw = new THREE.Color(f.color || (f.colors && f.colors[0]) || '#C9A98C');
-  const soft = raw.clone().lerp(new THREE.Color('#EDE4D5'), 0.14);
+  const soft = pastelize(raw, 0.38);
   const softHex = '#' + soft.getHexString();
-  const darkHex = '#' + raw.clone().lerp(new THREE.Color('#6E665E'), 0.35).getHexString();
+  const darkHex = '#' + pastelize(raw, 0.22, 0.24, 0.42).multiplyScalar(0.90).getHexString();
   const ivory = IVORY;
   // v7.1: attachments are sized from the body's real extents (v7 scaled them from height only, so the flat
   // blue pebble got 0.7× features that read as tiny thin plates). Now every attachment is a chunky clay piece.
@@ -194,9 +206,9 @@ function buildFeature(f, kd, kindIdx, i) {
     // GREEN BLOCK: thick terracotta-style lid + knob sitting on the monolith crown (master sheet row 3)
     holder = featureHolder(anchor, 'y');
     holder.position.addScaledVector(anchor.normal, -0.028);
-    const lidMat = matteMat({ color: '#' + raw.clone().lerp(new THREE.Color('#C97A52'), 0.45).getHexString() });
-    const knobMat = matteMat({ color: ivory });
-    const lidR = W * 0.33;
+    const lidMat = matteMat({ color: '#' + pastelize(raw.clone().lerp(new THREE.Color('#CE8C64'), 0.55), 0.20).getHexString() });
+    const knobMat = matteMat({ color: '#' + pastelize(new THREE.Color('#E7DCC8').lerp(raw, 0.16), 0, 0.2, 0.5, 0.81).getHexString() });
+    const lidR = W * 0.265;
     const lid = new THREE.Mesh(new THREE.SphereGeometry(lidR, 32, 18, 0, Math.PI * 2, 0, Math.PI * 0.52), lidMat);
     lid.scale.set(1, 0.42, 1); lid.position.y = 0.012; holder.add(lid); meshes.push(lid);
     const rim = new THREE.Mesh(new THREE.TorusGeometry(lidR * 0.97, lidR * 0.16, 14, 40), lidMat);
@@ -207,17 +219,17 @@ function buildFeature(f, kd, kindIdx, i) {
     // BLUE PEBBLE / CREAM SEED: thick cream cup rim (master-sheet cup collar) with a recessed clay bottom
     holder = featureHolder(anchor, 'y');
     const cream = kindIdx === 3;
-    const outerR = W * (cream ? 0.30 : 0.175);   // outer radius of the rim (blue ≈ 0.236, cream ≈ 0.25)
-    const tube = outerR * (cream ? 0.27 : 0.255);
+    const outerR = W * (cream ? 0.26 : 0.145);   // outer radius of the rim (blue ≈ 0.15, cream ≈ 0.19)
+    const tube = outerR * (cream ? 0.27 : 0.235);
     const R = outerR - tube;
     holder.position.addScaledVector(anchor.normal, cream ? -0.045 : -0.030);
     if (cream) {
       // the sheet shows the cream seed's cup rim perched at a jaunty tilt
       holder.quaternion.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0.10, 0, 0.24)));
     }
-    const rimHex = '#' + new THREE.Color(ivory).lerp(raw, 0.06).getHexString();
+    const rimHex = '#' + pastelize(new THREE.Color('#E7DCC8').lerp(raw, 0.42), 0.0, 0.22, 0.42, 0.79).getHexString();
     const rimMat = matteMat({ color: rimHex });
-    const innerMat = matteMat({ color: '#' + new THREE.Color(ivory).lerp(new THREE.Color('#8A8174'), 0.42).getHexString() });
+    const innerMat = matteMat({ color: '#' + new THREE.Color('#E7DCC8').lerp(new THREE.Color('#9A8E7C'), 0.38).getHexString() });
     const rimGeo = new THREE.TorusGeometry(R, tube, 18, 48);
     rimGeo.scale(1, 1, 1.62); // taller clay wall along the normal (thick cup lip, not a wire ring)
     const rim = new THREE.Mesh(rimGeo, rimMat);
@@ -230,43 +242,43 @@ function buildFeature(f, kd, kindIdx, i) {
       // GREEN BLOCK: thick rolled scroll stuck vertically on the flank (chunky clay roll)
       holder.position.addScaledVector(anchor.normal, -0.060);
       const rollMat = matteMat({ color: softHex });
-      const capMat = matteMat({ color: ivory });
-      const roll = new THREE.Mesh(new THREE.CapsuleGeometry(0.092, 0.17, 10, 24), rollMat);
+      const capMat = matteMat({ color: '#' + pastelize(new THREE.Color('#E7DCC8').lerp(raw, 0.16), 0, 0.2, 0.5, 0.81).getHexString() });
+      const roll = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.15, 10, 24), rollMat);
       roll.rotation.z = Math.PI / 2; // capsule axis → vertical (world y) after the holder aligns y→normal
       roll.position.y = 0.020; holder.add(roll); meshes.push(roll);
-      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.070, 0.070, 0.036, 24), capMat);
-      cap.rotation.z = Math.PI / 2; cap.position.set(0.018, 0.115, 0); holder.add(cap); meshes.push(cap);
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.062, 0.034, 24), capMat);
+      cap.rotation.z = Math.PI / 2; cap.position.set(0.018, 0.106, 0); holder.add(cap); meshes.push(cap);
     } else if (kindIdx === 3) {
       // CREAM SEED: thick round ribbed cap disc (the blue-grey cap of the master sheet, in object colour)
       holder.position.addScaledVector(anchor.normal, -0.045);
       const capMat = matteMat({ color: softHex });
-      const rimMat = matteMat({ color: '#' + raw.clone().lerp(new THREE.Color('#F0EAE0'), 0.28).getHexString() });
-      const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.128, 0.138, 0.098, 30), capMat);
-      disc.position.y = 0.052; holder.add(disc); meshes.push(disc);
-      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.128, 0.026, 14, 40), rimMat);
-      rim.rotation.x = Math.PI / 2; rim.position.y = 0.096; holder.add(rim); meshes.push(rim);
+      const rimMat = matteMat({ color: '#' + pastelize(raw.clone().lerp(new THREE.Color('#F0EAE0'), 0.38), 0.1, 0.2).getHexString() });
+      const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.110, 0.119, 0.090, 30), capMat);
+      disc.position.y = 0.048; holder.add(disc); meshes.push(disc);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.110, 0.023, 14, 40), rimMat);
+      rim.rotation.x = Math.PI / 2; rim.position.y = 0.088; holder.add(rim); meshes.push(rim);
       // raised ribs so the silhouette reads as a chunky ridged cap
       for (let q = 0; q < 8; q++) {
         const a = (q / 8) * Math.PI * 2;
-        const rib = new THREE.Mesh(new THREE.CapsuleGeometry(0.016, 0.082, 4, 8), rimMat);
-        rib.position.set(Math.cos(a) * 0.132, 0.050, Math.sin(a) * 0.132);
+        const rib = new THREE.Mesh(new THREE.CapsuleGeometry(0.013, 0.074, 4, 8), rimMat);
+        rib.position.set(Math.cos(a) * 0.114, 0.046, Math.sin(a) * 0.114);
         holder.add(rib); meshes.push(rib);
       }
     } else {
       // BLUE PEBBLE: thick wavy clay handle pad (-v7 was a 0.04 thin plate)
       holder.position.addScaledVector(anchor.normal, -0.052);
       const padMat = matteMat({ color: softHex });
-      const pad = new THREE.Mesh(new RoundedBoxGeometry(0.34, 0.135, 0.235, 5, 0.060), padMat);
+      const pad = new THREE.Mesh(new RoundedBoxGeometry(0.30, 0.12, 0.21, 5, 0.055), padMat);
       pad.position.y = 0.030; holder.add(pad); meshes.push(pad);
       // outer rolled lobe → wavy handle silhouette like the master sheet
-      const lobe = new THREE.Mesh(new THREE.SphereGeometry(0.085, 20, 14), padMat);
-      lobe.scale.set(1.55, 0.72, 1.0); lobe.position.set(0.02, 0.105, 0); holder.add(lobe); meshes.push(lobe);
+      const lobe = new THREE.Mesh(new THREE.SphereGeometry(0.075, 20, 14), padMat);
+      lobe.scale.set(1.55, 0.72, 1.0); lobe.position.set(0.02, 0.095, 0); holder.add(lobe); meshes.push(lobe);
     }
   } else {
     // back medallion: thick ivory ring + recessed clay disc
     holder = featureHolder(anchor, 'y');
     holder.position.addScaledVector(anchor.normal, -0.022);
-    const rimMat = matteMat({ color: '#' + new THREE.Color(ivory).lerp(raw, 0.08).getHexString() });
+    const rimMat = matteMat({ color: '#' + pastelize(new THREE.Color('#E7DCC8').lerp(raw, 0.40), 0.0, 0.22, 0.42, 0.79).getHexString() });
     const discMat = matteMat({ color: softHex });
     const R = clamp(W * 0.085, 0.085, 0.125);
     const rim = new THREE.Mesh(new THREE.TorusGeometry(R, R * 0.36, 14, 40), rimMat);
@@ -275,7 +287,17 @@ function buildFeature(f, kd, kindIdx, i) {
     disc.position.y = 0.002; holder.add(disc); meshes.push(disc);
   }
 
-  for (const m of meshes) { m.castShadow = true; m.receiveShadow = true; }
+  for (const m of meshes) {
+    m.castShadow = true; m.receiveShadow = true;
+    // same matte-clay PBR family as the `.glb` bodies (matte roughness, studio env response)
+    const mats = Array.isArray(m.material) ? m.material : [m.material];
+    for (const mt of mats) {
+      if (!mt) continue;
+      mt.roughness = 0.95;
+      mt.metalness = 0;
+      mt.envMapIntensity = 0.9;
+    }
+  }
   return {
     holder, slot, index: i, label: f.label,
     basePos: holder.position.clone(), baseQuat: holder.quaternion.clone(),
@@ -334,11 +356,11 @@ function buildGlbCreature(genome, idx) {
     topY: model.dims.height * 0.5 + (spec.emoteY ?? 0.2),
     size: spec.emoteSize ?? 0.28,
   });
-  if (spec.emoteZ) face.sprite.position.z = spec.emoteZ;
+  if (spec.emoteZ) face.emoteZ = spec.emoteZ;
 
   return {
     group, bodyMesh: bodyMeshes[0], bodyMeshes, bodyMat: model.material, face, faceMesh: null,
-    surface: model.surface, anchors: model.anchors, features, limbs: [],
+    soft: model.soft || null, surface: model.surface, anchors: model.anchors, features, limbs: [],
     height: model.height, bodyCenterY: model.bodyCenterY, colliderR: model.colliderR,
     trait, kind: idx, meta, summary: genome.summary, faceSpec: null,
     glbMode: true, glbTris: model.tris, glbScale: model.scale, glbDims: { width: model.dims.width, height: model.dims.height, depth: model.dims.depth },
