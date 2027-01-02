@@ -1,11 +1,49 @@
-# 클레이 버디 — v8.2 (탭 누끼 선택 · 단계별 로딩 카드 · 프리뷰)
+# 클레이 버디 — v8.3 (교차검수 P0 7건 + 공통 UI 3건 수정)
 
 무광 클레이 생명체가 사진으로 가져온 물건을 삼키며 진화하는 3D 토이. **펫은 말을 못 하지만(대사 없음) 게임 UI·안내·라벨은 쉬운 영어로 친절하게** 안내한다.
-**브랜치:** `chips/v8.2` (`chips/v8.1` `2a0dea8`에서 분기 — `main`·`chips/v7.1`·`andrew/v7.1`·`mash/v7.1`·`chips/v8-glb`·`chips/v8.1`은 건드리지 않음)
-**커밋:** `7d02b72` 핵심 구현 · `cc3f016` 탭 링 비트/칩 팝인 타이밍
-**프리뷰 URL:** https://nameless-pet-demo-git-chips-v82-billyxbilly.vercel.app/ (브랜치 `chips/v8.2` → Vercel 슬러그 `chips-v82`)
-**이전(v8.1):** https://nameless-pet-demo-git-chips-v81-billyxbilly.vercel.app/
+**브랜치:** `chips/v8.3` (`chips/v8.2` `094b009`에서 분기 — `main` `cf2d4cb` · `chips/v7.1` `676ef90` · `andrew/v7.1` `d879087` · `mash/v7.1` `711cf76` · `chips/v8-glb` `8ed8e31` · `chips/v8.1` `2a0dea8` · `chips/v8.2` `094b009` 는 그대로)
+**커밋:** `4dda6d8` (P0 7건 + 공통 UI 3건 구현) → README
+**프리뷰 URL:** https://nameless-pet-demo-git-chips-v83-billyxbilly.vercel.app/ (브랜치 `chips/v8.3` → Vercel 슬러그 `chips-v83`)
+**이전(v8.2):** https://nameless-pet-demo-git-chips-v82-billyxbilly.vercel.app/
 **라이브(v7):** https://nameless-pet-demo.vercel.app/ (서버비 0원 · 전부 온디바이스)
+
+## v8.3에서 바뀐 것 — 앤드류(ChatGPT) P0 3건 + 매쉬(Muse) P0 4건 + 공통 UI 3건
+
+### 앤드류 P0
+1. **진화 자원 손실 버그 (`requestEvolve` / `startAbsorbFx`, `src/app.js`)** — 원인: `Evolve`가 바닥의 **모든** 비소비 물건을 `absorbed=true`로 바꾸고 흡수 연출에 넣었는데, 유전자는 `specs` 배열의 **마지막 항목(가장 최근 물건)** 하나만 feature로 썼다. 그래서 관찰된 병 + 미관찰 머그가 있으면 둘 다 사라지고 feature는 머그로 붙었다. 수정: 이번 진화의 대상은 **관찰된(observed) 물건 중 가장 최근 것 1개**뿐. 그 1개만 `absorbed`/흡수 연출/`consumed`되고 feature도 그 물건 색·라벨로 1개 붙는다. 미관찰 물건은 바닥에 그대로 남고, 관찰된 다른 물건은 다음 `Evolve` 차례를 기다린다.
+   - 검증(프리뷰): 관찰 병 + 미관찰 머그 → `Evolve` → 병만 consumed, 머그 `observed=false absorbed=false consumed=false`, stage 0→1, feature `["side","bottle","#8ba7cd"]`. 미관찰 머그만 남은 상태에서 `Evolve` → 아무것도 소비 안 됨(고개 갸웃 `curious`). 머그를 관찰 처리 후 `Evolve` → 머그만 feature 2로 추가(`["head","mug"]`). 둘 다 관찰된 상태에서 `Evolve` 1회 → **가장 최근 관찰 1개(머그)만** consumed, 나머지 병은 `observed=true`로 남아 다음 진화 재료.
+2. **촬영 가이드 라벨을 실제 축에 맞춤 (`_updateGuide`, `src/camera.js`)** — 실제 캡처 축 `AXES = ['front','side','back']`에 맞춰 **`1/3 · Front` → `2/3 · Side (90°)` → `3/3 · Back`**, 3번째 팁은 `Last one — turn it to the back`. `Top or back` 문구 제거.
+3. **Demo 합성 3뷰 배지 분리 (`makeDemoSpec`, `src/objects.js` + `showScanBadge`, `src/app.js`)** — Demo 토이는 `aiCutout:false, cutoutMode:'demo'`로 두고 배지를 **`Demo sample · 3-view`**(2장이면 `· 2-view`, 호박색)로 표시. 실제 AI 누끼 배지는 `3-photo 3D · AI cutout · coffee mug`(초록)로만 나온다.
+
+### 매쉬 P0
+4. **하단 `Evolve / Scan / Battle` 라벨 잘림 (`src/style.css`)** — 캡슐(`.dock::before`)이 고정 높이 74/70px라 라벨이 1~3px 밑으로 잘리고 가운데 `Scan`이 3px 적게 들어갔다. 캡슐을 `top:2px; bottom:0; height:auto`로 바꿔 내용 높이에 맞추고 독 패딩 `12px 0 8px`, 라벨 `line-height:1.15`. 실측: 데스크톱 라벨이 캡슐 바닥에서 6~8px, 아이콘이 위에서 4~10px 안쪽(잘림 0), 모바일 6~9px / 5~10px 안쪽.
+5. **노란 `Grain` 제거, 3종 고정 (`src/bodies.js` `FRIEND_KINDS=[0,1,3]`)** — 상단 좌측 전환 메뉴에서 Grain 도트 삭제( Pebble · Blocky · Seed 3개), `New` 세대교체 순환과 배틀 상대(`randomGenome`)도 3종만 돌도록 묶었다. 오프닝(`OPENING_KINDS`)도 같은 상수 공유.
+6. **상태 아이콘 tofu 깨짐 해소 (`src/app.js`)** — 사용자에게 보이는 글리프 중 라틴 폰트에 없는 것(체크 `✓`)이 원인이었다. 배지 문구에서 `✓` 제거(상태는 색 점이 표시: 초록=AI 컷아웃 성공, 호박=오프라인/Demo), `AI ✓ label` → `AI cutout · label`. 종이 타원 `…`도 `...`로 바꿔 UI 텍스트는 `·`/`°`/`—` 외에는 ASCII만 남겼다. 헤드리스에서 보이는 모든 텍스트 노드(데스크톱 127개·모바일 65개)를 캔버스로 그려 notdef(tofu) 글리프와 비교 → **깨진 글자 0**.
+7. **배틀 이름표 + 승자 표시 (`index.html`, `src/app.js`, `src/style.css`)** — HP바 위에 **`Pebble (You)`**(왼쪽·호박) / **`Blocky (Foe)`**(오른쪽·파랑) 이름표, 체력바가 0이 된 쪽 이름은 흐려진다. 결과 상태에서는 HP바 아래 필로 **`Pebble wins!`**(같은 종끼리 만나면 `Your Pebble wins!` / `Foe Pebble wins!`) 가 떠오른다.
+
+### 공통 UI
+8. **모바일 홈 펫 크기 (`makeHomeCam`, `shelterScale`, `src/structures.js`)** — 390×844에서 홈 카메라를 정면 `(0.40, 2.25, 8.7)` → 앞-왼쪽 `(-2.06, 1.65, 8.04)`(target `(0.36, 0.39, 0.06)`)로 당기고, 세로 화면에서만 쉼터를 86% 스케일로 그린다(쉼터 `rest` 위치도 스케일 반영). 펫 화면 폭 131px→약 141~152px(+8~16%), 펫 최소 x≈21px·쉼터 오른쪽 끝 361px(390 중, 여백 28px) — 3종 모두 잘림 없음. 데스크톱 카메라·스케일은 그대로.
+9. **배틀 링 좌우 여백 (`makeBattleCam`)** — 모바일 배틀 카메라 `(0, 4.05, 9.8)` → `(0, 4.40, 10.72)` (fov 56 유지). 링 좌우 여백 1.9%/2.3% → **6.5%/6.5%**, 플랫폼 5%/5%. 데스크톱은 19.5%/20.3%로 그대로.
+10. **진화 후 AI 배지 ↔ `Before` 겹침 (`src/style.css`)** — 좁은 화면(≤640px)에서 우상단 코너가 2행(`Before`·`New` = y 52~88)으로 접히므로 상태 배지를 `top: 48px` → **`98px`** 로 내렸다. 실측: 모바일에서 `Before`(217~302px) · `New`(306~378px)와 배지(y 98~128) **겹침 없음**(overlap false), 데스크톱도 겹침 없음.
+
+### v8.3 검증 (프리뷰 URL, 데스크톱 1280×800 + 모바일 390×844)
+- `npm run build` 성공. 프리뷰 **HTTP 200**, 콘솔 에러 0 · pageerror 0 · 4xx/5xx 0. `versionTag: "8.3"`, `.glb` 3종 ready.
+- v8.2 회귀 없음: 탭 칩 `Selected! Cutting out...`(opacity 1), 로딩 카드 `1/4 Loading AI...`(스피너·Cancel·힌트·경과초 2.9s), 미리보기 `Tap again to change`(`ai-component` · `coffee mug`), `Use`→`2/3 · Side (90°)`→`3/3 · Back`, 3장째 Use→`hull3` 3뷰 오브젝트 소환·배지 `3-photo 3D · AI cutout · coffee mug`.
+- 3종 전환(도트 클릭 → Blocky/Seed/Pebble `kindId`·active 도트 일치), 오프닝 3종 `[0,1,3]`.
+- 배틀: 데스크톱 `Seed wins!`(결과 `lose`), 모바일 `Blocky wins!`(같은 종끼리는 `Your Pebble wins!`) — 이름표·승자 필 위치가 HP바/링과 겹치지 않음. Home 복귀 fov 36.
+- 산출물: `downloads/nameless-pet-demo-v8.3/` — 25장 (`00`~`14` 데스크톱, `20`~`28` 모바일) + `verify-report.json`(`verify-report-desktop.json`·`verify-report-mobile.json`).
+
+### 정직한 한계 (v8.3)
+- **모바일 카메라 각도가 바뀌었다**: 펫을 렌즈에 더 가깝게 두려고 홈 카메라를 정면에서 살짝 앞-왼쪽(약 14° 옆) 시점으로 옮겼다. 390×844 기준이며 가로/태블릿(≥0.8 aspect)은 v8.2 그대로다. 세로에서도 쉼터가 86%로 조금 작게 보인다.
+- 펫은 홈 주변을 자유롭게 돌아다니므로(반경 최대 ~1.8) 화면 끝까지 걸어가면 가장자리에 닿을 수 있다 — 프레이밍은 홈 자세 기준.
+- `✓` tofu는 매쉬의 환경에서 관찰된 것이라 여기서는 재현되지 않았고(이 환경에선 `✓`가 정상 렌더), 폰트 의존 글리프를 아예 빼는 방식으로 대응했다. `·`/`°`/`—`는 유지(표준 라틴 폰트에 있음).
+- 배틀 이름표는 영어 종 이름(Pebble/Blocky/Seed)에 `(You)`/`(Foe)`를 붙인다. 같은 종끼리 싸우면 `Your … wins!`/`Foe … wins!`로 구분한다.
+- 실기기 카메라 라이브 프레임·터치 롱프레스 경로는 여전히 헤드리스에서 검증하지 못했다(업로드 경로로 검증).
+- `chips/v8.2` 로컬 저장분에 `Grain`(kind 2)이 저장돼 있으면 전환 메뉴에 그 도트가 없다(새로 선택 화면을 거치면 3종 중 하나로 시작).
+
+---
+
+## (이전) v8.2 — 탭 누끼 선택 · 단계별 로딩 카드 · 프리뷰
 
 ## v8.2에서 바뀐 것 (우영님 요청: "손가락으로 누르면 해당 물체를 딸 수 있게" + "시간이 오래 걸리면 로딩 표시")
 
