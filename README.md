@@ -1,11 +1,55 @@
-# 클레이 버디 — v8.6 (Front·Side·Top 직교 3축 스캔 · 쉼터 비율 축소 & 옆자리 수면 · 모바일 배틀 카메라 프레이밍)
+# 클레이 버디 — v8.7 (교차검수 버그 5건 수정: 빈 누끼 Done 가드 · 공통 스케일 비율 보존 · FaceRig 모바일 2×2 + sleepy Zz · 제목 v8.7 · 배틀 아이콘 정리)
 
 무광 클레이 생명체가 사진으로 가져온 물건을 삼키며 진화하는 3D 토이. **펫은 말을 못 하지만(대사 없음) 게임 UI·안내·라벨은 쉬운 영어로 친절하게** 안내한다.
-**브랜치:** `chips/v8.6` (`chips/v8.5` `7328246`에서 분기 — `main` `cf2d4cb` · `chips/v7.1` `676ef90` · `andrew/v7.1` `d879087` · `mash/v7.1` `711cf76` · `chips/v8-glb` `8ed8e31` · `chips/v8.1` `2a0dea8` · `chips/v8.2` `094b009` · `chips/v8.3` `6e45107` · `chips/v8.4` `9e50446` · `chips/v8.5` `7328246` 는 그대로)
-**프리뷰 URL:** https://nameless-pet-demo-git-chips-v86-billyxbilly.vercel.app/ (브랜치 `chips/v8.6` → Vercel 슬러그 `chips-v86`)
-**이전(v8.5):** https://nameless-pet-demo-git-chips-v85-billyxbilly.vercel.app/
-**3D 표정 파츠 프리뷰(v8.6에도 그대로):** https://nameless-pet-demo-git-chips-v86-billyxbilly.vercel.app/?facerig=preview · `?facerig=preview&model=blank`
+**브랜치:** `chips/v8.7` (`chips/v8.6` `1382050`에서 분기 — `main` `cf2d4cb` · `chips/v7.1` · `andrew/v7.1` · `mash/v7.1` · `chips/v8-glb` · `chips/v8.1` ~ `chips/v8.6` 보호 브랜치 전부 그대로)
+**프리뷰 URL:** https://nameless-pet-demo-git-chips-v87-billyxbilly.vercel.app/ (브랜치 `chips/v8.7` → Vercel 슬러그 `chips-v87`)
+**이전(v8.6):** https://nameless-pet-demo-git-chips-v86-billyxbilly.vercel.app/
+**3D 표정 파츠 프리뷰:** https://nameless-pet-demo-git-chips-v87-billyxbilly.vercel.app/?facerig=preview · `?facerig=preview&model=blank` (모바일 세로 390×844는 2×2 그리드)
 **라이브(v7):** https://nameless-pet-demo.vercel.app/ (서버비 0원 · 전부 온디바이스)
+
+## v8.7에서 바뀐 것 — 앤드류 · 매쉬 `v8.5/v8.6` 교차검수 확실한 버그 5건
+
+### 1) 빈 누끼 `0px` `Done` 가드 (`src/camera.js`, `src/style.css`)
+- **증상(앤드류 P0):** 누끼 미리보기에서 `- Erase`로 물체를 전부 지워 마스크가 비어도 `Done`이 눌려 빈 이미지가 저장되고 다음 뷰(`Side`/`Top`)로 넘어갔다.
+- **수정:** 마스크 전경 픽셀이 **`MIN_CUT_PX = 24`px 미만**(`analyzeLasso`의 `trustMask` 최소치와 동일)이면 ① 미리보기 `Done`(`#scan-use`) **비활성**(`disabled`+`aria-disabled`+회색) ② 안내 문구 **`Draw or tap an object first`**(+ `- Erase`가 활성이었으면 `+ Add`로 자동 전환) ③ `pending.view`/`rawView`를 **옛 값으로 이어받지 않고 `null`로 폐기**(기존엔 `view || p.view`로 이전 뷰가 살아남았음) ④ `usePending()` 진입 시 **마스크 면적을 다시 검사**해 클릭·키·직접 호출도 차단 ⑤ `finish()`에서도 `view`가 있는 샷만 통과.
+- **검증(프리뷰, 1280×800, 온디바이스 AI 누끼):** `front` 프리뷰 마스크 **8,745px** → `- Erase` 스윕 → **3px**(<24) · `doneDisabled true` · `tip 'Draw or tap an object first'` · `pending.view/rawView = null` · `brush 'add'` 자동 전환. 비활성 `Done` 위치를 실제 마우스로 클릭 + JS `click()` + `usePending()` 직접 호출 → **샷 0 · 여전히 `1/3 · Front` · preview**. `Undo` → **647px** 복원 · `Done` 활성 → 정상 저장 → `2/3 · Side (90°)`. Side 샷에서 다시 전부 지우면 **0px** · `Done` 비활성 · `2/3 · Side (90°)`에 정지(`Top` 미진입).
+
+### 2) 스캔 `Front · Side · Top` 공통 스케일 비율 보존 (`src/multiview3d.js`, `src/camera.js`, `src/objects.js`)
+- **증상(앤드류 P0):** `camera.js`가 사진마다 `normalizeView`를 따로 호출(뷰 bbox 높이 → 64px)해, 복셀 격자 `±0.5` 밖으로 나가는 넓은 축이 잘려 `W180 H120 D160` 물체가 **1:1:1 큐브**로 나왔다(`Top` +28.2% 왜곡도 같은 원인).
+- **수정:** 카메라는 **원본 픽셀 뷰(`rawView`)를 그대로** 넘기고, `reconstructFromViews`가 **모든 뷰의 가장 긴 실루엣 변 길이를 64px = 1 월드 단위로 매핑하는 공통 스케일(`sharedScaleFor`)** 을 한 번만 계산해 각 뷰를 자기 bbox 종횡비·중심 그대로 정규화한다. `packViews`도 같은 공통 스케일로 저장해 새로고침 복원이 동일한 비율을 재현한다. 미리 정규화된 뷰(Demo 3종·기존 저장분)는 그대로 통과.
+- **검증(Node 합성 + 프리뷰 페이지 합성, 480×360 원본 크롭):**
+  - 가로 긴 박스 `180×120×160` → v8.7 `x:y:z = 0.990 : 0.660 : 0.858` = **1.500 : 1.000 : 1.300**(기대 1.500/1.333, X **0.0%** · Z **−2.5%**) vs v8.6 `0.660:0.660:0.660` = 1:1:1(X −33.3% · Z −25.0%).
+  - 납작한 넓은 물체 `240×100×140` → v8.7 `1.65:0.66:0.99` = **2.50 : 1.00 : 1.50**(기대 2.40/1.40, +4.2%/+7.1%) vs v8.6 1:1:1(−58.3%/−28.6%).
+  - 세로로 긴 `100×200×100` → `0.33:0.66:0.308`(X 0% · Z −6.6%), 정육면체 `150³` → 1:1:1 유지.
+  - **Demo 회귀 없음:** `bottle` 5,668 · `box` 7,280 · `mug` 4,844 복셀(v8.6과 동일), 2-view 5,033 / 5,760 / 4,548. 레거시 `back` 뷰는 그대로 안전 강등(`hull2`).
+  - **앱 실동작(프리뷰, AI 누끼 3샷):** `hull3`, `viewsUsed [front,side,top]`, 배지 `3-photo 3D · AI cutout · coffee mug`, 크기 **`x 1.707 : y 0.660 : z 0.831`** → 새로고침 후 `viewsPacked` 복원 크기 **동일(차 0.000)**.
+
+### 3) `FaceRig` 모바일 `2×2` 그리드 + 방향 통일 + `sleepy` `Zz` (`src/facerig_preview.js`, `src/facerig.js`, `src/style.css`)
+- **모바일 세로 390×844:** `?facerig=preview&model=blank`가 한 줄 4마리라 `calm`·`sleepy`가 화면 밖으로 잘리던 것을, 화면비 **<0.82(세로 폰)** 에서 **2×2 그리드**로 전환(위 `calm | angry`, 아래 `happy | sleepy`). 정면 롱렌즈 카메라(`fov 24`, `(0,0,14)`)로 네 얼굴이 **모두 같은 카메라 방향**을 보고, 라벨 카드는 각 펫 아래에 3D 투영으로 배치. 넓은 화면(1280×800)은 기존 한 줄 그대로.
+- **검증(프리뷰 390×844, blank-blue-pebble.glb):** `layout grid-2x2` · 얼굴 박스 `calm x17.7–180.8 y189.3–300.2` · `angry x209.2–372.3 y189.3–300.2` · `happy x17.7–180.8 y543.8–654.7` · `sleepy x209.2–372.3 y543.8–654.7` → **4/4 `inFrame true`**. 테스트 블롭도 `grid-2x2` 4/4 `inFrame`. 단위 테스트 **13/13**(모바일·데스크톱, 신규 `sleepy_clean_zz_mark` 포함).
+- **`sleepy` `Zz`:** `facerig.js`에 **크림색 채움 + 소프트 토프 외곽선의 3D `Zz` 평면 2장**(큰 `Z` 오른쪽 위, 작은 `z` 아래)을 추가, `sleepy`에서만 보이고 천천히 떠다닌다(`zzOp 1 · zzVisible true`). 감긴 아치 눈(`lidOp 1`)은 그대로. 세로 화면 솔로 확대도 좁은 폭에 맞게 카메라가 물러난다.
+
+### 4) 페이지 제목·버전 표기 통일 (`index.html`, `src/app.js`)
+- `<title>` **`Clay Buddy · v8.5` → `Clay Buddy · v8.7`**, 디버그 `versionTag` **`8.6` → `8.7`**. 검증: 데스크톱·모바일 모두 `document.title = 'Clay Buddy · v8.7'`, `versionTag '8.7'`.
+
+### 5) Battle 머리 위 아이콘 정리 + 선택 직후 하트 높이 (`src/glbface.js`)
+- **배틀 아이콘(매쉬):** `angry` 무드 레이어 7겹(핏줄+번개+미니 핏줄+스파크+김 2+불꽃)이 머리 위에서 겹치던 것을 **최우선 1개(메인 핏줄 `vein`)** 만 남김(떨림·불끓기·스쿼시는 유지). 검증: 모바일 배틀 `t=5.02s` 양쪽 파이터 모두 `expr angry`, 보이는 레이어 **`['vein']` 1개**.
+- **하트 높이:** `happy` 무드의 `heart` 레이어를 `y 0.54 → 0.40`으로 낮춤. 검증: 모바일 펫 선택 직후 `happy` 재생 중 하트 상단 화면 y ≈ **332px**(390×844, 상단 여백 332px) → 잘림 없음. 승자 `happy` 레이어(별·하트·볼터치)는 그대로.
+
+### v8.7 검증 요약 (프리뷰 URL, 1280×800 · 390×844)
+- `npm run build` 성공. 프리뷰 **HTTP 200**, `title Clay Buddy · v8.7`, `versionTag 8.7`, 콘솔 에러 **0** · pageerror **0** · 4xx/5xx **0**, 가로 오버플로 0(데스크톱·모바일). 산출물: `downloads/nameless-pet-demo-v8.7/` (스크린샷 16장 + `verify-report.json` + `aspect-node-test.json`).
+- 핵심 스크린샷: `01-erase-empty-done-disabled.png` · `02-hull3-aspect-check.png` · `02b-aspect-new-vs-old-34.png` · `03-mobile-facerig-2x2.png` · `03c-mobile-facerig-sleepy-zz.png` · `04-mobile-battle-clean-icons.png` · `05-mobile-after-pick-heart.png`.
+
+### 정직한 한계 (v8.7)
+- **비율 정확도는 복셀 격자 해상도에 좌우된다:** `hull3`는 `N=30`이라 얇은 축(납작한 물체의 Z 등)에서 ±1복셀 ≈ 4~7% 오차가 남는다(위 flat 사례 +7.1%). 여전히 공통 스케일은 **세 사진을 비슷한 거리에서 찍었다는 가정**이고, 각 뷰 중심은 자기 bbox 중심이다. 오목면·손잡이 구멍 등 Visual Hull 한계는 그대로.
+- **기존 저장 오브젝트는 옛 비율 유지:** v8.7 이전에 저장된 `viewsPacked`는 이미 뷰별 정규화된 래스터라 공통 스케일을 되살릴 수 없다(새 스캔부터 적용).
+- **넓은 물체는 이전보다 커진다:** 최종 스케일은 기존대로 높이 `0.66` 기준이라 가로 긴 물체(실사 머그 스캔 `1.707 : 0.660 : 0.831`)는 펫 폭의 ~2.6배가 된다(`colliderR` 상한 0.46 유지). 최장변 상한이 필요하면 후속 조정 가능.
+- **FaceRig 2×2는 화면비 <0.82에서만**(세로 폰·세로 태블릿). 데스크톱은 기존 한 줄. `Zz`는 `FaceRig` 루트에 붙은 평면 2장이라 크리처와 함께 회전한다(빌보드는 아님).
+- **하트 잘림 재현:** 헤드리스 390×844에서는 `v8.6` 프레이밍에서도 하트 상단이 화면 밖으로 나가는 장면을 재현하지 못했다. 매쉬 지적대로 `y 0.54 → 0.40`으로 낮추고 실측 여백(332px)을 확인한 것까지가 검증 범위다.
+- **기존 단위 테스트 1건 flake:** `calm_blink_happens_and_recovers`(v8.5부터 있던 무작위 깜빡임 타이밍 임계 테스트)가 데스크톱 1회 실패 후 재실행 3/3 및 최종 검증 13/13 통과. v8.7에서 손대지 않음.
+- `angry` 무드가 1개 레이어로 줄어 **배틀 밖에서 화날 때(펫 툴픽 등 ~2초)** 도 같은 단일 핏줄이 보인다.
+
+---
 
 ## v8.6에서 바뀐 것 — 우영님 "정면·측면·위에서 찍고 짜집기(아이폰 누끼처럼)" + 매쉬 v8.4 교차검수 2건
 
