@@ -1,13 +1,60 @@
-# 클레이 버디 — v8.8 (1장 저장/복원 깊이 버그 수정 · 1장 클레이 깊이 선택 Flat/Normal/Plump · HP 바 대비 · Pick 점프 하트 높이)
+# 클레이 버디 — v9.0 (고퀄 매트 클레이 소품 라이브러리 12종 · 사진 1장 → 대표색 2색 + 실루엣 매칭 → 클레이 융합)
 
 무광 클레이 생명체가 사진으로 가져온 물건을 삼키며 진화하는 3D 토이. **펫은 말을 못 하지만(대사 없음) 게임 UI·안내·라벨은 쉬운 영어로 친절하게** 안내한다.
-**브랜치:** `chips/v8.8` (`chips/v8.7` `0e8c4aa`에서 분기 — `main` `cf2d4cb` · `chips/v7.1` · `andrew/v7.1` · `mash/v7.1` · `chips/v8-glb` · `chips/v8.1` ~ `chips/v8.7` 보호 브랜치 전부 그대로)
-**프리뷰 URL:** https://nameless-pet-demo-git-chips-v88-billyxbilly.vercel.app/ (브랜치 `chips/v8.8` → Vercel 슬러그 `chips-v88`)
-**이전(v8.7):** https://nameless-pet-demo-git-chips-v87-billyxbilly.vercel.app/
-**3D 표정 파츠 프리뷰:** https://nameless-pet-demo-git-chips-v88-billyxbilly.vercel.app/?facerig=preview · `?facerig=preview&model=blank` (모바일 세로 390×844는 2×2 그리드)
+**브랜치:** `chips/v9.0` (`chips/v8.8` `1063887`에서 분기 — `main` `cf2d4cb` · `chips/v7.1` · `andrew/v7.1` · `mash/v7.1` · `chips/v8-glb` · `chips/v8.1` ~ `chips/v8.8` 보호 브랜치 전부 그대로)
+**프리뷰 URL:** https://nameless-pet-demo-git-chips-v90-billyxbilly.vercel.app/ (브랜치 `chips/v9.0` → Vercel 슬러그 `chips-v90`)
+**클레이 라이브러리 12종 검수 화면:** https://nameless-pet-demo-git-chips-v90-billyxbilly.vercel.app/?claylib=preview
+**이전(v8.8):** https://nameless-pet-demo-git-chips-v88-billyxbilly.vercel.app/
 **라이브(v7):** https://nameless-pet-demo.vercel.app/ (서버비 0원 · 전부 온디바이스)
 
-## v8.8에서 바뀐 것 — 앤드류 `v8.7` P0(1장 저장 깊이) + 매쉬 `v8.7` 2건 + 사진 1장 깊이 선택 프로토타입
+## v9.0에서 바뀐 것 — 각진 복셀 대신 "고퀄 매트 클레이 소품 라이브러리 + 사진 대표색 매핑(클레이 융합)"
+
+우영님 2027-01-02 22:03: `"뭔가 더 이상해지고 있는것같은데. 아예 고퀄로 가면 비용이 발생하나? 캐릭터 그래픽을? 클레이 펫 개념 도입하고, 클레이 특성상 주변 물건과 더 잘 합해지고."` → 제안(① 기본 펫 고퀄 클레이 3종 + ② 미리 만든 고퀄 클레이 소품 라이브러리 + 색 추출)에 `"오케"` 확정. **0원·온디바이스** 그대로, 질감·곡선·톤이 `.glb` 클레이 펫과 100% 어울리는 매끈한 클레이 소품을 사진 1장으로 매칭한다.
+
+### 1) 고퀄 매트 클레이 소품 라이브러리 12종 (`src/clayProps.js` — 신규)
+- **12종:** `mug`(통통한 머그컵 + 매끈한 C자 손잡이 + 안쪽 림) · `bottle`(둥근 물병 + 뚜껑·밴드) · `pen`(둥근 펜 + 캡·클립) · `book`(둥근 모서리 책 + 크림 속지·책갈피) · `ball`(통통한 공 + 포인트 띠·단추) · `box`(라운드 큐브/리모컨 + 포인트 버튼) · `hat`(클레이 비니 + 롤 챙·꼭지) · `crown`(둥근 미니 왕관 + 구슬 5개) · `flower`(5잎 통통한 꽃 + 꽃술) · `star`(둥근 베벨 별 5각 + 중앙 돔) · `leaf`(통통한 잎사귀 + 잎맥) · `headphones`(클레이 아치 헤드밴드 + 둥근 이어컵·쿠션).
+- **절차 지오메트리:** 고세그먼트 `LatheGeometry`(48~56) · `TubeGeometry`(64~72) · 베벨 `ExtrudeGeometry`(bevelSegments 10, 둥근 폴리곤 필렛) · `RoundedBoxGeometry`(seg 6~8) · `SphereGeometry`(32~48) · `CapsuleGeometry` 조합 + `computeVertexNormals()`, 균일·고밀도 메시(스무딩 없음, `flatShading:false`). **복셀(`N=28`)·저세그먼트 각진 도형 없음.**
+- **공통 클레이 재질:** `MeshStandardMaterial` · `roughness 0.84`(0.80~0.88 범위) · `metalness 0` · `envMapIntensity 1.0` · **256² 캔버스 범프(다중 옥타브 점토 요철 + 미세 입자 + 손자국 링 5개, 타일링)** `bumpScale 0.032`. 펫 방과 같은 `RoomEnvironment`(envIntensity 0.52) + 같은 스튜디오 조명(hemi 0.40 · key 0.92 · fill 0.32 · rim 0.18)이라 빛 반사·부드러움이 `.glb` 클레이와 맞는다.
+- **정규화:** `(primaryColor, accentColor, options) → THREE.Group` — 최대 변 = 1.0, 바닥 y=0, x/z 중앙, +Z 정면. 같은 빌더를 ① 라이브러리 진열 · ② 방에 떨어지는 클레이 토이(0.62월드 유닛) · ③ 펫 소켓 부착(`buildClayAttach`, 부위별 회전 + 0.05~0.16 살짝 박힘)에 공통 사용. 지오메트리는 12종 캐시(공유) + 인스턴스별 재질.
+- **실측(프리뷰 `?claylib=preview`):** 12종 합계 **138,656 tris** (mug 17,128 · crown 19,648 · flower 14,880 · leaf 14,088 · bottle 12,880 · pen 11,192 · hat 9,328 · box 9,096 · book 9,084 · headphones 8,608 · ball 6,640 · star 6,084). 전 12종 `roughness 0.84 · metalness 0 · bumpMap true`.
+
+### 2) 사진 1장 → 대표색 2색 + 실루엣 비율 자동 매칭 (`src/clayMatcher.js` — 신규)
+- **색:** 탭 누끼 RGBA(alpha≥140)만 사용 → 배경 제외, 픽셀을 색상/채도/명도 버킷에 **빈도×채도** 가중 투표(≈26k 샘플) → 1순위 버킷(이웃 같은 색상 버킷 약간 혼합)이 **메인색**, 1순위와 색거리(색상·명도·채도) 0.24 이상인 버킷 중 `비중×(0.55+거리)` 최대가 **포인트색**. 둘 다 클레이 파스텔로 정규화(채도 ≈0.16~0.42, 명도 ≈0.60~0.86, 색상 유지), 포인트색이 없으면 따뜻한 클레이 아이보리 `#F4E9D4`(메인색이 이미 아이보리면 형제색).
+- **실루엣:** `tall = bboxHeight/bboxWidth`, `solidity = area/convexHullArea`, `circularity = 4π·area/perimeter²`(Moore 외곽선 추적, 대각 √2) → 12종 손튜닝 프로파일과 가중 거리(`W_TALL 1.00 · W_SOL 1.15 · W_CIRC 1.00`)로 순위 → 1순위 자동 선택.
+- **실측(테스트 사진 `work/glb-v82/photo-mug.png`, AI 탭 누끼 1장):** features `tall 1.0 · solidity 0.9049 · circularity 0.6412` → 1순위 **`mug`**(distance 0.0359), 2순위 `flower`(0.0386), 3순위 `box`(0.2692) → 메인 `#CD8D86`(붉은 머그 → 클레이 더스티 로즈) · 포인트 `#F4E9D4`(ivory).
+- **합성 실루엣 노드 테스트(`work/clay-v9/test_matcher.mjs`):** 원→ball · 정사각/와이드 박스→box · 가늘고 긴 막대→pen · 돔→hat · 5잎→flower · 뾰족 별→star · 아치+이어컵→headphones · 세로 책→book · 병→bottle · 왕관 톱니→crown.
+
+### 3) 스캔 Flow 개편 — `Clay Match! · Tap a shape` 클레이 피커 (`src/clayPreview.js` 신규 · `index.html` · `src/camera.js` · `src/style.css`)
+- 사진 1장 누끼(`1/3 · Front` 미리보기)가 끝나면 **기존 Flat/Normal/Plump 깊이 선택·`Done`·`Finish (1 photo)`·브러시 도구를 숨기고**(`data-flow="clay"`, 코드는 그대로 보존) 클레이 스튜디오 화면으로 전환.
+- **3D 프리뷰:** 오버레이 안 두 번째 WebGL 스튜디오(`#clay-preview-canvas`, 알파 렌더러 + 펫 방과 같은 조명·접촉 그림자)가 추천 소품을 천천히 흔들며 보여주고, 교체 시 팝인(0.70→1). 헤더 `Clay Match!` / `Tap a shape`, 스캔 팁 `Clay Match! Tap a shape`, 상단 메타 `Mug · best fit` + 매칭 2색 스와치.
+- **파츠 그리드:** 12종 알약형 버튼(4×3, 모바일 390×844에서 격자 119px·버튼 35px). 각 셀에 매칭 2색 점, 추천 1순위 자동 선택(주황 링) + 초록 `Best` 점.
+- **액션:** `Save clay item`(방에 클레이 토이로 떨어뜨림) · `Evolve with this`(떨어진 클레이 토이를 펫이 흡수·융합). `Re-tap`으로 다른 물건 다시 선택.
+- **검증(프리뷰):** 데스크톱 1280×800·모바일 390×844 모두 `flow clay`, 12셀, 레거시 컨트롤 숨김, 가로 오버플로 0. 모바일에서 **12종 전부 한 번씩 탭 → 12/12 즉시 교체**(propId·3D 프리뷰 propId·선택 셀 일치, 추천 `Best` 유지). 모바일 겹침 면적 `save/evolve vs Re-tap 0px² · grid vs save 0px²`, 전 셀 뷰포트 안.
+- **저장/복원:** 아이템은 `clay:{propId, primaryColor, accentColor, scale}` + `analysis.propId/primaryColor/accentColor/clayScale`로 저장, 펫 특징은 `features[].propId/primaryColor/accentColor/clayScale`. 새로고침 후 `propId·색 2개·scale·적용 스케일·부착 슬롯·메시 수`가 **완전 동일**(데스크톱·모바일 `persistence.equal true`). `Save clay item`으로 저장한 미소비 아이템도 새로고침 후 같은 propId/색/size/tris로 복원.
+
+### 4) 클레이 융합(Evolve) — 스쿼시&바운스 안착 + 전용 프리뷰 모드 (`src/genome.js` · `src/objects.js` · `src/pet.js` · `src/app.js` · `src/claylib_preview.js`)
+- **융합:** `deriveGenome`이 클레이 아이템의 `propId/2색`을 특징에 저장하고 **선호 소켓**(왕관·모자·꽃·별·잎·머그·병·펜·박스·헤드폰=head, 책·공=side; 비어 있을 때)을 고른다. `buildClayFeature`가 `buildClayAttach`로 그 소켓에 **바닥을 살짝 박아** 앉히고(헤드 소켓은 법선을 위쪽으로 55% 섞어 비스듬히 꽂히지 않게), `pet.js`의 `updateEvolve` 스왑 순간 새 클레이 특징에 `arrive`를 붙여 **0.95s 동안 0.20→1로 솟아오르며 착지 스쿼시(±20%)·바운드 후 정착**. 스케일 상한은 기존 glb 경로의 소켓 캡 유지(실측 Pebble 0.394 · Blocky 0.278 · Seed 0.302월드 유닛 — 몸을 가리지 않음). 이후 기존 `featureSway` 스프링으로 흔들린다.
+- **실동작 검증(프리뷰):** 데스크톱 — 사진→`Crown` 탭→`Evolve with this` → `sawSettling true`, `settleScale` 0.296→0.548→0.701→0.816→…→1 관측, 부착 `{slot:'head', propId:'crown', primary #cd8d86, accent #F4e9d4, appliedScale 0.394}`; `Clay item · Crown` 배지; 아이템은 consumed. 모바일 — 같은 흐름으로 `mug` 부착(`appliedScale 0.395`).
+- **`?claylib=preview`:** 베이지 스튜디오(`#F5EFE6`, 펫 방과 같은 조명·바닥 그림자)에 12종을 4×3(세로 3×4)으로 진열, 각 소품 아래 이름·한 줄 설명 라벨(3D 투영), 상단 `Clay Library · 12 smooth matte-clay props · v9.0`, 하단 `?claylib=preview · 100% on-device · matte clay: roughness 0.84 · metalness 0`. `window.__clayLib.getState()`로 검수.
+- **흐름 보존:** 클레이 흐름에서 `Done`·`Finish (1 photo)`·깊이 픽커만 숨기고, `clay=null`로 되돌리면 기존 `Flat/Normal/Plump` + `Finish (1 photo)` 복셀 경로가 그대로 동작(프리뷰에서 `single` 복셀 객체 빌드 확인, 7,940 복셀).
+- `<title>Clay Buddy · v9.0</title>` / `versionTag '9.0'` / 저장 `v '9.0'`.
+
+### v9.0 검증 요약 (프리뷰 URL — 데스크톱 1280×800 · 모바일 390×844)
+- `npm run build` 성공. 프리뷰 **HTTP 200**, `title Clay Buddy · v9.0`, `versionTag 9.0`, 콘솔 에러 **0** · pageerror **0** · 4xx/5xx **0**, 가로 오버플로 0(클레이 라이브러리·데스크톱·모바일).
+- 산출물: `downloads/nameless-pet-demo-v9.0/` — `01-clay-library-12.png`(12종 전체) · `02-mobile-clay-picker.png`(모바일 390×844 클레이 피커) · `03-pets-clay-fusion.png`(Pebble+왕관 · Blocky+머그 · Seed+꽃) · `04-reload-persistence.png`(새로고침 전/후) · `verify-report.json` · `raw/` (desk-picker-mug/crown · mob-picker-crown · fusion 3종 · reload-before/after 등).
+- 비교 이미지(03 융합 합성판)는 실제 앱의 `clayEvolveWith` 경로로 만든 3개 클로즈업 컷을 나란히 붙인 것이고, 버튼(`Evolve with this`) 실동작은 데스크톱(Crown)·모바일(Mug)에서 별도 검증.
+
+### 정직한 한계 (v9.0)
+- **실물 사물 AI 분류기가 아니다.** 실루엣 비율 휴리스틱(tall·solidity·circularity 3개)이라 머그와 꽃처럼 비슷한 비율이면 1·2순위 점수 차가 0.003(테스트 사진: mug 0.0359 vs flower 0.0386)까지 붙는다. 그래서 추천은 첫 추측일 뿐이고 **12종 알약을 탭해 바로 바꾸는 UX가 전제**다(12/12 교체 검증). 손잡이 구멍이 안 뚫린 실루엣·긴 잎사귀 등은 다른 소품으로 추천될 수 있다.
+- **미세 점토 범프는 캔버스 256² 절차 텍스처**(다중 옥타브 + 손자국 링)를 `bumpMap`으로만 쓴 것이라 근접하면 손자국 무늬가 반복되고, 실제 조각 클레이 같은 스컬프팅 디테일·노멀맵은 아니다(`bumpScale 0.032`로 은은하게).
+- **클레이 색은 파스텔로 끌어올린 대표 2색**이라 원본 사진의 형광·금속·무채색은 부드러운 클레이 톤(채도 0.16~0.42, 명도 0.60~0.86)으로 바뀐다. 포인트색이 뚜렷하지 않으면 아이보리로 대체.
+- **부착 방향은 소켓 법선 + 손수 정한 회전값**(`CLAY_ATTACH`)으로, 펫 모델의 원래 장식(Blocky의 테라코타 뚜껑, Seed의 컵, Pebble의 등지느러미)과 겹치거나 옆으로 비스듬히 설 수 있다. 스케일 캡 때문에 Seed·Blocky에서는 작게 보인다.
+- **실기기 카메라 미검증** — 검증은 헤드리스 Chromium(SwiftShader) + 파일 업로드 사진 1장(`photo-mug.png`) 기준이고, 실물 촬영·모바일 카메라 권한·성능은 미측정. `?claylib=preview` 모바일 세로는 3×4 진열(라벨 작게)로 동작.
+- 융합 합성 이미지(03)의 Blocky·Seed 컷은 카메라 UI를 거치지 않고 같은 `clayEvolveWith` 함수를 디버그 훅으로 호출해 만든 컷이다(버튼 경로 자체는 데스크톱·모바일에서 검증).
+
+---
+
+## (이전) v8.8에서 바뀐 것 — 앤드류 `v8.7` P0(1장 저장 깊이) + 매쉬 `v8.7` 2건 + 사진 1장 깊이 선택 프로토타입
 
 ### 1) [P0] 단일 사진 저장/복원 깊이 `+60.8%` 버그 수정 (`src/multiview3d.js`, `src/objects.js`, `src/app.js`)
 - **원인(앤드류):** 새로고침 복원은 `packViews`가 저장한 128×128 정규화 래스터로 다시 만드는데, 그때 **`extentX`가 저장되지 않아** 복원된 뷰의 `extentX`가 `undefined`였다. `single` 깊이 반지름 `singleR = 0.30·extentX + 0.13`이 `extentX ?? 1`로 계산돼 얇은 물체도 기본값 `0.43`(두툼)으로 부풀려졌다.
