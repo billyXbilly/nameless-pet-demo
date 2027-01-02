@@ -466,11 +466,32 @@ export class Pet {
   onReturnFromBattle() { this.returnedFromBattle = true; }
 
   /* ------------------------------------------------ evolution */
-  startEvolve(nextGenome) {
+  /** v9.1 (Andrew P0 #1) — ATOMIC evolve commit.
+      The genome (new embedded feature + stage +1 + ancestor) updates NOW, in the same synchronous tick as the
+      item consumption and the single save(); only the visible creature mesh swap stays at the 0.42 s beat.
+      A reload at ANY frame of the squash-&-bounce animation therefore restores genome WITH the feature and
+      the consumed toy — never "toy gone, genome lost". */
+  commitEvolve(nextGenome) {
+    if (this.state === 'evolveCharge') return false;
+    const prevGenome = this.genome;
+    this.ancestors.push(prevGenome);
+    if (this.ancestors.length > 4) this.ancestors.shift();
+    this.pendingGenome = nextGenome;
+    this.genome = nextGenome;
+    this._setState('evolveCharge', 1.05);
+    this._evolve = { t: 0, swapped: false, dur: 1.05, fromGenome: prevGenome };
+    this.exprOverride = null;
+    this._pendingExpr = null;
+    this.audio.play('curious');
+    return true;
+  }
+
+  startEvolve(nextGenome, opts = {}) {
+    if (opts.commitNow) return this.commitEvolve(nextGenome);
     if (this.state === 'evolveCharge') return false;
     this.pendingGenome = nextGenome;
     this._setState('evolveCharge', 1.05);
-    this._evolve = { t: 0, swapped: false, dur: 1.05 };
+    this._evolve = { t: 0, swapped: false, dur: 1.05, fromGenome: this.genome };
     this.exprOverride = null;
     this._pendingExpr = null;
     this.audio.play('curious');
@@ -490,9 +511,9 @@ export class Pet {
     if (!e.swapped && e.t >= 0.42) {
       e.swapped = true;
       this.squashVel += 3.4; // stretch pop
-      const oldColor = new THREE.Color(this.genome.color || '#9AA6B8');
-      this.ancestors.push(this.genome);
-      if (this.ancestors.length > 4) this.ancestors.shift();
+      const prevGenome = e.fromGenome || this.genome;
+      const oldColor = new THREE.Color(prevGenome.color || '#9AA6B8');
+      if (!e.fromGenome) { this.ancestors.push(prevGenome); if (this.ancestors.length > 4) this.ancestors.shift(); }
       this.genome = this.pendingGenome || this.genome;
       this._attachModel(this.genome);
       // v9.0 clay fusion: the freshly absorbed clay prop drops in with a squash-&-bounce settle on its socket

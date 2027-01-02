@@ -8,7 +8,7 @@ import { traitForSeed, TRAIT_IDS } from './traits.js';
 import { createGlbModel, glbReady, GLB_KINDS } from './glbmodels.js';
 import { GlbFace } from './glbface.js';
 import { FaceRig } from './facerig.js';
-import { buildClayAttach, CLAY_PROP_IDS, CLAY_PREFERRED_SLOT } from './clayProps.js';
+import { buildClayAttach, CLAY_PROP_IDS, CLAY_PREFERRED_SLOT, tightBox3 } from './clayProps.js';
 
 /* ================================================================== v7 genome — identity-preserving clay evolution
    The creature NEVER changes its base silhouette, base clay colour or dot-eye identity:
@@ -194,9 +194,9 @@ function buildClayFeature(f, anchor, i) {
   holder.position.copy(anchor.pos);
   const n = anchor.normal.clone().normalize();
   if (f.slot === 'head') {
-    // the head ray-anchor normal leans diagonally off the shoulder — blend it toward world-up so a crown /
-    // mug / flower sits upright on the crown of the head instead of jutting sideways
-    n.lerp(new THREE.Vector3(0, 1, 0), 0.55).normalize();
+    // the head ray-anchor normal leans diagonally off the shoulder (blocky: −0.60 x) — pull it strongly toward
+    // world-up (v9.1: 0.80) so the prop stands upright on the crown instead of jutting sideways over the face
+    n.lerp(new THREE.Vector3(0, 1, 0), 0.80).normalize();
     holder.position.addScaledVector(anchor.normal, -0.022);
   }
   holder.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), n);
@@ -215,7 +215,170 @@ function buildClayFeature(f, anchor, i) {
   };
 }
 
-function buildFeature(f, kd, kindIdx, i) {
+/* ================================================================== v9.1 — seat a clay prop on the REAL body surface
+   Andrew's v9.0 review measured Leaf/Flower attach faces floating +.112/+.043 and Crown +.078. Three causes:
+     (1) Box3.setFromObject pads the box of rotated meshes → the prop's true bottom was above y=0
+     (2) the per-prop `embed` was in prop-local units, shrunk again by the socket scale (~0.3) → ~0.01 mm
+     (3) a flat prop base on a curved head top floats at its rim
+   v9.1 fixes all three: the exact lowest contact vertices ray-cast along −socket-normal onto the real body
+   meshes, and the holder shifts along −normal until the WORST contact gap = −CLAY_SEAT_EMBED (slightly sunk).
+   Head sockets are clamped behind the face plane (no attachment can sit in front of the eyes/mouth). */
+const CLAY_SEAT_EMBED = 0.015;
+const _seatRay = new THREE.Raycaster();
+const _seatN = new THREE.Vector3();
+const _seatV = new THREE.Vector3();
+const _seatDir = new THREE.Vector3();
+const _seatHitN = new THREE.Vector3();
+
+function clayAttachVertexArray(holder) {
+  // vertices of the attach in the holder's parent (creature group) frame
+  holder.updateMatrixWorld(true);
+  const out = [];
+  holder.traverse((o) => {
+    if (!o.isMesh || !o.geometry) return;
+    const pos = o.geometry.attributes && o.geometry.attributes.position;
+    if (!pos) return;
+    const m = o.matrixWorld;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+      out.push(m.elements[0] * x + m.elements[4] * y + m.elements[8] * z + m.elements[12],
+               m.elements[1] * x + m.elements[5] * y + m.elements[9] * z + m.elements[13],
+               m.elements[2] * x + m.elements[6] * y + m.elements[10] * z + m.elements[14]);
+    }
+  });
+  return out;
+}
+
+function faceProtectBox(face, W) {
+  if (!face) return null;
+  const { L, R, M } = face;
+  return {
+    x0: Math.min(L.x, R.x) - 0.08 * W, x1: Math.max(L.x, R.x) + 0.08 * W,
+    y0: M.y - 0.12 * W, y1: Math.max(L.y, R.y) + 0.10 * W,
+    z0: Math.min(L.z, R.z, M.z) - 0.06 * W,
+  };
+}
+
+function measureSeatGap(pts, nrm, bodyMeshes, dbg, opts = {}) {
+  // worst (largest) gap between bottom-band vertices and the body surface along −normal
+  const alignMin = opts.alignMin ?? 0.45;
+  const refN = opts.refN ?? null;
+  const maxDrop = opts.maxDrop ?? 1e9;
+  let minN = Infinity, maxN = -Infinity;
+  for (let i = 0; i < pts.length; i += 3) {
+    const d = pts[i] * nrm.x + pts[i + 1] * nrm.y + pts[i + 2] * nrm.z;
+    if (d < minN) minN = d; if (d > maxN) maxN = d;
+  }
+  const H = Math.max(1e-4, maxN - minN);
+  const band = minN + H * 0.30;
+  const count = pts.length / 3;
+  const stride = Math.max(1, Math.floor(count / 160));
+  let gapMax = -Infinity, gapMin = Infinity, hits = 0, overhang = 0, dropped = 0;
+  for (let i = 0; i < count; i += stride) {
+    const px = pts[i * 3], py = pts[i * 3 + 1], pz = pts[i * 3 + 2];
+    const dn = px * nrm.x + py * nrm.y + pz * nrm.z;
+    if (dn > band) continue;
+    _seatV.set(px + nrm.x * 0.9, py + nrm.y * 0.9, pz + nrm.z * 0.9);
+    _seatRay.set(_seatV, _seatDir.copy(nrm).negate());
+    _seatRay.near = 0; _seatRay.far = 2.4;
+    const hit = _seatRay.intersectObjects(bodyMeshes, false)[0];
+    if (!hit) continue;
+    // v9.1: ignore overhang hits on the body's rounded shoulder / side (face normal not facing the socket):
+    // a flat base that sticks out past the crown edge is not "resting" on that side wall — counting it as a
+    // contact gap would sink the whole prop into the body.
+    _seatHitN.copy(hit.face ? hit.face.normal : _seatDir).transformDirection(hit.object.matrixWorld);
+    const align = _seatHitN.x * nrm.x + _seatHitN.y * nrm.y + _seatHitN.z * nrm.z;
+    const hitN = hit.point.x * nrm.x + hit.point.y * nrm.y + hit.point.z * nrm.z;
+    if (align < alignMin) { overhang++; continue; }
+    if (refN !== null && hitN < refN - maxDrop) { dropped++; continue; }
+    const gap = (px - hit.point.x) * nrm.x + (py - hit.point.y) * nrm.y + (pz - hit.point.z) * nrm.z;
+    if (gap > gapMax) gapMax = gap;
+    if (gap < gapMin) gapMin = gap;
+    if (dbg && dbg.length < 60) dbg.push([+(px).toFixed(3), +(py).toFixed(3), +(pz).toFixed(3), +(hit.point.y).toFixed(3), +gap.toFixed(3), +dn.toFixed(3), +align.toFixed(2)]);
+    hits++;
+  }
+  return { gapMax: hits ? gapMax : null, gapMin: hits ? gapMin : null, hits, overhang, dropped, band: +band.toFixed(3), minN: +minN.toFixed(3), maxN: +maxN.toFixed(3) };
+}
+
+function seatClayNode(node, ctx) {
+  const holder = node.holder;
+  const bodyMeshes = ctx && ctx.bodyMeshes;
+  if (!bodyMeshes || !bodyMeshes.length) return;
+  const nrm = _seatN.set(0, 1, 0).applyQuaternion(holder.quaternion).normalize();
+  const face = ctx.face || null;
+  const W = ctx.width || 0.9;
+  // ---- head socket clamp: never in front of the face plane (keeps props on the crown, behind the forehead)
+  if (node.slot === 'head' && face) {
+    const faceZ = Math.min(face.L.z, face.R.z, face.M.z);
+    const maxZ = faceZ - 0.24 * W;
+    if (holder.position.z > maxZ) holder.position.z = maxZ;
+    const maxX = 0.30 * W;                       // keep the footprint on the crown, not hanging off a corner
+    if (holder.position.x > maxX) holder.position.x = maxX;
+    if (holder.position.x < -maxX) holder.position.x = -maxX;
+    const eyeY = Math.max(face.L.y, face.R.y);
+    const minSocketY = eyeY + 0.10 * W;
+    if (holder.position.y < minSocketY) holder.position.y = minSocketY;
+  }
+  holder.updateMatrixWorld(true);
+  let pts = clayAttachVertexArray(holder);
+  const dbg = ctx.dbg || null;
+  // socket-centre surface height reference (to drop overhang hits far below the crown)
+  let refN = null;
+  {
+    _seatV.copy(holder.position).addScaledVector(nrm, 0.9);
+    _seatRay.set(_seatV, _seatDir.copy(nrm).negate());
+    _seatRay.near = 0; _seatRay.far = 2.4;
+    const h0 = _seatRay.intersectObjects(bodyMeshes, false)[0];
+    if (h0) refN = h0.point.x * nrm.x + h0.point.y * nrm.y + h0.point.z * nrm.z;
+  }
+  const seatOpts = { alignMin: 0.45, refN, maxDrop: 0.13 * W };
+  let m = measureSeatGap(pts, nrm, bodyMeshes, dbg ? (node._seatDebug = []) : null, seatOpts);
+  node._seatPre = { gapMax: m.gapMax, gapMin: m.gapMin, hits: m.hits, overhang: m.overhang, dropped: m.dropped, band: m.band, minN: m.minN, maxN: m.maxN, refN };
+  node.seatGapBefore = m.gapMax === null ? null : +m.gapMax.toFixed(4);
+  if (m.hits > 0) {
+    // shift along −normal so the worst contact gap = −embed — capped at half the prop height so a flat
+    // bottom wider than the curved crown never vanishes completely into the body.
+    const Hn = Math.max(1e-4, m.maxN - m.minN);
+    const want = m.gapMax + CLAY_SEAT_EMBED;
+    const maxSink = Hn * 0.50;
+    const delta = Math.min(want, maxSink);
+    node.seatClamped = want > maxSink + 1e-6;
+    holder.position.addScaledVector(nrm, -delta);
+    holder.updateMatrixWorld(true);
+    node.seatShift = +(node.seatShift || 0) - delta;
+    pts = clayAttachVertexArray(holder);
+  }
+  // ---- face protect guard: if any attach vertex reaches into the face window (in front of the face),
+  // lift the whole prop along +Y until the front overhang clears the eye line.
+  let guardLift = 0;
+  const fb = faceProtectBox(face, W);
+  if (fb) {
+    let overMinY = Infinity;
+    for (let i = 0; i < pts.length; i += 3) {
+      const x = pts[i], y = pts[i + 1], z = pts[i + 2];
+      if (x >= fb.x0 && x <= fb.x1 && z >= fb.z0 && y <= fb.y1) { if (y < overMinY) overMinY = y; }
+    }
+    if (overMinY < fb.y1) {
+      guardLift = fb.y1 - overMinY;
+      holder.position.y += guardLift;
+      holder.updateMatrixWorld(true);
+      pts = clayAttachVertexArray(holder);
+    }
+  }
+  const finalM = measureSeatGap(pts, nrm, bodyMeshes, null, seatOpts);
+  node.seatGap = finalM.gapMax === null ? null : +finalM.gapMax.toFixed(4);
+  node.seatGapMin = finalM.gapMin === null ? null : +finalM.gapMin.toFixed(4);
+  node.seatHits = finalM.hits;
+  node.seatGuardLift = +guardLift.toFixed(4);
+  node.seatEmbed = CLAY_SEAT_EMBED;
+  node.seatClamped = !!node.seatClamped;
+  node.seatNormal = [+nrm.x.toFixed(3), +nrm.y.toFixed(3), +nrm.z.toFixed(3)];
+  // seating moved/scaled the holder → refresh the sway rest pose + color-bleed anchor
+  node.basePos = holder.position.clone();
+  node.baseQuat = holder.quaternion.clone();
+}
+
+function buildFeature(f, kd, kindIdx, i, ctx = null) {
   const slot = f.slot;
   if (!kd.anchors[slot]) return null;
   const anchor = kd.anchors[slot];
@@ -390,6 +553,22 @@ function buildGlbCreature(genome, idx) {
   const bodyMeshes = [];
   model.wrap.traverse((o) => { if (o.isMesh) bodyMeshes.push(o); });
 
+  // face layer + 3D face rig are resolved on the CLEAN body first (ray-cast anchors on the bare .glb mesh),
+  // before any attachment holder joins the group — the face anchors also drive the v9.1 face-protect clamp.
+  const face = new GlbFace({
+    group,
+    topY: model.dims.height * 0.5 + (spec.emoteY ?? 0.2),
+    size: spec.emoteSize ?? 0.28,
+    blush: spec.blush || null, bodyW: model.dims.width, bodyH: model.dims.height,
+  });
+  if (spec.emoteZ) face.emoteZ = spec.emoteZ;
+  let faceRig = null;
+  try { faceRig = new FaceRig({ group, overlay: !!(spec && spec.blank), expr: 'calm' }); } catch (e) { faceRig = null; }
+  const faceAnchors = faceRig && faceRig.anchors ? {
+    L: faceRig.anchors.FaceAnchorL.pos, R: faceRig.anchors.FaceAnchorR.pos, M: faceRig.anchors.FaceAnchorMouth.pos,
+  } : null;
+  const seatCtx = { bodyMeshes, face: faceAnchors, width: model.dims.width };
+
   // evolution attachments: sized from the .glb's real extents, placed on its real surface (ray anchors)
   const kdGlb = { width: model.dims.width, depth: model.dims.depth, height: model.dims.height, anchors: model.anchors };
   // v8.4 (Mash P1 #4): scale cap — an attachment may never grow past ~1/3 of the body's largest side,
@@ -398,22 +577,37 @@ function buildGlbCreature(genome, idx) {
   // and trims the Pebble flank pad to sit in proportion.
   const refDim = Math.max(model.dims.width, model.dims.height, model.dims.depth);
   const capForSlot = {
-    head: Math.min(refDim * 0.34, model.dims.width * 0.40),
+    head: Math.min(refDim * 0.30, model.dims.width * 0.30),
     side: Math.min(refDim * 0.34, model.dims.height * 0.45),
     back: refDim * 0.30,
   };
   const features = [];
   for (const f of genome.features || []) {
-    const node = buildFeature(f, kdGlb, idx, features.length);
+    const node = buildFeature(f, kdGlb, idx, features.length, seatCtx);
     if (!node) continue;
     let fs = (spec.featureScale || {})[f.slot] || 1;
-    node.holder.updateWorldMatrix(true, true);
-    const fsize = new THREE.Box3().setFromObject(node.holder).getSize(new THREE.Vector3());
-    const fMax = Math.max(fsize.x, fsize.y, fsize.z);
-    const cap = capForSlot[f.slot] || refDim * 0.34;
-    if (fMax * fs > cap) fs = cap / Math.max(1e-4, fMax);
-    node.appliedScale = +fs.toFixed(3);
-    if (Math.abs(fs - 1) > 1e-4) node.holder.scale.setScalar(fs);
+    if (node.isClay) {
+      // v9.1: cap from the exact rotated bounds (tight box in the holder frame, not a padded AABB)
+      const fb = tightBox3(node.holder);
+      const fsize = fb.getSize(new THREE.Vector3());
+      const fMax = Math.max(fsize.x, fsize.y, fsize.z);
+      const cap = capForSlot[f.slot] || refDim * 0.34;
+      if (fMax * fs > cap) fs = cap / Math.max(1e-4, fMax);
+      node.appliedScale = +fs.toFixed(3);
+      if (Math.abs(fs - 1) > 1e-4) node.holder.scale.setScalar(fs);
+      // v9.1: seat on the real body surface (raycast gap = −embed) + face-protect clamp
+      group.updateMatrixWorld(true);
+      seatClayNode(node, seatCtx);
+      node.seated = true;
+    } else {
+      node.holder.updateWorldMatrix(true, true);
+      const fsize = new THREE.Box3().setFromObject(node.holder).getSize(new THREE.Vector3());
+      const fMax = Math.max(fsize.x, fsize.y, fsize.z);
+      const cap = capForSlot[f.slot] || refDim * 0.34;
+      if (fMax * fs > cap) fs = cap / Math.max(1e-4, fMax);
+      node.appliedScale = +fs.toFixed(3);
+      if (Math.abs(fs - 1) > 1e-4) node.holder.scale.setScalar(fs);
+    }
     features.push(node);
   }
   for (let i = 0; i < features.length; i++) {
@@ -421,20 +615,6 @@ function buildGlbCreature(genome, idx) {
     features[i].color = fdef ? (fdef.color || (fdef.colors && fdef.colors[0])) : null;
   }
   for (const node of features) group.add(node.holder);
-
-  const face = new GlbFace({
-    group,
-    topY: model.dims.height * 0.5 + (spec.emoteY ?? 0.2),
-    size: spec.emoteSize ?? 0.28,
-    blush: spec.blush || null, bodyW: model.dims.width, bodyH: model.dims.height,
-  });
-  if (spec.emoteZ) face.emoteZ = spec.emoteZ;
-
-  // v8.5: 3D face-parts rig mounted on FaceAnchorL / FaceAnchorR / FaceAnchorMouth (ray-cast on this model or
-  // named empties in a blank .glb). overlay defaults to OFF on the current painted-face `.glb` textures so the
-  // 3D eyes/mouth never double up with the baked eyes; a blank model (spec.blank) switches it on automatically.
-  let faceRig = null;
-  try { faceRig = new FaceRig({ group, overlay: !!(spec && spec.blank), expr: 'calm' }); } catch (e) { faceRig = null; }
 
   return {
     group, bodyMesh: bodyMeshes[0], bodyMeshes, bodyMat: model.material, face, faceRig, faceMesh: null,
@@ -538,6 +718,10 @@ export function buildCreature(genome) {
       const cap = Math.min((kd.width || 0.9) * 0.36, (kd.height || 0.7) * 0.42);
       node.holder.scale.setScalar(cap);
       node.appliedScale = +cap.toFixed(3);
+      // v9.1: same real-surface seating on the procedural body meshes (no face anchors on this legacy path)
+      group.updateMatrixWorld(true);
+      seatClayNode(node, { bodyMeshes, face: null, width: kd.width || 0.9 });
+      node.seated = true;
     }
     group.add(node.holder);
   }

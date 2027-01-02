@@ -153,6 +153,20 @@ function addShake(a) { shakeAmt = Math.min(0.4, Math.max(shakeAmt, a)); }
 
 function observedBodies() { return physics.bodies.filter((b) => b.observed && !b.absorbed && !b.consumed); }
 
+/* v9.1: one observation history for every path — the pet's own gaze (curio) and `Evolve with this` both log
+   here, so `Evolve with this` no longer "skips" observation silently. */
+let observedTotal = 0;
+const observationLog = [];
+function recordObservation(body, via = 'gaze') {
+  observedTotal += 1;
+  const an = (body && body.spec && body.spec.analysis) || {};
+  observationLog.push({
+    via, id: (body && body.spec && body.spec.id) || null,
+    propId: an.propId || null, label: an.aiLabel || null, at: Date.now(),
+  });
+  if (observationLog.length > 24) observationLog.shift();
+}
+
 /* ------------------------------------------------------------------ shelter (matched to the clay kind) */
 function shelterSpot() {
   const aspect = window.innerWidth / Math.max(1, window.innerHeight);
@@ -188,12 +202,12 @@ const pet = new Pet({
   scene, effects, audio, physics, symbols,
   hooks: {
     getShelter: () => shelter,
-    onObserved: () => { updateUI(); saveSoon(); },
+    onObserved: (body) => { recordObservation(body, 'gaze'); updateUI(); saveSoon(); },
     onEvolved: () => {
       refreshGhosts();
       stage = pet.genome.stage || 0;
       updateUI();
-      saveSoon();
+      // v9.1: the genome + ancestors were already committed and saved atomically in absorbIntoPet → no extra save
     },
     // v8.4 (Mash P0 #2): the growth beat ended — show a clear "Evolved!" call-out for a short beat,
     // then hand the hint back to the normal next-step guidance (\Tap Evolve to grow!\ / \All grown up!\).
@@ -545,30 +559,60 @@ function updateAbsorbFx(dt) {
     b.group.rotation.y += dt * 6 * it.dir;
   }
   if (absorbFx.t >= absorbFx.dur) {
-    for (const it of absorbFx.items) { it.b.consumed = true; it.b.group.visible = false; }
+    for (const it of absorbFx.items) { it.b.group.visible = false; }
     absorbFx = null;
-    saveSoon();
+    // v9.1: the consumed state was already committed + saved atomically with the genome → no extra save here
   }
+}
+
+/* ================================================================== v9.1 (Andrew P0 #1) — atomic absorb & evolve
+   One synchronous state update + ONE immediate save():
+       observation (observed + brain notify + observation log)  →  item absorbed + consumed  →  genome/stage
+   The squash-&-bounce beat (pet.commitEvolve → absorbFx) is pure animation on top of the committed state, so a
+   reload at ANY frame restores the same genome (feature attached) AND the consumed toy — never "toy gone, genome
+   missing". Used by BOTH `Evolve with this` (clay item) and the Evolve button. */
+function absorbIntoPet(target, opts = {}) {
+  if (!target || !target.spec || target.consumed) return { ok: false, reason: 'invalid' };
+  if (battle.active) return { ok: false, reason: 'busy' };
+  if (pet.state === 'evolveCharge') return { ok: false, reason: 'busy' };
+  const prevGenome = pet.genome;
+  const nextGenome = deriveGenome(prevGenome, [target.spec], { seed: prevGenome.seed, kind: prevGenome.kind });
+  if (nextGenome.stage === (prevGenome.stage || 0)) return { ok: false, reason: 'full', nextGenome };
+  const via = opts.via || 'evolve';
+  let firstObserved = false;
+  // ---- ONE synchronous state update: observation + consumption + genome ------------------------------
+  if (!target.observed) {
+    target.observed = true;
+    firstObserved = true;
+    if (pet.brain && pet.brain.notify) pet.brain.notify('observed');
+    recordObservation(target, via);
+  }
+  target.absorbed = true;
+  target.consumed = true;
+  const committed = pet.commitEvolve(nextGenome);      // genome/features/stage change NOW; mesh swaps at the beat
+  if (!committed) return { ok: false, reason: 'busy' };
+  stage = nextGenome.stage;
+  // ---- ONE immediate save (cancel any pending debounce so an older snapshot can never overwrite this) --
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = 0; }
+  saveState();
+  updateUI();
+  return { ok: true, nextGenome, prevGenome, via, firstObserved };
 }
 
 /* ------------------------------------------------------------------ v9.0 clay fusion: absorb a clay item into the pet */
 function clayEvolveWith(body) {
   if (!body || body.consumed || body.absorbed) return false;
   if (battle.active || pet.state === 'evolveCharge' || !body.spec) return false;
-  body.observed = true;
-  const nextGenome = deriveGenome(pet.genome, [body.spec], { seed: pet.genome.seed, kind: pet.genome.kind });
-  if (nextGenome.stage === (pet.genome.stage || 0)) {
-    // already fully grown (3 features) → the clay item stays on the floor as a toy and the pet is happy
-    pet.setExpression('happy', 1.5);
-    updateUI(); saveSoon();
+  const res = absorbIntoPet(body, { via: 'clay-evolve' });
+  if (!res.ok) {
+    if (res.reason === 'full') {
+      // already fully grown (3 features) → the clay item stays on the floor as a toy and the pet is happy
+      pet.setExpression('happy', 1.5);
+      updateUI();
+    }
     return false;
   }
-  body.absorbed = true;
   startAbsorbFx([body]);
-  pet.startEvolve(nextGenome);
-  stage = nextGenome.stage;
-  updateUI();
-  saveSoon();
   return true;
 }
 
@@ -578,9 +622,9 @@ function requestEvolve() {
   if (pet.state === 'evolveCharge') return;
   // v8.3 fix (Andrew P0 #1): one Evolve = ONE observed toy → ONE feature.
   // Before: every non-consumed body on the floor (observed or not) was absorbed and marked consumed,
-  // while deriveGenome only kept the newest spec — so an unobserved mug vanished and the bottle the
-  // buddy had actually looked at was the one NOT reflected. Now the target is the newest OBSERVED toy;
-  // unobserved toys stay on the floor, and other observed toys wait for the next Evolve.
+  // while deriveGenome only kept the newest spec — so an unobserved mug vanished and the buddy the pet had
+  // actually looked at was the one NOT reflected. Now the target is the newest OBSERVED toy; unobserved toys
+  // stay on the floor, and other observed toys wait for the next Evolve.
   const obs = observedBodies();
   if (obs.length < 1) {
     // no absorbed object yet → confused little head tilt
@@ -589,18 +633,13 @@ function requestEvolve() {
     return;
   }
   const target = obs[obs.length - 1];
-  const nextGenome = deriveGenome(pet.genome, [target.spec], { seed: pet.genome.seed, kind: pet.genome.kind });
-  if (nextGenome.stage === (pet.genome.stage || 0)) {
-    // already fully embedded (3 features) → just happy
-    pet.setExpression('happy', 1.6);
+  // v9.1: atomic commit (observation already logged by the gaze) + single save, same path as `Evolve with this`
+  const res = absorbIntoPet(target, { via: 'evolve-button' });
+  if (!res.ok) {
+    if (res.reason === 'full') pet.setExpression('happy', 1.6);   // already fully embedded (3 features) → just happy
     return;
   }
-  target.absorbed = true;
   startAbsorbFx([target]);
-  pet.startEvolve(nextGenome);
-  stage = nextGenome.stage;
-  updateUI();
-  saveSoon();
 }
 
 function nextGeneration() {
@@ -711,6 +750,7 @@ function toggleGhost() {
 /* ------------------------------------------------------------------ scan capture → reconstructed 3D object */
 const cameraCapture = new CameraCapture({
   audio,
+  getBodyColor: () => (pet && pet.genome ? pet.genome.color : null),   // v9.1 contrast guard (Mash criterion)
   onCapture: (views, opts = {}) => {
     audio.unlock();
     stopOnboarding();
@@ -1356,6 +1396,7 @@ const SAVE_KEY = 'namelessPetV7';
 let saveTimer = 0;
 let lastSavedAt = 0;
 let lastSig = '';
+let saveCount = 0;
 
 function serializeGenome(g) {
   if (!g) return null;
@@ -1398,14 +1439,17 @@ function saveState() {
       },
     }));
     const data = {
-      version: 7, v: '9.0', chosen, lastSeenAt: Date.now(), generation, stage,
+      version: 7, v: '9.1', chosen, lastSeenAt: Date.now(), generation, stage,
       pet: { pos: { x: pet.pos.x, z: pet.pos.z }, yaw: pet.yaw, brain: pet.brain.getState() },
       genome: serializeGenome(pet.genome),
       ancestors: pet.ancestors.map(serializeGenome),
       specs, showGhost,
+      // v9.1: observation count + recent history survive a reload like the rest of the state
+      obs: { total: observedTotal, log: observationLog.slice(-12) },
     };
     localStorage.setItem(SAVE_KEY, JSON.stringify(data));
     lastSavedAt = performance.now();
+    saveCount += 1;
   } catch (e) { /* quota or privacy mode — ignore */ }
 }
 function saveSoon() {
@@ -1435,6 +1479,11 @@ async function restoreSaved() {
   generation = data.generation || 1;
   stage = data.stage || 0;
   showGhost = !!data.showGhost;
+  if (data.obs) {
+    observedTotal = Number(data.obs.total) || 0;
+    observationLog.length = 0;
+    for (const o of (data.obs.log || []).slice(-12)) observationLog.push(o);
+  }
 
   // objects: rebuild each visual hull from its packed canonical views, or each clay item from its clay payload
   for (const s of data.specs || []) {
@@ -1598,7 +1647,7 @@ window.__namelessPet = {
     const c = pet.creature;
     return {
       version: 7,
-      versionTag: '9.0',
+      versionTag: '9.1',
       glb: {
         models: Object.keys(GLB_KINDS).map((k) => {
           const e = glbEntry(Number(k)) || {};
@@ -1646,6 +1695,8 @@ window.__namelessPet = {
         },
       },
       stage, generation,
+      observedTotal, observationLog: observationLog.slice(-6),
+      saveCount,
       kind: kindIndex(pet.genome.kind),
       kindId: CLAY_KINDS[kindIndex(pet.genome.kind)].id,
       genomeSummary: pet.genome.summary,
@@ -1705,6 +1756,11 @@ window.__namelessPet = {
           settling: !!f.arrive, settleT: f.arrive ? +f.arrive.t.toFixed(2) : null,
           settleScale: f.settle ? +f.settle.scale.x.toFixed(3) : null,
           holderPos: [+f.basePos.x.toFixed(3), +f.basePos.y.toFixed(3), +f.basePos.z.toFixed(3)],
+          // v9.1 real-surface seating metrics (gap in world units; target = −0.015 clay sink)
+          seated: !!f.seated, seatGap: f.seatGap ?? null, seatGapMin: f.seatGapMin ?? null,
+          seatGapBefore: f.seatGapBefore ?? null, seatClamped: !!f.seatClamped,
+          seatHits: f.seatHits ?? null, seatShift: f.seatShift !== undefined ? +f.seatShift.toFixed(4) : null,
+          seatGuardLift: f.seatGuardLift ?? null, seatEmbed: f.seatEmbed ?? null, seatNormal: f.seatNormal || null,
         })) : [],
         featureSway: c.features ? c.features.map((f) => ({
           slot: f.slot, x: +(f.swayX || 0).toFixed(3), z: +(f.swayZ || 0).toFixed(3),
@@ -1789,6 +1845,7 @@ window.__namelessPet = {
     return body;
   },
   _clayEvolveWith: (body) => clayEvolveWith(body),
+  _absorbIntoPet: (body, opts) => absorbIntoPet(body, opts),
   _setCam(pos, tgt, lock = true) {
     camera.position.set(pos[0], pos[1], pos[2]);
     controls.target.set(tgt[0], tgt[1], tgt[2]);

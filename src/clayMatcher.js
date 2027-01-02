@@ -88,6 +88,69 @@ export function clayizeHex(hex, opts = {}) {
 /** warm clay ivory — the default accent when the photo has only one colour */
 export const CLAY_IVORY = '#F4E9D4';
 
+/** v9.1 (Andrew v9.0 review): below this score gap the silhouette guess is NOT trustworthy → the picker
+    drops the "Best fit" claim and says "Not sure · Pick a shape" instead. */
+export const LOW_CONFIDENCE = 0.25;
+
+/* ---------------------------------------------------------------- OKLab colour distance + body-contrast guard
+   v9.1 (Mash criterion): if the matched primary is too close to the pet's current body clay colour the fused
+   prop melts into the body. Measure the perceptual OKLab distance and, when it is under ~0.13, nudge the
+   primary's lightness (away from the body) + saturation just enough that the prop still reads as its own clay. */
+export function srgbToOklab(r, g, b) {
+  const lin = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  const R = lin(r), G = lin(g), B = lin(b);
+  const l = 0.4122214708 * R + 0.5363325363 * G + 0.0514459929 * B;
+  const m = 0.2119034982 * R + 0.6806995451 * G + 0.1073969566 * B;
+  const s = 0.0883024619 * R + 0.2817188376 * G + 0.6299787005 * B;
+  const l_ = Math.cbrt(l), m_ = Math.cbrt(m), s_ = Math.cbrt(s);
+  return [
+    0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
+    1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
+    0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_,
+  ];
+}
+export function oklabOfHex(hex) {
+  const [r, g, b] = hexToRgb(hex);
+  const [L, a, bb] = srgbToOklab(r, g, b);
+  return { L, a, b: bb };
+}
+export function oklabDelta(hexA, hexB) {
+  const a = oklabOfHex(hexA), b = oklabOfHex(hexB);
+  return Math.hypot(a.L - b.L, a.a - b.a, a.b - b.b);
+}
+export function ensureBodyContrast(hex, bodyHex, opts = {}) {
+  if (!bodyHex) return { hex, adjusted: false, deltaE: null, deltaL: null, before: hex, beforeDeltaE: null, bodyColor: bodyHex || null };
+  const minDelta = opts.minDelta ?? 0.13;
+  const cand = oklabOfHex(hex), body = oklabOfHex(bodyHex);
+  const dE = Math.hypot(cand.L - body.L, cand.a - body.a, cand.b - body.b);
+  const dL = cand.L - body.L;
+  if (dE >= minDelta) return { hex, adjusted: false, deltaE: +dE.toFixed(4), deltaL: +dL.toFixed(4), before: hex, beforeDeltaE: +dE.toFixed(4), bodyColor: bodyHex };
+  const [r, g, b] = hexToRgb(hex);
+  const [h, s, l] = rgbToHsl(r, g, b);
+  const [br, bg, bb2] = hexToRgb(bodyHex);
+  const bL = rgbToHsl(br, bg, bb2)[2];
+  const dir = l >= bL ? 1 : -1;   // move AWAY from the body's lightness first
+  // gentle steps: take the FIRST nudge that clears the threshold (don't over-wash a pastel colour)
+  const tries = [[dir * 0.06, 0.07], [dir * 0.09, 0.09], [dir * 0.12, 0.11], [dir * 0.16, 0.14],
+    [-dir * 0.07, 0.09], [-dir * 0.10, 0.11], [-dir * 0.14, 0.13], [-dir * 0.18, 0.16], [dir * 0.20, 0.18]];
+  let best = null, first = null;
+  for (const [dl, ds] of tries) {
+    const nl = Math.max(0.40, Math.min(0.90, l + dl));
+    const ns = Math.max(0.14, Math.min(0.58, s + ds));
+    const c = rgbToHex(...hslToRgb(h, ns, nl));
+    const co = oklabOfHex(c);
+    const ce = Math.hypot(co.L - body.L, co.a - body.a, co.b - body.b);
+    const cand2 = { hex: c, deltaE: ce, deltaL: co.L - body.L };
+    if (!best || ce > best.deltaE) best = cand2;
+    if (!first && ce >= minDelta + 0.01) first = cand2;
+  }
+  const pick = first || best;
+  if (!pick || pick.deltaE <= dE + 0.004) {
+    return { hex, adjusted: false, deltaE: +dE.toFixed(4), deltaL: +dL.toFixed(4), before: hex, beforeDeltaE: +dE.toFixed(4), bodyColor: bodyHex };
+  }
+  return { hex: pick.hex, adjusted: true, deltaE: +pick.deltaE.toFixed(4), deltaL: +pick.deltaL.toFixed(4), before: hex, beforeDeltaE: +dE.toFixed(4), bodyColor: bodyHex };
+}
+
 /** soft sibling accent: a slightly deeper, a touch more saturated analogue of the primary */
 export function siblingAccent(primaryHsl) {
   const [h, s, l] = primaryHsl;
@@ -107,16 +170,23 @@ export function extractClayPalette(img, opts = {}) {
   const step = Math.max(1, Math.floor(Math.sqrt(n / 26000)));   // sample ≈26k pixels max → instant on phones
   const bins = new Map();
   let totalW = 0;
+  const alphaAt = (x, y) => (x < 0 || y < 0 || x >= w || y >= h) ? 0 : data[(y * w + x) * 4 + 3];
   for (let y = 0; y < h; y += step) {
     for (let x = 0; x < w; x += step) {
       const k = (y * w + x) * 4;
-      if (data[k + 3] < 140) continue;
+      if (data[k + 3] < 170) continue;      // v9.1: ignore feather/halo pixels — only solid cutout core votes
       const r = data[k] / 255, g = data[k + 1] / 255, b = data[k + 2] / 255;
       const [hh, ss, ll] = rgbToHsl(r, g, b);
       // deep shadow / blown highlight pixels vote less
       let wgt = 1 + ss * 1.15;
       if (ll < 0.07 || ll > 0.97) wgt *= 0.30;
-      if (ss < 0.05 && (ll > 0.93 || ll < 0.10)) wgt *= 0.45;
+      // v9.1 background / shadow residue suppression (Andrew v9.0 review — blue mug picked a pink-ish primary):
+      //   · dark neutral pixels = cast-shadow / dark outline crumbs → almost no vote
+      //   · bright neutral pixels = leftover white backdrop / glare → little vote
+      //   · cutout-edge pixels (a neighbour is transparent) = contaminated halo → little vote
+      if (ss < 0.10 && ll < 0.34) wgt *= 0.22;
+      if (ss < 0.08 && ll > 0.88) wgt *= 0.25;
+      if (alphaAt(x - 1, y) < 128 || alphaAt(x + 1, y) < 128 || alphaAt(x, y - 1) < 128 || alphaAt(x, y + 1) < 128) wgt *= 0.35;
       const key = ss < 0.10
         ? `n${Math.min(4, Math.floor(ll * 5))}`
         : `h${Math.floor(hh * 18)}s${Math.min(2, Math.floor(ss * 3))}l${Math.min(2, Math.floor(ll * 3))}`;
@@ -353,7 +423,7 @@ export function matchClay(cutout, opts = {}) {
   const confidence = second ? +Math.max(0, top.score - second.score).toFixed(3) : 1;
   return {
     propId: top.id, name: top.name, primary: palette.primary, accent: palette.accent,
-    features, ranking, confidence, palette,
+    features, ranking, confidence, confidenceLow: confidence < LOW_CONFIDENCE, palette,
     features3: { tall: +features.tall.toFixed(3), solidity: features.solidity, circularity: features.circularity },
   };
 }

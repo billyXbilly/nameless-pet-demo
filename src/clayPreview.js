@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { buildClayProp, CLAY_PROP_IDS, CLAY_PROPS } from './clayProps.js';
+import { LOW_CONFIDENCE } from './clayMatcher.js';
 import { easeOutBack, clamp } from './utils.js';
 
 /* ================================================================== v9.0 clay picker preview (in the scan overlay)
@@ -32,6 +33,8 @@ export class ClayPreview {
     this.primary = '#A9BCD0';
     this.accent = '#F4E9D4';
     this.recommended = null;
+    this.confidence = 1;
+    this.userPicked = false;
     this.prop = null;
     this.errors = [];
     this._cells = new Map();
@@ -148,7 +151,7 @@ export class ClayPreview {
   }
 
   /* ---------------------------------------------------------------- public API */
-  /** show the picker with clay state { propId, primary, accent, recommended } */
+  /** show the picker with clay state { propId, primary, accent, recommended, confidence, userPicked } */
   show(state) {
     this.visible = true;
     this.disabled = false;
@@ -156,11 +159,23 @@ export class ClayPreview {
     this.primary = state.primary;
     this.accent = state.accent;
     this.recommended = state.recommended || state.propId;
+    this.confidence = state.confidence ?? 1;
+    this.userPicked = !!state.userPicked;
     this.t = 0;
     this._syncUI();
     this._rebuild(true);
     this._startLoop();
   }
+
+  /** v9.1: match quality state — confidence < 0.25 → honest "Not sure · Pick a shape" (no Best fit tag) */
+  setMatch({ recommended, confidence, userPicked } = {}) {
+    if (recommended !== undefined && recommended !== null) this.recommended = recommended;
+    if (confidence !== undefined && confidence !== null) this.confidence = confidence;
+    if (userPicked !== undefined) this.userPicked = !!userPicked;
+    this._syncUI();
+  }
+
+  get lowConfidence() { return this.confidence < LOW_CONFIDENCE && !this.userPicked; }
 
   hide() {
     this.visible = false;
@@ -183,19 +198,23 @@ export class ClayPreview {
   setRecommended(propId) { this.recommended = propId; this._syncUI(); }
 
   _syncUI() {
+    const low = this.lowConfidence;
     if (this.titleEl) this.titleEl.textContent = 'Clay Match!';
-    if (this.subEl) this.subEl.textContent = 'Tap a shape';
+    // v9.1 (Andrew v9.0 review): the silhouette heuristic is a guess, not a classifier. When the score gap
+    // is under LOW_CONFIDENCE (0.25) the picker says so honestly instead of claiming a "best fit".
+    if (this.subEl) this.subEl.textContent = low ? 'Not sure · Pick a shape' : 'Tap a shape';
     for (const [id, b] of this._cells) {
       const on = id === this.propId;
       b.classList.toggle('on', on);
-      b.classList.toggle('best', id === this.recommended);
+      b.classList.toggle('best', !low && id === this.recommended);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
       const dot = b.querySelector('.clay-dot');
       if (dot) dot.style.background = `linear-gradient(135deg, ${this.primary} 0 50%, ${this.accent} 50% 100%)`;
     }
     if (this.metaEl) {
       const meta = CLAY_PROPS[this.propId] || {};
-      this.metaEl.innerHTML = `<i style="background:${this.primary}"></i><i style="background:${this.accent}"></i><span>${meta.name || ''}${this.propId === this.recommended ? ' · best fit' : ''}</span>`;
+      const tag = (!low && this.propId === this.recommended) ? ' · best fit' : '';
+      this.metaEl.innerHTML = `<i style="background:${this.primary}"></i><i style="background:${this.accent}"></i><span>${meta.name || ''}${tag}</span>`;
     }
   }
 
@@ -235,7 +254,13 @@ export class ClayPreview {
   getDebug() {
     return {
       visible: this.visible, propId: this.propId, primary: this.primary, accent: this.accent,
-      recommended: this.recommended, errors: this.errors.slice(),
+      recommended: this.recommended, confidence: this.confidence, userPicked: !!this.userPicked,
+      lowConfidence: this.lowConfidence, errors: this.errors.slice(),
+      copy: {
+        title: this.titleEl ? this.titleEl.textContent : null,
+        sub: this.subEl ? this.subEl.textContent : null,
+        meta: this.metaEl ? this.metaEl.textContent : null,
+      },
       material: this.prop ? { roughness: +this.prop.userData.material.roughness.toFixed(2), metalness: 0, bump: !!this.prop.userData.material.bumpMap, bumpScale: +this.prop.userData.material.bumpScale.toFixed(3), envIntensity: +this.prop.userData.material.envMapIntensity.toFixed(2) } : null,
       propSize: this.prop ? this.prop.userData.size : null,
       canvas: this.canvas ? { w: this.canvas.clientWidth, h: this.canvas.clientHeight } : null,

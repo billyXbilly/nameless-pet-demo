@@ -15,7 +15,7 @@ const ELEV = 0.72;   // camera elevation (rad) — high enough that the 3 shelf 
 const FOV = 30;
 
 export async function mountClayLibPreview() {
-  document.title = 'Clay Buddy · v9.0 · Clay Library';
+  document.title = 'Clay Buddy · v9.1 · Clay Library';
   document.body.classList.add('claylib-preview');
   for (const id of ['opening-ui', 'ui', 'glb-loader', 'camera-overlay', 'battle-hp', 'battle-winner', 'webgl-fallback', 'gaze-pip', 'gaze-preview']) {
     const el = document.getElementById(id);
@@ -59,7 +59,7 @@ export async function mountClayLibPreview() {
   // ---- DOM shell: top tag, bottom note, per-prop labels
   const tag = document.createElement('div');
   tag.className = 'cl-tag';
-  tag.innerHTML = `<b>Clay Library</b><span>12 smooth matte-clay props · v9.0</span>`;
+  tag.innerHTML = `<b>Clay Library</b><span>12 smooth matte-clay props · v9.1</span>`;
   document.body.appendChild(tag);
   const note = document.createElement('div');
   note.className = 'cl-note';
@@ -143,6 +143,8 @@ export async function mountClayLibPreview() {
           primary: it.group.userData.primary, accent: it.group.userData.accent,
           roughness: +it.group.userData.material.roughness.toFixed(2), metalness: it.group.userData.material.metalness,
           bump: !!it.group.userData.material.bumpMap,
+          localMinY: it.group.userData.localMinY !== undefined ? it.group.userData.localMinY : null,
+          envIntensity: +it.group.userData.material.envMapIntensity.toFixed(2),
         })),
         camera: { pos: camera.position.toArray().map((v) => +v.toFixed(2)), fov: camera.fov },
         errors: errors.slice(),

@@ -33,8 +33,10 @@ export const CLAY_PROPS = {
   hat: { id: 'hat', name: 'Hat', hint: 'Cozy beanie + pom', defaults: { primary: '#C7A6B9', accent: '#F5E7D0' } },
   crown: { id: 'crown', name: 'Crown', hint: 'Mini crown + beads', defaults: { primary: '#EBCB7D', accent: '#F6E9C9' } },
   flower: { id: 'flower', name: 'Flower', hint: '5 plump petals', defaults: { primary: '#E8A5B5', accent: '#F2D27F' } },
-  star: { id: 'star', name: 'Star', hint: 'Soft 5-point star', defaults: { primary: '#EACB86', accent: '#F6E8C8' } },
-  leaf: { id: 'leaf', name: 'Leaf', hint: 'Plump leaf + vein', defaults: { primary: '#A8C09C', accent: '#EFDFC2' } },
+  // v9.1 (Andrew v9.0 review): the two bevel-extruded pillow props (star / leaf) use a slightly higher
+  // roughness + gentler studio env → soft matte clay sheen instead of a lacquered highlight.
+  star: { id: 'star', name: 'Star', hint: 'Soft 5-point star', defaults: { primary: '#EACB86', accent: '#F6E8C8' }, mat: { roughness: 0.88, envIntensity: 0.88, bumpScale: 0.026 } },
+  leaf: { id: 'leaf', name: 'Leaf', hint: 'Plump leaf + vein', defaults: { primary: '#A8C09C', accent: '#EFDFC2' }, mat: { roughness: 0.88, envIntensity: 0.88, bumpScale: 0.026 } },
   headphones: { id: 'headphones', name: 'Headphones', hint: 'Arch band + ear cups', defaults: { primary: '#9BAAC1', accent: '#EBCBA2' } },
 };
 
@@ -126,6 +128,30 @@ export function makeClayMaterial(color, opts = {}) {
   return m;
 }
 
+/* ---------------------------------------------------------------- exact (vertex-level) bounds
+   Box3.setFromObject() transforms each geometry's LOCAL box corners, so any rotated mesh reports a padded
+   AABB. v9.1 grounding/seating needs the REAL lowest vertex. tightBox3 measures every vertex in the
+   subtree's parent/world frame (root must be top-level OR at identity: buildClayProp's inner, a rotated
+   `clayAttach` wrap, or a socket holder in the creature group frame). */
+const _tbV = new THREE.Vector3();
+const _tbM = new THREE.Matrix4();
+export function tightBox3(root) {
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3();
+  box.makeEmpty();
+  root.traverse((o) => {
+    if (!o.isMesh || !o.geometry) return;
+    const pos = o.geometry.attributes && o.geometry.attributes.position;
+    if (!pos) return;
+    _tbM.copy(o.matrixWorld);
+    for (let i = 0; i < pos.count; i++) {
+      _tbV.fromBufferAttribute(pos, i).applyMatrix4(_tbM);
+      box.expandByPoint(_tbV);
+    }
+  });
+  return box;
+}
+
 /* ---------------------------------------------------------------- geometry helpers (all smooth, high-segment) */
 const V2 = THREE.Vector2;
 const V3 = THREE.Vector3;
@@ -190,13 +216,45 @@ function roundedShape(points, radii) {
   return shape;
 }
 
+/* v9.1: ExtrudeGeometry is non-indexed, so computeVertexNormals() gives FLAT facets on every bevel strip.
+   Weld the face normals of coincident vertex positions (area-weighted) → one smooth pillow surface across
+   cap + bevel layers, while the uv attribute stays intact for the clay bump map. */
+function weldSmoothNormals(geo, eps = 1e-4) {
+  const pos = geo.attributes.position;
+  const n = pos.count;
+  if (!geo.attributes.normal) geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+  const nor = geo.attributes.normal;
+  const acc = new Map();
+  const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
+  const ab = new THREE.Vector3(), ac = new THREE.Vector3(), fn = new THREE.Vector3();
+  const key = (x, y, z) => `${Math.round(x / eps)},${Math.round(y / eps)},${Math.round(z / eps)}`;
+  for (let i = 0; i + 2 < n; i += 3) {
+    vA.fromBufferAttribute(pos, i); vB.fromBufferAttribute(pos, i + 1); vC.fromBufferAttribute(pos, i + 2);
+    ab.subVectors(vB, vA); ac.subVectors(vC, vA); fn.crossVectors(ab, ac);   // area-weighted face normal
+    for (const v of [vA, vB, vC]) {
+      const k = key(v.x, v.y, v.z);
+      let a = acc.get(k);
+      if (!a) { a = [0, 0, 0]; acc.set(k, a); }
+      a[0] += fn.x; a[1] += fn.y; a[2] += fn.z;
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    const a = acc.get(key(pos.getX(i), pos.getY(i), pos.getZ(i)));
+    const l = a ? Math.hypot(a[0], a[1], a[2]) : 0;
+    if (a && l > 1e-9) nor.setXYZ(i, a[0] / l, a[1] / l, a[2] / l);
+    else nor.setXYZ(i, 0, 1, 0);
+  }
+  nor.needsUpdate = true;
+  return geo;
+}
+
 function puffExtrude(shape, depth, bevelThickness, bevelSize, bevelSegments = 10, curveSegments = 20) {
   const g = new THREE.ExtrudeGeometry(shape, {
     depth, bevelEnabled: true, bevelThickness, bevelSize, bevelSegments, curveSegments, steps: 1,
   });
   // centre the puff on z = 0 so the prop's thickness is symmetric around its face plane
   g.translate(0, 0, -depth / 2);
-  g.computeVertexNormals();
+  weldSmoothNormals(g);
   return g;
 }
 
@@ -364,7 +422,8 @@ function buildPartsStar() {
     radii.push(k % 2 === 0 ? 0.095 : 0.05);
   }
   const shape = roundedShape(pts, radii);
-  const star = puffExtrude(shape, 0.10, 0.155, 0.12, 10, 8);
+  // v9.1: deeper, rounder pillow bevel (more bevel layers + welded smooth normals → clay pillow, not facets)
+  const star = puffExtrude(shape, 0.11, 0.175, 0.125, 16, 18);
   const dot = ball(0.085, 28, 20);
   const dot2 = ball(0.085, 28, 20);
   return [
@@ -383,7 +442,8 @@ function buildPartsLeaf() {
   shape.bezierCurveTo(-0.15, 0.40, -0.35, 0.25, -0.35, 0.02);
   shape.bezierCurveTo(-0.35, -0.20, -0.12, -0.38, 0, -0.40);
   shape.closePath();
-  const blade = puffExtrude(shape, 0.06, 0.125, 0.10, 10, 28);
+  // v9.1: plumper pillow blade — taller bevel, more layers, welded smooth normals
+  const blade = puffExtrude(shape, 0.075, 0.155, 0.115, 16, 36);
   const stem = capsule(0.045, 0.09, 10, 20);
   const veinMid = capsule(0.028, 0.50, 8, 16);
   const veinSide = capsule(0.022, 0.14, 8, 14);
@@ -448,8 +508,9 @@ export function buildClayProp(propId, primaryColor, accentColor, opts = {}) {
   const parts = getParts(propId);
   const prim = primaryColor || meta.defaults.primary;
   const acc = accentColor || meta.defaults.accent;
-  const matP = makeClayMaterial(prim, opts);
-  const matA = makeClayMaterial(acc, opts);
+  const matOpts = { ...(meta.mat || {}), ...opts };
+  const matP = makeClayMaterial(prim, matOpts);
+  const matA = makeClayMaterial(acc, matOpts);
   const inner = new THREE.Group();
   inner.name = `clay:${propId}:inner`;
   for (const p of parts) {
@@ -462,7 +523,7 @@ export function buildClayProp(propId, primaryColor, accentColor, opts = {}) {
     inner.add(mesh);
   }
   inner.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(inner);
+  const box = tightBox3(inner);   // inner is at identity → exact vertex bounds in the prop frame
   const size = box.getSize(new V3());
   const center = box.getCenter(new V3());
   const maxDim = Math.max(size.x, size.y, size.z, 1e-4);
@@ -472,11 +533,15 @@ export function buildClayProp(propId, primaryColor, accentColor, opts = {}) {
   const wrap = new THREE.Group();
   wrap.name = `clay:${propId}`;
   wrap.add(inner);
+  wrap.updateMatrixWorld(true);
+  const grounded = tightBox3(wrap);   // residual check: local min.y must be 0 (float noise < 1e-6)
   wrap.userData = {
     clayProp: propId, name: meta.name, isClayProp: true,
     primary: '#' + matP.color.getHexString(), accent: '#' + matA.color.getHexString(),
     material: matP, materials: [matP, matA],
     size: { x: +(size.x * s).toFixed(4), y: +(size.y * s).toFixed(4), z: +(size.z * s).toFixed(4) },
+    localMinY: +grounded.min.y.toFixed(6), localMaxY: +grounded.max.y.toFixed(6),
+    grounding: { exact: true, method: 'vertex-tight', localMinY: +grounded.min.y.toFixed(6) },
     parts: parts.length,
     tris: propTriangles(propId),
   };
@@ -509,14 +574,17 @@ export function buildClayAttach(propId, primaryColor, accentColor, opts = {}) {
   const cfg = CLAY_ATTACH[propId] || { rot: [0, 0, 0], embed: 0.06 };
   g.rotation.set(cfg.rot[0], cfg.rot[1], cfg.rot[2]);
   g.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(g);
+  // v9.1: exact ROTATED bounds in the holder frame (outer). tightBox3 uses world matrices, so g's own
+  // rotation IS included (a Box3.setFromObject / inverted-root measure would ignore it again).
+  // → the attach's true lowest vertex sits at −embed.
+  const box = tightBox3(g);
   const center = box.getCenter(new V3());
   g.position.set(-center.x, -box.min.y - cfg.embed, -center.z);
   g.updateMatrixWorld(true);
   const outer = new THREE.Group();
   outer.name = `clayAttach:${propId}`;
   outer.add(g);
-  outer.userData = { ...g.userData, clayAttach: true, attachProp: propId };
+  outer.userData = { ...g.userData, clayAttach: true, attachProp: propId, attachEmbed: cfg.embed };
   return outer;
 }
 

@@ -3,7 +3,7 @@ import { clamp } from './utils.js';
 import { analyzeWithAI, classifyTapObject, templateName, ai } from './cutout.js';
 import { cutoutAtTap, redrawCutout } from './tapcut.js';
 import { viewFromAnalysis, normalizeView, CANON_RES, DEMO_PRESETS } from './multiview3d.js';
-import { matchClay } from './clayMatcher.js';
+import { matchClay, ensureBodyContrast, LOW_CONFIDENCE } from './clayMatcher.js';
 import { ClayPreview } from './clayPreview.js';
 import { CLAY_PROPS } from './clayProps.js';
 
@@ -45,10 +45,11 @@ function nextFrame() {
 function wait(ms) { return new Promise((r) => setTimeout(r, Math.max(0, ms))); }
 
 export class CameraCapture {
-  constructor({ onCapture, audio, onOpenChange }) {
+  constructor({ onCapture, audio, onOpenChange, getBodyColor }) {
     this.onCapture = onCapture; // (views, opts) => void   views = canonical view rasters
     this.audio = audio;
     this.onOpenChange = onOpenChange;
+    this.getBodyColor = getBodyColor || null;   // v9.1: current pet body clay colour for the contrast guard
     this.overlay = document.getElementById('camera-overlay');
     this.canvas = document.getElementById('camera-canvas');
     this.ctx = this.canvas.getContext('2d');
@@ -718,16 +719,25 @@ export class CameraCapture {
   _initClayMatch(analysis) {
     let m = this._matchFromCanvas(analysis && analysis.cutoutCanvas) || this._matchFromCanvas(this.previewCanvas);
     if (!m) m = this._defaultClayMatch();
+    // v9.1 (Mash): if the matched primary is too close to the pet's current body clay colour, nudge its
+    // lightness/saturation away so the fused prop does not melt into the body.
+    const bodyColor = this.getBodyColor ? this.getBodyColor() : null;
+    const contrast = ensureBodyContrast(m.primary, bodyColor);
+    const primary = contrast.adjusted ? contrast.hex : m.primary;
     this.clay = {
       propId: m.propId, recommended: m.propId, userPicked: false,
-      primary: m.primary, accent: m.accent, scale: 1,
-      confidence: m.confidence, features: m.features3 || null,
+      primary, accent: m.accent, rawPrimary: m.primary, contrast, scale: 1,
+      confidence: m.confidence, lowConfidence: m.confidence < LOW_CONFIDENCE,
+      features: m.features3 || null,
       ranking: (m.ranking || []).slice(0, 4).map((r) => ({ id: r.id, distance: r.distance })),
       accentSource: m.palette ? m.palette.accentSource : null,
       cutSize: m.features && m.features.bbox ? { w: m.features.bbox.w, h: m.features.bbox.h } : null,
     };
     if (this.clayPreview) {
-      this.clayPreview.show({ propId: this.clay.propId, primary: this.clay.primary, accent: this.clay.accent, recommended: this.clay.recommended });
+      this.clayPreview.show({
+        propId: this.clay.propId, primary: this.clay.primary, accent: this.clay.accent,
+        recommended: this.clay.recommended, confidence: this.clay.confidence, userPicked: false,
+      });
     }
   }
 
@@ -735,13 +745,22 @@ export class CameraCapture {
     if (!this.clay || !analysis) return;
     const m = this._matchFromCanvas(analysis.cutoutCanvas || this.previewCanvas);
     if (!m) return;
-    this.clay.primary = m.primary; this.clay.accent = m.accent;
+    const bodyColor = this.getBodyColor ? this.getBodyColor() : null;
+    const contrast = ensureBodyContrast(m.primary, bodyColor);
+    this.clay.rawPrimary = m.primary;
+    this.clay.primary = contrast.adjusted ? contrast.hex : m.primary;
+    this.clay.contrast = contrast;
+    this.clay.accent = m.accent;
     this.clay.features = m.features3 || null;
     this.clay.ranking = (m.ranking || []).slice(0, 4).map((r) => ({ id: r.id, distance: r.distance }));
-    this.clay.confidence = m.confidence; this.clay.accentSource = m.palette ? m.palette.accentSource : null;
+    this.clay.confidence = m.confidence; this.clay.lowConfidence = m.confidence < LOW_CONFIDENCE;
+    this.clay.accentSource = m.palette ? m.palette.accentSource : null;
     this.clay.recommended = m.propId;
     if (!this.clay.userPicked) this.clay.propId = m.propId;
-    if (this.clayPreview) this.clayPreview.setProp(this.clay.propId, this.clay.primary, this.clay.accent, { animate: false });
+    if (this.clayPreview) {
+      this.clayPreview.setMatch({ recommended: this.clay.recommended, confidence: this.clay.confidence, userPicked: !!this.clay.userPicked });
+      this.clayPreview.setProp(this.clay.propId, this.clay.primary, this.clay.accent, { animate: false });
+    }
   }
 
   /** user tapped one of the 12 shape pills → swap the 3D clay preview instantly */
@@ -750,7 +769,10 @@ export class CameraCapture {
     if (id === this.clay.propId) return;
     this.clay.propId = id;
     this.clay.userPicked = true;
-    if (this.clayPreview) this.clayPreview.setProp(id, this.clay.primary, this.clay.accent, { animate: true });
+    if (this.clayPreview) {
+      this.clayPreview.setMatch({ recommended: this.clay.recommended, confidence: this.clay.confidence, userPicked: true });
+      this.clayPreview.setProp(id, this.clay.primary, this.clay.accent, { animate: true });
+    }
     this._updateGuide();
   }
 
@@ -1407,7 +1429,11 @@ export class CameraCapture {
       tip = this._tapHint || (this.tap ? 'Selected! Cutting out...' : 'Tap the object to cut out');
     } else if (stage === 'preview') {
       // v9.0: 1-photo cutout → clay match (easy English: "Clay Match!" / "Tap a shape")
-      if (this.clay && this.shots.length === 0 && this._cutHasObject()) tip = 'Clay Match! Tap a shape';
+      // v9.1 (Andrew): low-confidence guess → honest "Not sure · Pick a shape" instead of a confident claim
+      if (this.clay && this.shots.length === 0 && this._cutHasObject()) {
+        const low = this.clay.confidence < LOW_CONFIDENCE && !this.clay.userPicked;
+        tip = low ? 'Not sure · Pick a shape' : 'Clay Match! Tap a shape';
+      }
       // v8.7: empty cutout → short easy-English prompt instead of the brush hint
       else if (!this._cutHasObject()) tip = 'Draw or tap an object first';
       else if (this.brush) tip = (this.brush === 'add' ? 'Brush on the photo to add' : 'Brush on the photo to erase');
@@ -1498,7 +1524,9 @@ export class CameraCapture {
         flow: this.overlay ? this.overlay.dataset.flow || null : null,
         propId: this.clay.propId, recommended: this.clay.recommended, userPicked: !!this.clay.userPicked,
         primary: this.clay.primary, accent: this.clay.accent, scale: this.clay.scale,
-        confidence: this.clay.confidence, accentSource: this.clay.accentSource,
+        rawPrimary: this.clay.rawPrimary || null, contrast: this.clay.contrast || null,
+        confidence: this.clay.confidence, lowConfidence: !!this.clay.lowConfidence, lowThreshold: LOW_CONFIDENCE,
+        accentSource: this.clay.accentSource,
         features: this.clay.features, ranking: this.clay.ranking,
         preview: this.clayPreview ? this.clayPreview.getDebug() : null,
         source: this.clayPreview && this.clayPreview.sourceCanvas ? this.clayPreview.sourceCanvas : null,
