@@ -1,13 +1,54 @@
-# 클레이 버디 — v9.0 (고퀄 매트 클레이 소품 라이브러리 12종 · 사진 1장 → 대표색 2색 + 실루엣 매칭 → 클레이 융합)
+# 클레이 버디 — v9.1 (교차검수 P0 수정: Evolve with this 원자적 저장 · 소품 실표면 밀착 접지 + 얼굴 가림 방지 · 저신뢰 매칭 안내 + 대비 보정 · 별/잎 베벨·노멀·조명)
 
 무광 클레이 생명체가 사진으로 가져온 물건을 삼키며 진화하는 3D 토이. **펫은 말을 못 하지만(대사 없음) 게임 UI·안내·라벨은 쉬운 영어로 친절하게** 안내한다.
-**브랜치:** `chips/v9.0` (`chips/v8.8` `1063887`에서 분기 — `main` `cf2d4cb` · `chips/v7.1` · `andrew/v7.1` · `mash/v7.1` · `chips/v8-glb` · `chips/v8.1` ~ `chips/v8.8` 보호 브랜치 전부 그대로)
-**프리뷰 URL:** https://nameless-pet-demo-git-chips-v90-billyxbilly.vercel.app/ (브랜치 `chips/v9.0` → Vercel 슬러그 `chips-v90`)
-**클레이 라이브러리 12종 검수 화면:** https://nameless-pet-demo-git-chips-v90-billyxbilly.vercel.app/?claylib=preview
-**이전(v8.8):** https://nameless-pet-demo-git-chips-v88-billyxbilly.vercel.app/
+**브랜치:** `chips/v9.1` (`chips/v9.0` `d8e138f`에서 분기 — `main` `cf2d4cb` · `chips/v7.1` · `andrew/v7.1` · `mash/v7.1` · `chips/v8-glb` · `chips/v8.1` ~ `chips/v8.8` · `chips/v9.0` 보호 브랜치 전부 그대로)
+**프리뷰 URL:** https://nameless-pet-demo-git-chips-v91-billyxbilly.vercel.app/ (브랜치 `chips/v9.1` → Vercel 슬러그 `chips-v91`)
+**클레이 라이브러리 12종 검수 화면:** https://nameless-pet-demo-git-chips-v91-billyxbilly.vercel.app/?claylib=preview
+**이전(v9.0):** https://nameless-pet-demo-git-chips-v90-billyxbilly.vercel.app/
 **라이브(v7):** https://nameless-pet-demo.vercel.app/ (서버비 0원 · 전부 온디바이스)
 
-## v9.0에서 바뀐 것 — 각진 복셀 대신 "고퀄 매트 클레이 소품 라이브러리 + 사진 대표색 매핑(클레이 융합)"
+## v9.1에서 바뀐 것 — 앤드류 `v9.0` 교차검수 우선 수정 3건 + 매쉬 피벗 검수 기준
+
+앤드류 `v9.0` 교차검수(우선 수정 3건)와 매쉬 피벗 기준(얼굴 가림 방지 · 본체색 대비 · 흡수 일관성)을 `chips/v9.1`에 반영했다. `main` 등 보호 브랜치 변경 없음, `chips/v9.1`만 push, 0원·온디바이스 그대로. `.glb` 모델 파일은 손대지 않았다(내일 순정 3종 추출 대기).
+
+### 1) [P0] `Evolve with this` 원자적 저장 & 관찰 상태 경합 수정 (`src/app.js`, `src/pet.js`)
+- **원인:** `clayEvolveWith`가 아이템을 먼저 `absorbed`로 표시하고 `genome`은 `pet.startEvolve`의 0.42 s 스왑 순간에야 바꿨다. 그 사이 `saveSoon`(400 ms)·`pagehide` 저장이 겹치면 **아이템은 consumed인데 genome은 이전 단계**로 저장돼 새로고침 후 아이템만 사라졌다. 또 `Evolve with this`는 `body.observed = true`만 직접 켜서 관찰 이력·뇌 알림을 건너뛰었다.
+- **수정 — `absorbIntoPet(target, {via})` 하나로 통합:** 관찰(`observed` + `brain.notify('observed')` + 관찰 로그) → 아이템 `absorbed`/`consumed` → `pet.commitEvolve(nextGenome)`(genome·features·stage·ancestors를 **그 자리에서** 갱신, 스왑은 0.42 s 연출만) → **`saveState()` 1회 즉시**(대기 중 debounce 취소)를 **한 번의 동기 상태 갱신**으로 묶었다. `Evolve` 버튼 경로도 같은 함수를 쓴다. `updateAbsorbFx` 완료·`onEvolved`의 추가 저장 제거.
+- **관찰 이력 일관화:** `observedTotal` + `observationLog`(최근 24건, `via: 'gaze' | 'clay-evolve' | 'evolve-button'`)를 `getState()`에 노출하고 저장/복원에도 포함(`data.obs`).
+- **검증(프리뷰):** `_clayEvolveWith` 직후(프레임 진행 전) `saveCount +1`, 저장본 `genomeStage 1 · features ['crown'] · spec consumed=true·observed=true·absorbed=true` 동시 확인 = `sync atomic OK`. **애니메이션 도중 새로고침 0 / 0.12 / 0.30 / 0.45 / 0.66 s** 5회 모두 `stage 1 · feature 유지 · attached 동일 · 아이템 consumed` 복원(5/5 OK). `Evolve` 버튼 경로도 저장 `+1` → 0.12 s 새로고침 복원 OK. 커밋 전 460 ms 창(아이템만 떨어짐) 새로고침은 `stage 0 · 아이템 바닥에 미소비로 유지` = 손실 없음.
+
+### 2) 소품 부착면 떠 보임 해소(정확 접지 + 실표면 밀착) & `Leaf` 얼굴 가림 방지 (`src/clayProps.js`, `src/genome.js`)
+- **원인 1 — AABB 패딩:** `Box3.setFromObject`는 회전한 부품의 *로컬 박스 꼭짓점*을 변환해 실제 모양보다 큰 상자를 만든다 → 바닥을 `min.y=0`으로 정규화해도 실제 최저 정점은 +0.03~0.10 위. **원인 2 — 부위별 `embed`(0.05~0.16)가 소품 로컬 단위**라 소켓 스케일(~0.3)을 곱하면 0.01 수준으로 줄어 사실상 안 박혔다. **원인 3 — 평평한 바닥 + 둥근 머리**라 가장자리(림)가 떠 있었다.
+- **정확 접지 `tightBox3()`:** 서브트리 모든 정점을 행렬로 직접 변환해 최소/최대를 잰다(회전 포함). `buildClayProp` 정규화와 `buildClayAttach` 회전 후 중심·바닥을 이 값으로 계산 → **12종 전부 `localMinY 0` (최대 |오차| 0)**.
+- **실표면 시팅 `seatClayNode()`:** 부착물의 하단 30% 접촉 정점들이 **소켓 법선(−n) 방향으로 실제 몸체 메시에 레이캐스트**한 간격을 재서, 최악 접촉 간격이 `−0.015`(월드 유닛, 살짝 눌린 클레이)이 되도록 홀더를 −n으로 이동한다. 오버행(몸통 옆면·어깨에 닿는 히트)은 법선 정렬(`dot ≥ 0.45`)과 낙차(`< 0.13·W`)로 제외하고, 함몰은 소품 높이의 50%로 제한. 헤드 스케일 캡은 `min(refDim·0.30, W·0.30)`으로 줄여 왕관이 머리 모서리를 넘지 않게 했다. glb 3종 + 절차 몸체 모두 적용.
+- **얼굴 가림 방지:** 헤드 소켓을 **얼굴 평면 뒤 `faceZ − 0.24·W` · |x| ≤ `0.30·W` · 눈높이 + `0.10·W`** 로 클램프(소켓 법선도 위쪽 80%로 세움)하고, 시팅 후 부착물 정점이 얼굴 보호 박스(눈·입 영역 + `z ≥ faceZ−0.06·W`)에 들어오면 눈선 위로 들어올리는 가드(`guardLift`, 실측 전 케이스 0). `FaceRig` 앵커는 부착물을 붙이기 **전** 깨끗한 몸체에서 먼저 계산하도록 순서를 바꿨다.
+- **검증(프리뷰, 3종 펫 × 5종 소품 = 15조합):** 최악 접촉 간격 **−0.0150 ~ +0.0079** (v9.0 같은 지표: crown +0.1104 · flower +0.1145 · leaf +0.1376 · star +0.1392 · mug +0.1321 → 모두 ≤ 0.008). `seatGapBefore→seatGap` 예: Pebble+Leaf `+0.1376 → −0.0139`, Pebble+Flower `+0.1145 → −0.0150`, Pebble+Crown `+0.1104 → +0.0079`(50% 함몰 상한). 얼굴 가림: 카메라 10방향(방위 −50°~+50° × 높이 2단)에서 눈·입 앵커 3점 + 5×5 얼굴 격자 = **280광선/조합, 15조합 4,200광선 전부 가림 0**.
+
+### 3) 저신뢰 매칭 UX + 배경/그림자 찌꺼기 억제 + 본체색 대비 보정 + 별/잎 베벨·노멀·조명 (`src/clayMatcher.js`, `src/clayPreview.js`, `src/camera.js`, `src/clayProps.js`)
+- **저신뢰 안내(`LOW_CONFIDENCE = 0.25`):** `confidence < 0.25`이면 추천을 단정하지 않는다 — 피커 부제·스캔 팁 **`Not sure · Pick a shape`**, 메타 칩에서 `· best fit` 제거(`Flower`만), 초록 `Best` 점·`best` 클래스 숨김. 사용자가 모양을 탭하면(`userPicked`) 곧바로 `Tap a shape`/`· best fit` 규칙으로 돌아간다.
+- **대표색 정확도:** 팔레트 투표에서 알파 `<170`(페더/헤일로) 제외, **컷 외곽 1px 이웃이 투명한 픽셀 가중 0.35**, 어둡고 무채색인 그림자/외곽 찌꺼기(`s<0.10 & l<0.34`) 가중 0.22, 밝은 무채색 배경 잔여(`s<0.08 & l>0.88`) 가중 0.25.
+- **본체색 대비 보정(매쉬 기준):** OKLab 색차(`srgbToOklab`·`oklabDelta`)로 대표색과 현재 펫 몸색(`genome.color`)을 비교해 **ΔE < 0.13**이면 명도(몸색 반대 방향)·채도·명도를 단계적으로 올려 **가장 먼저 ΔE ≥ 0.14에 닿는 값**으로 보정(`ensureBodyContrast`). 예: 합성 파란 머그 `#86a0cb` on Pebble `#8A9EB0` → ΔE 0.0391 → **`#b9cbea` ΔE 0.1498**, Green Block `#A3AF97` → `#6991ca` ΔE 0.1504, 이미 먼 색(빨간 머그·Seed)은 무변경.
+- **별/잎 질감:** `puffExtrude`가 `ExtrudeGeometry`(비인덱스)의 면 노멀을 **위치 용접(면적 가중)** 해 베벨 층 사이 평평한 패싯을 없앴다(`weldSmoothNormals`). `star` bevel `0.155→0.175`·`bevelSize 0.125`·`bevelSegments 16`·`curveSegments 18`, `leaf` `bevelThickness 0.155`·`bevelSize 0.115`·`bevelSegments 16`·`curveSegments 36`, 두 소품 재질 `roughness 0.88 · envMapIntensity 0.88 · bumpScale 0.026`으로 반사 완화(다른 10종은 0.84/1.0 유지). 12종 합계 **152,480 tris**(star 6,084→15,044 · leaf 14,088→18,952).
+
+### 4) 버전 표기·회귀 검증 (`index.html`, `src/app.js`, `src/claylib_preview.js`)
+- `<title>Clay Buddy · v9.1</title>` · `versionTag '9.1'` · 저장 `v '9.1'` · `?claylib=preview` 제목 `Clay Buddy · v9.1 · Clay Library`.
+
+### v9.1 검증 요약 (프리뷰 URL — 데스크톱 1280×800(라이브러리 1600×1000) · 모바일 390×844)
+- `npm run build` 성공. 프리뷰 **HTTP 200**, `title Clay Buddy · v9.1`, `versionTag 9.1`, 콘솔 에러 **0** · pageerror **0** · 4xx/5xx **0**(전 스테이지 합산), 가로 오버플로 0(클레이 라이브러리·데스크톱·모바일).
+- **회귀:** `?claylib=preview` 12종 `localMinY 0` · roughness 0.80~0.88 · metalness 0 · bump true, 라벨 뷰포트 안. `Clay Match!` 12종 알약 교체 12/12(추천 유지). `Save clay item` → 방에 클레이 토이, `Evolve with this` → `Clay item · Mug` 배지·`itemConsumed`·`primaryMatches`·스쿼시&바운드 정착. 저장/복원 `persistence.equal true`(데스크톱·모바일), 새로고침 후 `v 9.1`. 레거시 복셀 경로(`clay=null` → Flat/Normal/Plump + `Finish (1 photo)`) 그대로 동작(`single` 7,940 복셀). 모바일 겹침 0px²·전 셀 뷰포트 안·12/12 교체·진화·복원 OK.
+- **산출물 `downloads/nameless-pet-demo-v9.1/`:** `01-grounding-leaf-flower-crown.png`(Pebble+Crown/Flower/Leaf 접촉 간격 before→after·seatGapMin·clamped·guardLift·occlusion 수치) · `02-no-face-occlusion.png`(Leaf on Pebble/Blocky/Seed, 가림 0/280광선) · `03-low-conf-picker.png`(합성 파란 머그 → `Not sure · Pick a shape`, Best 없음, 대비 보정 `#86a0cb→#b9cbea`) · `04-evolve-atomic-reload.png`(진화 직후/새로고침 후 + 타임라인 경합 표) · `05-star-leaf-closeup.png`(v9.0 vs v9.1 별·잎 클로즈업) · `verify-report.json` · `raw/`(claylib-1600 · desk/mob 스크린샷 · ground/occl 컷 · evolve-before/after 등).
+
+### 정직한 한계 (v9.1)
+- **평평한 바닥 + 둥근 머리**의 기하 한계로, 넓은 소품(Crown 등)은 림 접촉을 맞추려면 높이의 ~42~50%가 클레이에 박힌다(함몰 50% 상한). 그래서 v9.0보다 왕관·꽃 등이 "머리에 눌린" 모습으로 보일 수 있다 — 떠 보임을 없앤 대가다.
+- 밀착 수치는 **레이캐스트 접촉 정점 기준**(법선 정렬 ≥0.45, 낙차 <0.13W 로 오버행 제외)이다. 몸 밖으로 넘치는 정점은 간격 계산에서 빠진다.
+- 얼굴 가림 검증은 **헤드 슬롯 5종 소품 × 3종 펫**의 정지 자세·10 카메라 방향 기준이다. 측면·뒷면 슬롯(2·3번째 진화)과 실기기·실물 사진은 미검증.
+- 저신뢰 임계 0.25는 `top.score − second.score`(score=exp(−1.8·distance)) 기준 경험값이고, 실루엣 휴리스틱 자체는 여전히 분류기가 아니다(파란 머그 → Flower/Mug 0.037 vs 0.0375, confidence 0.001 → 저신뢰 안내).
+- 4,200광선 가림 테스트·시팅 레이캐스트는 헤드리스 SwiftShader 기준이며, 실기기 성능(빌드 시 레이캐스트 ~160회/소품)은 미측정.
+- `05-star-leaf-closeup.png`의 v9.0 컷은 `downloads/nameless-pet-demo-v9.0/01-clay-library-12.png`의 같은 진열 크롭이다.
+
+---
+
+## (이전) v9.0에서 바뀐 것 — 각진 복셀 대신 "고퀄 매트 클레이 소품 라이브러리 + 사진 대표색 매핑(클레이 융합)"
 
 우영님 2027-01-02 22:03: `"뭔가 더 이상해지고 있는것같은데. 아예 고퀄로 가면 비용이 발생하나? 캐릭터 그래픽을? 클레이 펫 개념 도입하고, 클레이 특성상 주변 물건과 더 잘 합해지고."` → 제안(① 기본 펫 고퀄 클레이 3종 + ② 미리 만든 고퀄 클레이 소품 라이브러리 + 색 추출)에 `"오케"` 확정. **0원·온디바이스** 그대로, 질감·곡선·톤이 `.glb` 클레이 펫과 100% 어울리는 매끈한 클레이 소품을 사진 1장으로 매칭한다.
 
