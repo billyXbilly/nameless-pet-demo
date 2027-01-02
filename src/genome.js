@@ -160,7 +160,7 @@ function featureHolder(anchor, alignAxis = 'y') {
    toward warm ivory and its saturation/lightness clamped so the caps, rims and pads sit in the same soft
    matte family as the brightened `.glb` clay instead of popping out as dark, saturated plastic. */
 const _ivoryCol = new THREE.Color('#E7DCC8');   // v8.1 warm cream clay (was stark near-white #EDE4D5)
-function pastelize(c, mix = 0.34, maxS = 0.27, minL = 0.52, maxL = 0.84) {
+function pastelize(c, mix = 0.44, maxS = 0.23, minL = 0.56, maxL = 0.86) {
   const o = c.clone().lerp(_ivoryCol, mix);
   const hsl = { h: 0, s: 0, l: 0 };
   o.getHSL(hsl);
@@ -173,9 +173,11 @@ function buildFeature(f, kd, kindIdx, i) {
   if (!kd.anchors[slot]) return null;
   const anchor = kd.anchors[slot];
   const raw = new THREE.Color(f.color || (f.colors && f.colors[0]) || '#C9A98C');
-  const soft = pastelize(raw, 0.38);
+  // v8.4 (Mash P1 #4): pull the attachment colour further toward the warm ivory clay family (less
+  // saturated / lighter) so a bright scanned toy never pops out of the matte pastel body.
+  const soft = pastelize(raw, 0.46);
   const softHex = '#' + soft.getHexString();
-  const darkHex = '#' + pastelize(raw, 0.22, 0.24, 0.42).multiplyScalar(0.90).getHexString();
+  const darkHex = '#' + pastelize(raw, 0.30, 0.20, 0.46).multiplyScalar(0.92).getHexString();
   const ivory = IVORY;
   // v7.1: attachments are sized from the body's real extents (v7 scaled them from height only, so the flat
   // blue pebble got 0.7× features that read as tiny thin plates). Now every attachment is a chunky clay piece.
@@ -207,8 +209,8 @@ function buildFeature(f, kd, kindIdx, i) {
     // GREEN BLOCK: thick terracotta-style lid + knob sitting on the monolith crown (master sheet row 3)
     holder = featureHolder(anchor, 'y');
     holder.position.addScaledVector(anchor.normal, -0.028);
-    const lidMat = matteMat({ color: '#' + pastelize(raw.clone().lerp(new THREE.Color('#CE8C64'), 0.55), 0.20).getHexString() });
-    const knobMat = matteMat({ color: '#' + pastelize(new THREE.Color('#E7DCC8').lerp(raw, 0.16), 0, 0.2, 0.5, 0.81).getHexString() });
+    const lidMat = matteMat({ color: '#' + pastelize(raw.clone().lerp(new THREE.Color('#D7A07E'), 0.35), 0.40, 0.20, 0.58, 0.84).getHexString() });
+    const knobMat = matteMat({ color: '#' + pastelize(new THREE.Color('#E7DCC8').lerp(raw, 0.14), 0.2, 0.2, 0.56, 0.84).getHexString() });
     const lidR = W * 0.265;
     const lid = new THREE.Mesh(new THREE.SphereGeometry(lidR, 32, 18, 0, Math.PI * 2, 0, Math.PI * 0.52), lidMat);
     lid.scale.set(1, 0.42, 1); lid.position.y = 0.012; holder.add(lid); meshes.push(lid);
@@ -290,13 +292,13 @@ function buildFeature(f, kd, kindIdx, i) {
 
   for (const m of meshes) {
     m.castShadow = true; m.receiveShadow = true;
-    // same matte-clay PBR family as the `.glb` bodies (matte roughness, studio env response)
+    // same matte-clay PBR family as the `.glb` bodies (matte roughness, soft studio env response)
     const mats = Array.isArray(m.material) ? m.material : [m.material];
     for (const mt of mats) {
       if (!mt) continue;
-      mt.roughness = 0.95;
+      mt.roughness = 0.97;
       mt.metalness = 0;
-      mt.envMapIntensity = 0.9;
+      mt.envMapIntensity = 0.82; // v8.4: was 0.9 → less sheen, closer to the matte clay body
     }
   }
   return {
@@ -338,12 +340,28 @@ function buildGlbCreature(genome, idx) {
 
   // evolution attachments: sized from the .glb's real extents, placed on its real surface (ray anchors)
   const kdGlb = { width: model.dims.width, depth: model.dims.depth, height: model.dims.height, anchors: model.anchors };
+  // v8.4 (Mash P1 #4): scale cap — an attachment may never grow past ~1/3 of the body's largest side,
+  // and a head piece must stay narrower than 40% of the body width (side pieces ≤45% of body height).
+  // This keeps the lid on the tall Blocky crown (was 45% of the body's largest side, covering the pet)
+  // and trims the Pebble flank pad to sit in proportion.
+  const refDim = Math.max(model.dims.width, model.dims.height, model.dims.depth);
+  const capForSlot = {
+    head: Math.min(refDim * 0.34, model.dims.width * 0.40),
+    side: Math.min(refDim * 0.34, model.dims.height * 0.45),
+    back: refDim * 0.30,
+  };
   const features = [];
   for (const f of genome.features || []) {
     const node = buildFeature(f, kdGlb, idx, features.length);
     if (!node) continue;
-    const fs = (spec.featureScale || {})[f.slot] || 1;
-    if (fs !== 1) node.holder.scale.setScalar(fs);
+    let fs = (spec.featureScale || {})[f.slot] || 1;
+    node.holder.updateWorldMatrix(true, true);
+    const fsize = new THREE.Box3().setFromObject(node.holder).getSize(new THREE.Vector3());
+    const fMax = Math.max(fsize.x, fsize.y, fsize.z);
+    const cap = capForSlot[f.slot] || refDim * 0.34;
+    if (fMax * fs > cap) fs = cap / Math.max(1e-4, fMax);
+    node.appliedScale = +fs.toFixed(3);
+    if (Math.abs(fs - 1) > 1e-4) node.holder.scale.setScalar(fs);
     features.push(node);
   }
   for (let i = 0; i < features.length; i++) {

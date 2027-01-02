@@ -177,6 +177,18 @@ body.in-battle #btn-battle-home { opacity: 1; pointer-events: auto; transform: t
   pointer-events: none; white-space: nowrap;
 }
 .hint.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+/* v8.4 (Mash P0 #2): short completion call-out when an evolution finishes ("Evolved!") */
+.hint.evolved {
+  background: rgba(255, 242, 208, 0.97); border-color: rgba(255, 190, 100, 0.95); color: #8a4b12;
+  font-weight: 800; font-size: 14.5px;
+  box-shadow: 0 8px 20px rgba(150, 110, 40, 0.22), 0 0 0 3px rgba(255, 214, 140, 0.38);
+  animation: hintPop 0.5s var(--ease-out);
+}
+@keyframes hintPop {
+  0% { transform: translateX(-50%) translateY(4px) scale(0.82); }
+  55% { transform: translateX(-50%) translateY(-3px) scale(1.08); }
+  100% { transform: translateX(-50%) translateY(0) scale(1); }
+}
 
 /* ================================================================ bottom dock — soft clay capsule with labels */
 .dock {
@@ -514,14 +526,14 @@ body.op-selected .op-hint { opacity: 0; transform: translateX(-50%) translateY(1
 
 /* ================================================================ battle HP (no numbers) + name tags + winner */
 #battle-hp {
-  position: fixed; top: calc(env(safe-area-inset-top, 0px) + 22px); left: 50%;
+  position: fixed; top: calc(env(safe-area-inset-top, 0px) + 56px); left: 50%;
   transform: translateX(-50%) translateY(-8px); width: min(600px, 62vw);
   display: flex; gap: 14px; z-index: 6; pointer-events: none; opacity: 0;
   transition: opacity 0.35s ease, transform 0.35s ease;
 }
 body.in-battle #battle-hp { opacity: 1; transform: translateX(-50%) translateY(0); }
 @media (max-width: 640px) {
-  body.in-battle #battle-hp { top: calc(env(safe-area-inset-top, 0px) + 56px); width: min(76vw, 320px); }
+  body.in-battle #battle-hp { width: min(76vw, 320px); }
 }
 .hp-col { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .hp-name {
@@ -531,14 +543,17 @@ body.in-battle #battle-hp { opacity: 1; transform: translateX(-50%) translateY(0
 .hp-me .hp-name { text-align: left; color: #8a5210; }
 .hp-foe .hp-name { text-align: right; color: #3f57a0; }
 .hp-col.lose .hp-name { opacity: 0.45; }
-.hp-track { position: relative; flex: 1; height: 11px; border-radius: 999px; background: rgba(70, 58, 46, 0.09); box-shadow: inset 0 1px 2px rgba(80, 60, 40, 0.14); overflow: hidden; }
+/* v8.4 (Andrew/Mash P0 #1): `flex: 1` in this column flex box collapsed the track to 0px height.
+   `flex: 0 0 11px` pins it to 11px; a slightly stronger track + hairline rim reads clearly on cream. */
+.hp-track { position: relative; flex: 0 0 11px; height: 11px; border-radius: 999px; background: rgba(70, 58, 46, 0.17); box-shadow: inset 0 1px 2px rgba(80, 60, 40, 0.24), 0 0 0 1px rgba(90, 72, 52, 0.20); overflow: hidden; }
+.hp-fill { box-shadow: inset 0 -2px 2px rgba(120, 70, 10, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.45); }
 .hp-fill, .hp-flash { position: absolute; top: 0; bottom: 0; left: 0; width: 100%; border-radius: 999px; }
 .hp-me .hp-fill { background: linear-gradient(90deg, #ffc766, #ff9b3a); }
 .hp-foe .hp-fill { left: auto; right: 0; background: linear-gradient(270deg, #a9c5ff, #6f93ee); }
 .hp-flash { background: #ffffff; opacity: 0; }
 /* v8.3: winner call-out ("Pebble wins!") — clear easy English, sits right under the HP bars */
 .battle-winner {
-  position: fixed; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 66px);
+  position: fixed; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 100px);
   transform: translateX(-50%) translateY(-6px) scale(0.92); opacity: 0; pointer-events: none; z-index: 7;
   padding: 9px 20px; border-radius: 999px; white-space: nowrap;
   background: rgba(255, 246, 224, 0.96); border: 1px solid rgba(255, 196, 110, 0.95);
@@ -548,7 +563,7 @@ body.in-battle #battle-hp { opacity: 1; transform: translateX(-50%) translateY(0
 }
 body.in-battle .battle-winner.show { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
 @media (max-width: 640px) {
-  .battle-winner { top: calc(env(safe-area-inset-top, 0px) + 100px); font-size: 15.5px; padding: 8px 18px; }
+  .battle-winner { font-size: 15.5px; padding: 8px 18px; }
 }
 
 /* ================================================================ WebGL fallback */

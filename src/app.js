@@ -190,6 +190,14 @@ const pet = new Pet({
       updateUI();
       saveSoon();
     },
+    // v8.4 (Mash P0 #2): the growth beat ended — show a clear "Evolved!" call-out for a short beat,
+    // then hand the hint back to the normal next-step guidance (\Tap Evolve to grow!\ / \All grown up!\).
+    onEvolveDone: () => {
+      evolvedUntil = performance.now() + 2000;
+      updateUI();
+      clearTimeout(evolveHintTimer);
+      evolveHintTimer = setTimeout(() => { evolvedUntil = 0; updateUI(); }, 2050);
+    },
   },
 });
 pet.getCameraPos = () => camera.position.clone();
@@ -503,7 +511,7 @@ function startAbsorbFx(targets = null) {
   // v8.3: absorb ONLY the toys chosen for this Evolve (one observed toy) — other toys stay on the floor.
   const list = Array.isArray(targets) ? targets : physics.bodies.filter((b) => !b.consumed);
   absorbFx = {
-    t: 0, dur: 1.15,
+    t: 0, dur: 0.5, // v8.4: the toy is absorbed into the pet by the swap beat (~0.42 s) so it never covers the new look
     items: list.map((b, i) => {
       b.sleeping = true;
       b.vel.set(0, 0, 0);
@@ -1212,14 +1220,18 @@ function updateObjectDrag(dt) {
 /* ------------------------------------------------------------------ UI refresh */
 const hintEl = document.getElementById('hint');
 let lastHintText = '';
+let evolvedUntil = 0;
+let evolveHintTimer = 0;
 function updateHint(ready) {
   if (!hintEl) return;
   let txt = '';
+  const now = performance.now();
   if (!battle.active && !openingActive) {
     if (pet.state === 'evolveCharge') txt = 'Growing...';
+    else if (now < evolvedUntil) txt = 'Evolved!';
     else if (ready) txt = 'Tap Evolve to grow!';
     else if ((pet.genome.stage || 0) >= 3) txt = 'All grown up! Try Battle';
-    else if (physics.bodies.length === 0) txt = 'Tap Scan to add a toy';
+    else if (!physics.bodies.some((b) => !b.consumed)) txt = 'Tap Scan to add a toy';
     else if (observedBodies().length === 0) txt = 'Your buddy is looking at the toy...';
   }
   if (txt !== lastHintText) {
@@ -1227,6 +1239,7 @@ function updateHint(ready) {
     hintEl.textContent = txt;
     hintEl.classList.toggle('show', !!txt);
   }
+  hintEl.classList.toggle('evolved', txt === 'Evolved!');
 }
 function updateUI() {
   const hasAncestors = pet.ancestors.length > 0;
@@ -1322,7 +1335,7 @@ function saveState() {
       },
     }));
     const data = {
-      version: 7, v: '8.3', chosen, lastSeenAt: Date.now(), generation, stage,
+      version: 7, v: '8.4', chosen, lastSeenAt: Date.now(), generation, stage,
       pet: { pos: { x: pet.pos.x, z: pet.pos.z }, yaw: pet.yaw, brain: pet.brain.getState() },
       genome: serializeGenome(pet.genome),
       ancestors: pet.ancestors.map(serializeGenome),
@@ -1504,7 +1517,7 @@ window.__namelessPet = {
     const c = pet.creature;
     return {
       version: 7,
-      versionTag: '8.3',
+      versionTag: '8.4',
       glb: {
         models: Object.keys(GLB_KINDS).map((k) => {
           const e = glbEntry(Number(k)) || {};

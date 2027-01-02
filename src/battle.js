@@ -7,13 +7,13 @@ import { matteMat } from './clay.js';
 import { registerCanvasRedraw } from './utils.js';
 
 /* ==================================================================
-   1:1 sumo battle — long back-and-forth (≥ 15 s), grotesque splatter twist.
+   1:1 sumo battle — back-and-forth sumo, grotesque splatter twist.
    · early: ring cushion keeps both in the ring while they push, dash, dodge, counter, tumble
-   · late (~14 s): the ring slowly shrinks until someone is shoved off
+   · late (~10.5 s, v8.4): the ring slowly shrinks until someone is shoved off; HP also runs out
    · strong hits: hit-stop, camera shake, heavy thud, soft clay chips + star sparkles + dust puffs
      (v8.1: the old crimson gore was toned down to cute pastel clay crumbs & blush marks)
    · knockout: big recoil, particles, X / unfocused eyes, sprawled on the white floor
-   No HP bars, no words — the stains and dents ARE the fight's trace.
+   HP bars + name tags + winner call-out live in the DOM overlay (app.js) — the pet itself still never speaks.
 ================================================================== */
 const PLATFORM_Y = 0.1;
 const PLATFORM_R = 2.5;
@@ -21,13 +21,18 @@ const RING_R = 2.42;
 const K = 170, C = 11;
 
 const CFG = {
-  ringShrinkStart: 16,
-  ringShrinkRate: 0.08,
-  ringMin: 0.9,
+  // v8.4 (Mash P1 #5): snappier round — early ring phase ~10.5 s (was 16 s), faster shrink, heavier hits,
+  // so a whole round from Battle tap to winner call-out lands around 14–17 s at 60 fps.
+  ringShrinkStart: 10.5,
+  ringShrinkRate: 0.15,
+  ringMin: 0.8,
   dashDur: 0.27,
   windupMin: 0.15,
   windupMax: 0.26,
-  hardTimeout: 50,
+  hardTimeout: 26,
+  hpFloorTime: 10.5,     // hit points cannot reach 0 before the early back-and-forth is over
+  damageScale: 1.85,     // heavier hits (same hit-stop feel) so HP actually runs out around the ring phase
+  bumpScale: 1.4,
 };
 
 function makeFighterVisual(genome) {
@@ -374,8 +379,8 @@ export class SumoBattle {
     if (!f) return;
     const before = f.hp;
     f.hp = Math.max(0, f.hp - amt);
-    // keep the knock-out from coming before the early ring phase is over (~15 s of back-and-forth)
-    if (this.state === 'fight' && this.time < 15.2 && f.hp < 3) f.hp = 3;
+    // keep the knock-out from coming before the early ring phase is over (~10.5 s of back-and-forth)
+    if (this.state === 'fight' && this.time < CFG.hpFloorTime && f.hp < 3) f.hp = 3;
     if (f.hp < before) {
       f.hpFlash = 1;
       this.hpFlashDisp[f === this.player ? 'p' : 'o'] = 1;
@@ -716,7 +721,7 @@ export class SumoBattle {
     }
 
     // textless HP bar running out (only after the early ring phase) → knock-out
-    if (this.state === 'fight' && time >= 15.2) {
+    if (this.state === 'fight' && time >= CFG.hpFloorTime) {
       for (const f of this.fighters) {
         if (f.falling) continue;
         if (f.hp <= 0) {
@@ -769,7 +774,7 @@ export class SumoBattle {
 
   _registerHit(attacker, defender, pos, power, nx, nz, heavy) {
     defender.damage += 1;
-    this._damage(defender, heavy ? 5.6 + 3.8 * power : 2.2 + 1.6 * power);
+    this._damage(defender, (heavy ? 5.6 + 3.8 * power : 2.2 + 1.6 * power) * CFG.damageScale);
     defender.hitFlash = 0.22;
     defender.dent = Math.min(0.32, defender.dent + 0.05 + 0.02 * power);
     defender.dentSeed = Math.random() * TAU;
@@ -831,7 +836,7 @@ export class SumoBattle {
       if (aDash && bDash) {
         this._knock(a, -nx, -nz, 2.3); this._knock(b, nx, nz, 2.3);
         this._registerHit(a, b, impactPos, 0.9, nx, nz, true);
-        this._damage(a, 6.4);
+        this._damage(a, 6.4 * CFG.damageScale);
         this._addStain(a, 1);
         a.state = 'tumble'; a.stateT = 0; a.tumbleT = 0.4;
         b.state = 'tumble'; b.stateT = 0; b.tumbleT = 0.4;
@@ -874,8 +879,8 @@ export class SumoBattle {
     if (approach > 1.1 && a.bumpCd <= 0) {
       a.bumpCd = 0.32; b.bumpCd = 0.32;
       const strength = clamp(approach / 4, 0.25, 1.1);
-      this._damage(a, 0.4 + 0.7 * strength);
-      this._damage(b, 0.4 + 0.7 * strength);
+      this._damage(a, (0.4 + 0.7 * strength) * CFG.bumpScale);
+      this._damage(b, (0.4 + 0.7 * strength) * CFG.bumpScale);
       a.squashVel -= 1.4 * strength; b.squashVel -= 1.4 * strength;
       this.audio.play('hit', { strength: 0.55 + strength * 0.4, pitch: 0.65 + Math.random() * 0.4 });
       this.effects.burst(impactPos, { count: 4, colors: ['#fff1c8', '#ffd28a'], speed: 1.0, up: 0.9, size: 0.32, life: 0.35, spread: 0.1 });

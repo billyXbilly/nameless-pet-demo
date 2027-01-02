@@ -522,6 +522,8 @@ export class Pet {
       this._evolve = null;          // clear BEFORE _setState: the guard blocks leaving evolveCharge while _evolve is set
       this.pendingGenome = null;
       if (this.state === 'evolveCharge') this._setState('idle', 0);
+      // v8.4 (Mash P0 #2): tell the UI the growth beat is over so the hint can switch to "Evolved!"
+      if (this.hooks.onEvolveDone) this.hooks.onEvolveDone(this.genome);
     }
     void k;
   }
@@ -825,7 +827,11 @@ export class Pet {
           this._zzzT -= dt;
           if (this._zzzT <= 0) {
             this._zzzT = 1.7;
-            if (this.symbols) {
+            // v8.4 (Mash P1 #3): the `.glb` creatures already draw a clean hand-drawn "z z" in their
+            // sleepy face (GlbFace). The old pixel-sprite Z's (brown boxes) duplicated it and read as broken
+            // glyphs, so they are now kept only for the procedural fallback face.
+            const faceKind = this.creature && this.creature.face ? this.creature.face.kind : null;
+            if (this.symbols && faceKind !== 'glb') {
               this.symbols.zzz(new THREE.Vector3(this.pos.x + 0.14, this.baseY + this.bodyCenterY * 2 + 0.06, this.pos.z), 1);
             }
           }

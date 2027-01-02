@@ -20,12 +20,13 @@ const PALETTE = {
 };
 
 const GRIDS = {
+  // v8.4: cream Z with a thin taupe outline (the old grid was almost all outline → a brown box)
   z: [
     'OOOOOOO',
     'OWWWWWO',
-    'OOOOWOO',
-    'OOOWOOO',
-    'OOWOOOO',
+    'OOOOWWO',
+    'OOOWWOO',
+    'OOWWOOO',
     'OWWWWWO',
     'OOOOOOO',
   ],
