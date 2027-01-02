@@ -548,11 +548,13 @@ body.in-battle #battle-hp { opacity: 1; transform: translateX(-50%) translateY(0
 .hp-col.lose .hp-name { opacity: 0.45; }
 /* v8.4 (Andrew/Mash P0 #1): `flex: 1` in this column flex box collapsed the track to 0px height.
    `flex: 0 0 11px` pins it to 11px; a slightly stronger track + hairline rim reads clearly on cream. */
-.hp-track { position: relative; flex: 0 0 11px; height: 11px; border-radius: 999px; background: rgba(70, 58, 46, 0.17); box-shadow: inset 0 1px 2px rgba(80, 60, 40, 0.24), 0 0 0 1px rgba(90, 72, 52, 0.20); overflow: hidden; }
-.hp-fill { box-shadow: inset 0 -2px 2px rgba(120, 70, 10, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.45); }
+.hp-track { position: relative; flex: 0 0 11px; height: 11px; border-radius: 999px; background: rgba(70, 58, 46, 0.26); box-shadow: inset 0 1px 3px rgba(60, 45, 30, 0.34), 0 0 0 1px rgba(80, 64, 46, 0.32); overflow: hidden; }
+.hp-fill { box-shadow: inset 0 -2px 2px rgba(80, 36, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.34); }
 .hp-fill, .hp-flash { position: absolute; top: 0; bottom: 0; left: 0; width: 100%; border-radius: 999px; }
-.hp-me .hp-fill { background: linear-gradient(90deg, #ffc766, #ff9b3a); }
-.hp-foe .hp-fill { left: auto; right: 0; background: linear-gradient(270deg, #a9c5ff, #6f93ee); }
+/* v8.8 (Mash): the pastel fills read almost white against the track — deeper coral (You) and vivid blue (Foe)
+   keep the filled amount readable on both desktop and phone */
+.hp-me .hp-fill { background: linear-gradient(90deg, #ffa23a, #f25c2a); }
+.hp-foe .hp-fill { left: auto; right: 0; background: linear-gradient(270deg, #5aa2f5, #2f5ce0); }
 .hp-flash { background: #ffffff; opacity: 0; }
 /* v8.3: winner call-out ("Pebble wins!") — clear easy English, sits right under the HP bars */
 .battle-winner {
@@ -615,6 +617,45 @@ body.in-battle .battle-winner.show { opacity: 1; transform: translateX(-50%) tra
   .cut-tools { bottom: calc(env(safe-area-inset-bottom, 0px) + 90px); gap: 5px; padding: 5px; }
   .cut-tool { font-size: 12.5px; padding: 9px 12px; }
 }
+
+/* ================================================================ v8.8 single-photo clay depth picker: Flat / Normal / Plump */
+.depth-picker {
+  position: absolute; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + 152px);
+  transform: translateX(-50%) translateY(6px); z-index: 46;
+  display: none; align-items: center; gap: 6px; padding: 6px 8px 6px 12px; border-radius: 999px;
+  background: rgba(255, 250, 240, 0.86); border: 1px solid rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.70);
+  max-width: calc(100vw - 16px); opacity: 0; transition: opacity 0.2s ease, transform 0.24s var(--ease-out);
+}
+#camera-overlay[data-stage="preview"] .depth-picker.show { display: flex; opacity: 1; transform: translateX(-50%) translateY(0); }
+.depth-label { font-size: 12px; font-weight: 800; color: #7b6b5b; letter-spacing: 0.01em; }
+.depth-opt {
+  appearance: none; -webkit-appearance: none; border: 1px solid rgba(120, 105, 88, 0.20);
+  background: rgba(255, 255, 255, 0.78); color: #4A3B32; font: inherit; font-size: 13px; font-weight: 800;
+  letter-spacing: 0.005em; line-height: 1; padding: 10px 15px; border-radius: 999px; cursor: pointer; white-space: nowrap;
+  transition: transform 0.12s ease, background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease, opacity 0.18s ease;
+}
+.depth-opt:active { transform: scale(0.93); }
+.depth-opt[data-depth="flat"] { background: #d9e6f6; color: #2f4e7c; }
+.depth-opt[data-depth="normal"] { background: #ffe4b8; color: #7a4a10; }
+.depth-opt[data-depth="plump"] { background: #ffd6cc; color: #8a3b2b; }
+.depth-opt[aria-pressed="false"] { filter: saturate(0.55); opacity: 0.62; }
+.depth-opt[aria-pressed="true"] {
+  filter: none; opacity: 1; transform: translateY(-1px) scale(1.04);
+  box-shadow: 0 0 0 3px rgba(232, 161, 60, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.70); border-color: rgba(90, 72, 52, 0.35);
+}
+#camera-overlay[data-busy="1"] .depth-opt { pointer-events: none; opacity: 0.5; }
+@media (max-width: 460px) {
+  .depth-picker { bottom: calc(env(safe-area-inset-bottom, 0px) + 146px); gap: 5px; padding: 5px 6px 5px 10px; }
+  .depth-label { font-size: 11px; }
+  .depth-opt { font-size: 12.5px; padding: 9px 12px; }
+}
+/* v8.8: "Finish (1 photo)" — only on the 1/3 · Front cutout preview (the 2/3 · Side and 3/3 · Top previews keep Done) */
+.scan-btn.finish1 { background: rgba(255, 236, 200, 0.95); color: #5b3a10; border-color: rgba(255, 255, 255, 0.5); min-width: 108px; }
+#camera-overlay[data-stage="preview"][data-first="0"] .scan-btn.finish1 { display: none !important; }
+.scan-btn.finish1:disabled, .scan-btn.finish1.disabled { opacity: 0.34; filter: grayscale(0.55); cursor: default; }
+.scan-btn.finish1:disabled:active, .scan-btn.finish1.disabled:active { transform: none; }
 
 /* ================================================================ v8.5 `?facerig=preview` — 3D face-parts engine proof scene */
 body.facerig-preview { background: #F3EFE6; overflow: hidden; }

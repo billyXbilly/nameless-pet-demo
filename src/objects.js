@@ -88,6 +88,8 @@ export function makeSpecFromResult(result, opts = {}) {
     brightness: 0.55, saturation: 0.3, foodLike: false, size: opts.size ?? 0.66,
     aiCutout: !!opts.aiCutout, cutoutMode: opts.cutoutMode || null, tapSeeded: !!opts.tapSeeded,
     material: r.material || null,
+    depthPreset: r.depthPreset || null,   // v8.8: single-photo clay depth choice (Flat / Normal / Plump)
+    depthRatio: r.depthRatio ?? null,     // measured z/y of the built single-view toy
     viewsPacked: opts.viewsPacked || null,
   };
   return {
@@ -111,7 +113,7 @@ export function makeSpecFromResult(result, opts = {}) {
 
 /** reconstruct from raw / canonical views and return a physics-ready spec */
 export function makeSpecFromViews(views, opts = {}) {
-  const result = reconstructFromViews(views, { height: opts.height ?? 0.66, res: opts.res });
+  const result = reconstructFromViews(views, { height: opts.height ?? 0.66, res: opts.res, depthPreset: opts.depthPreset });
   if (!result) return null;
   if (opts.material && result.material) result.material = { ...result.material, ...opts.material };
   // keep the 3 small canonical view rasters with the spec so the object survives a page reload

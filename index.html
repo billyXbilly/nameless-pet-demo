@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#F5EFE6" />
     <meta name="description" content="A quiet clay buddy that grows from the things you show it. It never talks — only wiggles, hops and pulls faces." />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cellipse cx='32' cy='36' rx='26' ry='16' fill='%239AA6B8'/%3E%3Ccircle cx='25' cy='34' r='2.8' fill='%23262220'/%3E%3Ccircle cx='39' cy='34' r='2.8' fill='%23262220'/%3E%3C/svg%3E" />
-    <title>Clay Buddy · v8.7</title>
+    <title>Clay Buddy · v8.8</title>
   </head>
   <body>
     <canvas id="scene" aria-label="3D clay buddy — drag to look around, tap to say hi"></canvas>
@@ -205,6 +205,13 @@
         <button id="cut-erase" class="cut-tool" type="button" aria-label="Erase from the cutout" aria-pressed="false">- Erase</button>
         <button id="cut-undo" class="cut-tool" type="button" aria-label="Undo the last brush stroke" disabled>Undo</button>
       </div>
+      <!-- v8.8 single-photo clay depth picker: Flat / Normal / Plump (pastel clay pills, only on the 1/3 · Front preview) -->
+      <div id="depth-picker" class="depth-picker" role="group" aria-label="Clay depth">
+        <span class="depth-label">Depth</span>
+        <button class="depth-opt" type="button" data-depth="flat" aria-pressed="false" title="Thin, like a badge">Flat</button>
+        <button class="depth-opt" type="button" data-depth="normal" aria-pressed="true" title="Soft clay">Normal</button>
+        <button class="depth-opt" type="button" data-depth="plump" aria-pressed="false" title="Round and plump">Plump</button>
+      </div>
       <div class="scan-bar">
         <button id="btn-upload" class="scan-btn side" data-stage-only="view tap" aria-label="Pick a photo">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -237,6 +244,10 @@
         <button id="scan-use" class="scan-btn side use" data-stage-only="preview" aria-label="Done — use this cutout">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.6 4.6L19 7.5" /></svg>
           <span>Done</span>
+        </button>
+        <button id="scan-finish1" class="scan-btn side finish1" data-stage-only="preview" aria-label="Finish with one photo">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4l1.6 4.4L18 10l-4.4 1.6L12 16l-1.6-4.4L6 10l4.4-1.6L12 4z" /><path d="M5 18.5h14" /></svg>
+          <span>Finish (1 photo)</span>
         </button>
         <button id="scan-demo" class="scan-btn side demo" data-stage-only="view" aria-label="Try a demo toy">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">

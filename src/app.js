@@ -696,15 +696,18 @@ const cameraCapture = new CameraCapture({
     if (opts.demo) {
       const spec = makeDemoSpec(opts.demo, opts.nViews || 3);
       if (spec) { spawnObject(spec, spec.build()); lastScan = spec.analysis; showScanBadge(spec); }
-      return;
+      return !!spec;
     }
     let spec = null;
-    try { spec = makeSpecFromViews(views, { aiCutout: opts.aiCutout, cutoutMode: opts.cutoutMode, label: opts.label, tapSeeded: opts.tapSeeded }); } catch (e) { console.warn('reconstruct failed', e); }
+    try { spec = makeSpecFromViews(views, { aiCutout: opts.aiCutout, cutoutMode: opts.cutoutMode, label: opts.label, tapSeeded: opts.tapSeeded, depthPreset: opts.depthPreset }); } catch (e) { console.warn('reconstruct failed', e); }
     if (spec) {
       spawnObject(spec, spec.build());
       lastScan = spec.analysis;
       showScanBadge(spec);
+      return true;
     }
+    // v8.8 (Andrew): views that could not be rebuilt return false → camera keeps the overlay open (no chime/close)
+    return false;
   },
   onOpenChange: () => { updateUI(); },
 });
@@ -1342,10 +1345,11 @@ function saveState() {
         softness: b.spec.analysis?.softness, brightness: b.spec.analysis?.brightness,
         saturation: b.spec.analysis?.saturation, foodLike: b.spec.analysis?.foodLike,
         shape: b.spec.analysis?.shape, material: b.spec.analysis?.material || null,
+        depthPreset: b.spec.analysis?.depthPreset || null, depthRatio: b.spec.analysis?.depthRatio ?? null,
       },
     }));
     const data = {
-      version: 7, v: '8.4', chosen, lastSeenAt: Date.now(), generation, stage,
+      version: 7, v: '8.8', chosen, lastSeenAt: Date.now(), generation, stage,
       pet: { pos: { x: pet.pos.x, z: pet.pos.z }, yaw: pet.yaw, brain: pet.brain.getState() },
       genome: serializeGenome(pet.genome),
       ancestors: pet.ancestors.map(serializeGenome),
@@ -1392,11 +1396,21 @@ async function restoreSaved() {
         id: s.id, source: s.source, label: s.analysis?.aiLabel || null, template: s.analysis?._template || null,
         aiCutout: s.analysis?.aiCutout, cutoutMode: s.analysis?.cutoutMode,
         fingerprint: s.analysis?.fingerprint,
+        // v8.8: rebuild the single-photo puff with the saved Flat / Normal / Plump choice (default Normal)
+        depthPreset: s.analysis?.depthPreset || null,
       });
     } catch (e) { spec = null; }
     if (!spec) continue;
-    // restore saved analysis scalars (method etc.)
-    Object.assign(spec.analysis, s.analysis || {}, { viewsPacked: s.viewsPacked });
+    // restore saved analysis scalars — but keep the method / view / voxel numbers from THIS rebuild, because a
+    // broken or dropped packed view can rebuild as a smaller hull than the saved label claims (v8.8 Andrew:
+    // "3축 불일치 null" guard).
+    const rebuilt = {
+      method: spec.analysis.method, methodLabel: spec.analysis.methodLabel, viewsUsed: spec.analysis.viewsUsed,
+      nViews: spec.analysis.nViews, voxelCount: spec.analysis.voxelCount, honest: spec.analysis.honest,
+      shape: spec.analysis.shape, size: spec.analysis.size, depthPreset: spec.analysis.depthPreset,
+      depthRatio: spec.analysis.depthRatio,
+    };
+    Object.assign(spec.analysis, s.analysis || {}, rebuilt, { viewsPacked: s.viewsPacked });
     if (s.analysis && s.analysis.material && spec._result && spec._result.material) {
       spec._result.material = { ...spec._result.material, ...s.analysis.material };
     }
@@ -1527,7 +1541,7 @@ window.__namelessPet = {
     const c = pet.creature;
     return {
       version: 7,
-      versionTag: '8.7',
+      versionTag: '8.8',
       glb: {
         models: Object.keys(GLB_KINDS).map((k) => {
           const e = glbEntry(Number(k)) || {};
@@ -1590,6 +1604,9 @@ window.__namelessPet = {
         observed: !!b.observed, absorbed: !!b.absorbed, consumed: !!b.consumed,
         x: +b.pos.x.toFixed(2), z: +b.pos.z.toFixed(2),
         viewsUsed: b.spec.analysis?.viewsUsed || null, honest: b.spec.analysis?.honest || null,
+        depthPreset: b.spec.analysis?.depthPreset || null, depthRatio: b.spec.analysis?.depthRatio ?? null,
+        voxelCount: b.spec.analysis?.voxelCount ?? null,
+        size: b.spec._result && b.spec._result.size ? { x: +b.spec._result.size.x.toFixed(3), y: +b.spec._result.size.y.toFixed(3), z: +b.spec._result.size.z.toFixed(3) } : null,
         material: b.group && b.group.userData && b.group.userData.material ? {
           roughness: +b.group.userData.material.roughness.toFixed(2),
           metalness: +b.group.userData.material.metalness.toFixed(2),

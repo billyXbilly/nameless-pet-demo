@@ -80,6 +80,10 @@ export class CameraCapture {
     this.cutAddBtn = document.getElementById('cut-add');
     this.cutEraseBtn = document.getElementById('cut-erase');
     this.cutUndoBtn = document.getElementById('cut-undo');
+    // v8.8: photo 1 clay depth picker (Flat / Normal / Plump) + Finish (1 photo) on the front-shot preview
+    this.depthPicker = document.getElementById('depth-picker');
+    this.depthBtns = Array.from(document.querySelectorAll('.depth-opt'));
+    this.finish1Btn = document.getElementById('scan-finish1');
     this._lastStep = '';
 
     this.video = document.createElement('video');
@@ -121,6 +125,9 @@ export class CameraCapture {
     this.cutEmpty = false;      // v8.7: true when the painted mask has no usable object (0 px / too small)
     this._stroke = null;
     this.previewRect = null;
+    // v8.8 single-photo clay depth preset (saved with the toy and restored after reload)
+    this.depthPreset = 'normal';
+    this._failTip = '';
     this._bind();
   }
 
@@ -144,6 +151,8 @@ export class CameraCapture {
     if (this.cutAddBtn) this.cutAddBtn.addEventListener('click', () => this._setBrush(this.brush === 'add' ? null : 'add'));
     if (this.cutEraseBtn) this.cutEraseBtn.addEventListener('click', () => this._setBrush(this.brush === 'erase' ? null : 'erase'));
     if (this.cutUndoBtn) this.cutUndoBtn.addEventListener('click', () => this.undoCut());
+    for (const b of this.depthBtns) b.addEventListener('click', () => this.setDepthPreset(b.dataset.depth));
+    if (this.finish1Btn) this.finish1Btn.addEventListener('click', () => this.finishOnePhoto());
     this.canvas.addEventListener('pointerdown', (e) => this._onPointerDown(e));
     this.canvas.addEventListener('pointermove', (e) => this._onPointerMove(e));
     window.addEventListener('pointerup', (e) => this._onPointerUp(e));
@@ -177,6 +186,8 @@ export class CameraCapture {
     this._tapHint = '';
     this.lastResult = null;
     this.demoIdx = 0;
+    this.depthPreset = 'normal';
+    this._failTip = '';
     this._lastStep = '';
     this._resetCutState();
     this._syncUI();
@@ -631,8 +642,38 @@ export class CameraCapture {
       this.useBtn.setAttribute('aria-disabled', empty ? 'true' : 'false');
       this.useBtn.classList.toggle('disabled', empty);
     }
+    // v8.8: single-photo depth picker (only on the 1/3 · Front preview) + Finish (1 photo)
+    this._syncDepthUI();
     if (this.cutToolsEl) this.cutToolsEl.dataset.brush = this.brush || 'none';
     if (this.canvas) this.canvas.style.cursor = (this.stage === 'preview' && this.brush) ? 'crosshair' : '';
+  }
+
+  /** v8.8: depth choice (easy English: Flat / Normal / Plump) shown just for the first-photo preview */
+  setDepthPreset(name) {
+    const next = ['flat', 'normal', 'plump'].includes(name) ? name : 'normal';
+    if (this.busy) return;
+    if (next !== this.depthPreset) {
+      this.depthPreset = next;
+      this.audio.play && this.audio.play('pop');
+    }
+    this._syncDepthUI();
+  }
+
+  _syncDepthUI() {
+    const first = this.stage === 'preview' && this.shots.length === 0;
+    if (this.overlay) this.overlay.dataset.first = first ? '1' : '0';
+    if (this.depthPicker) this.depthPicker.classList.toggle('show', first);
+    for (const b of this.depthBtns) {
+      const on = b.dataset.depth === this.depthPreset;
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.classList.toggle('on', on);
+    }
+    if (this.finish1Btn) {
+      const empty = first && !this._cutHasObject();
+      this.finish1Btn.disabled = empty;
+      this.finish1Btn.setAttribute('aria-disabled', empty ? 'true' : 'false');
+      this.finish1Btn.classList.toggle('disabled', empty);
+    }
   }
 
   _eventCanvasXY(e) {
@@ -792,6 +833,7 @@ export class CameraCapture {
     const job = this._newJob('cut');
     const isCancelled = this._isCancelled(job);
     this.busy = true;
+    this._failTip = '';
     // keep the ring + chip on screen for a short beat so the tap lands visually before the card appears
     await wait(760 - (performance.now() - tap.t0));
     if (isCancelled()) return;
@@ -978,7 +1020,7 @@ export class CameraCapture {
     const p = this.pending;
     this.shots.push({
       axis: p.axis, analysis: p.analysis, view: p.view, rawView: p.rawView, aiCutout: p.aiCutout, label: p.label,
-      tapped: true, method: p.method,
+      tapped: true, method: p.method, depthPreset: this.depthPreset,
     });
     this.cutEmpty = false;
     this.pending = null;
@@ -1009,6 +1051,33 @@ export class CameraCapture {
     this._syncUI();
   }
 
+  /** v8.8: finish straight from the 1/3 · Front cutout preview with the chosen clay depth (1 photo) */
+  finishOnePhoto() {
+    if (!this.pending || this.busy || this.stage !== 'preview' || this.shots.length > 0) return;
+    if (!this._cutHasObject()) {
+      this.cutEmpty = true;
+      this.pending = { ...this.pending, view: null, rawView: null, empty: true };
+      this._syncCutUI();
+      this._updateGuide();
+      this.audio.play && this.audio.play('nope');
+      return;
+    }
+    const p = this.pending;
+    this.shots.push({
+      axis: p.axis, analysis: p.analysis, view: p.view, rawView: p.rawView, aiCutout: p.aiCutout, label: p.label,
+      tapped: true, method: p.method, depthPreset: this.depthPreset,
+    });
+    this.cutEmpty = false;
+    this.pending = null;
+    this.freeze = null;
+    this.tap = null;
+    this.previewCanvas = null;
+    this._hideChip();
+    this._resetCutState();
+    this.audio.play && this.audio.play('pop');
+    this.finish();
+  }
+
   retake() {
     if (this.busy) return;
     this.tap = null;
@@ -1016,6 +1085,7 @@ export class CameraCapture {
     this.pending = null;
     this.previewCanvas = null;
     this._tapHint = '';
+    this._failTip = '';
     this._hideChip();
     this._resetCutState();
     this.queue = [];
@@ -1143,10 +1213,25 @@ export class CameraCapture {
       label: shots[0].label || null,
       nViews: views.length,
       tapSeeded: shots.every((s) => s.tapped),
+      // v8.8: the clay depth choice only belongs to the 1-photo path (Flat / Normal / Plump)
+      depthPreset: views.length === 1 ? (shots[0].depthPreset || this.depthPreset) : null,
     };
-    this.lastResult = { nViews: views.length, axes: shots.map((s) => s.axis), tapSeeded: opts.tapSeeded };
+    this.lastResult = { nViews: views.length, axes: shots.map((s) => s.axis), tapSeeded: opts.tapSeeded, depthPreset: opts.depthPreset };
+    // v8.8 (Andrew): a view set that cannot be rebuilt (null) must NOT chime + close as if it worked.
+    // onCapture returns true only when the toy was really built.
+    let built = false;
+    try { built = this.onCapture ? this.onCapture(views, opts) !== false : false; } catch (e) { console.warn('[nameless-pet] onCapture failed', e); built = false; }
+    if (!built) {
+      this._endLoading();
+      this.busy = false;
+      this.job = null;
+      this.shots = [];
+      this.stage = 'view';
+      this._failTip = 'Could not build it. Tap Photo to try again';
+      this._syncUI();
+      return;
+    }
     this.audio.play && this.audio.play('chime');
-    try { this.onCapture && this.onCapture(views, opts); } catch (e) { console.warn('[nameless-pet] onCapture failed', e); }
     // keep the 4/4 card on screen for a short beat (real elapsed keeps ticking) so the build step is readable
     const shownMs = performance.now() - this.loading.t0;
     if (shownMs < 420) await wait(420 - shownMs);
@@ -1203,12 +1288,13 @@ export class CameraCapture {
       // v8.7: empty cutout → short easy-English prompt instead of the brush hint
       if (!this._cutHasObject()) tip = 'Draw or tap an object first';
       else if (this.brush) tip = (this.brush === 'add' ? 'Brush on the photo to add' : 'Brush on the photo to erase');
+      else if (this.shots.length === 0) tip = 'Pick a depth, then Finish (1 photo)';
       else tip = (this.cutEdits > 0 ? 'Looks good? Tap Done' : 'Fix with + Add or - Erase');
     } else if (stage === 'loading') {
       tip = (this.loading && this.loading.title) || 'Working...';
     } else {
       const ready = this._sourceReady();
-      if (n === 0) tip = ready ? 'Fit the toy inside the circle' : 'Tap Photo to pick one, or try Demo';
+      if (n === 0) tip = this._failTip || (ready ? 'Fit the toy inside the circle' : 'Tap Photo to pick one, or try Demo');
       else if (n === 1) tip = 'Line it up with the ghost, or tap Done';
       else if (n === 2) tip = 'Last one — point the camera down at the top';
       else tip = 'Tap Done to build your toy';
@@ -1260,6 +1346,12 @@ export class CameraCapture {
       queue: this.queue.length, multiMode: this.multiMode,
       cut: {
         brush: this.brush,
+        depthPreset: this.depthPreset,
+        depthPickerShown: !!(this.depthPicker && this.depthPicker.classList.contains('show')),
+        depthButtons: this.depthBtns.map((b) => ({ depth: b.dataset.depth, on: b.getAttribute('aria-pressed') === 'true', text: b.textContent }) ),
+        finish1Shown: !!(this.finish1Btn && getComputedStyle(this.finish1Btn).display !== 'none'),
+        finish1Disabled: !!(this.finish1Btn && this.finish1Btn.disabled),
+        failTip: this._failTip || null,
         empty: !!this.cutEmpty || (this.stage === 'preview' && !this._cutHasObject()),
         canDone: this.stage === 'preview' && this._cutHasObject() && !this.busy,
         doneDisabled: !!(this.useBtn && this.useBtn.disabled),

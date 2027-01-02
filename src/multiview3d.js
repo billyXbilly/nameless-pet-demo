@@ -120,7 +120,41 @@ export function normalizeView(view, sharedScale = null) {
   let cnt = 0;
   for (let i = 0; i < R * R; i++) cnt += nm[i];
   if (cnt < 12) return null;
-  return { axis: view.axis, normalized: true, mask: nm, rgb: nrgb, scale, extentX: (bw * scale) / CANON_PX, aspect: bw / bh };
+  // v8.8 (Andrew P0): keep BOTH silhouette extents (world units, longest axis = 1). extentX drove the single-view
+  // puff radius and was lost in pack/unpack (restored views fell back to extentX=1 → depth +60.8 %), so the
+  // canonical raster now carries extentX + extentY through save / restore.
+  return { axis: view.axis, normalized: true, mask: nm, rgb: nrgb, scale, extentX: (bw * scale) / CANON_PX, extentY: (bh * scale) / CANON_PX, aspect: bw / bh };
+}
+
+/* ================================================================== v8.8 single-photo clay depth presets
+   "사진 1장 → 실루엣·대표색 클레이 부풀림 + 깊이 선택 (Flat / Normal / Plump)"
+   The single-view puff is a round clay cross-section: at a silhouette point whose distance to the edge is d
+   (world units, longest silhouette axis = 1), its half-depth is z(d) = sqrt(2·R·d − d²) — a circle of radius R
+   centred on the silhouette edge. R is picked from the measured max inscribed radius dmax so the deepest part
+   of the object reaches the selected depth-to-height ratio T:
+       zmax = T · silhouetteHeight / 2      (T = 0.40 / 0.72 / 1.00)
+       zmax ≤ dmax : R = zmax        else : R = (zmax² + dmax²) / (2·dmax)
+   zmax is capped at 0.5 (the ±0.5 voxel domain), so Plump on a tall thin object fills the full depth ≈ 1.0×. */
+export const DEPTH_PRESETS = ['flat', 'normal', 'plump'];
+export const DEPTH_RATIO = { flat: 0.40, normal: 0.72, plump: 1.00 };
+export function normalizeDepthPreset(name) {
+  return DEPTH_PRESETS.includes(name) ? name : 'normal';
+}
+
+/** silhouette extents (world units) of a canonical view — stored on new views, rebuilt from the mask for old saves */
+export function viewExtent(view) {
+  if (!view) return { ex: 1, ey: 1 };
+  if (typeof view.extentX === 'number' && typeof view.extentY === 'number') return { ex: view.extentX, ey: view.extentY };
+  const mask = view.mask;
+  if (!mask) return { ex: view.extentX ?? 1, ey: view.extentY ?? 1 };
+  const R = CANON_RES;
+  let minX = R, maxX = -1, minY = R, maxY = -1;
+  for (let y = 0; y < R; y++) for (let x = 0; x < R; x++) {
+    if (!mask[y * R + x]) continue;
+    if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
+  }
+  if (maxX < 0) return { ex: view.extentX ?? 1, ey: view.extentY ?? 1 };
+  return { ex: (maxX - minX + 1) / CANON_PX, ey: (maxY - minY + 1) / CANON_PX };
 }
 
 function sampleCanon(view, u, v) {
@@ -214,9 +248,22 @@ export function reconstructFromViews(rawViews, opts = {}) {
 
   let dFront = null;
   let singleR = 0.34;
+  let depthUsed = null;
   if (method === 'single') {
     dFront = distanceTransform(front.mask, CANON_RES);
-    singleR = clamp(0.30 * (front.extentX ?? 1) + 0.13, 0.18, 0.46);
+    const preset = normalizeDepthPreset(opts.depthPreset);
+    depthUsed = preset;
+    let dmax = 0;
+    for (let i = 0; i < dFront.length; i++) if (dFront[i] > dmax) dmax = dFront[i];
+    const ext = viewExtent(front);
+    // target depth-to-height ratio → deepest half-depth in world units (silhouette height = ext.ey)
+    const zmaxTarget = Math.min(0.5, Math.max(0.02, (DEPTH_RATIO[preset] * ext.ey) / 2));
+    if (dmax > 1e-4) {
+      singleR = zmaxTarget <= dmax ? zmaxTarget : (zmaxTarget * zmaxTarget + dmax * dmax) / (2 * dmax);
+    } else {
+      singleR = clamp(0.30 * ext.ex + 0.13, 0.18, 0.46);
+    }
+    singleR = clamp(singleR, 0.06, 4);
   }
 
   for (let k = 0; k < N; k++) {
@@ -421,6 +468,8 @@ export function reconstructFromViews(rawViews, opts = {}) {
     colliderR: clamp(maxDim * 0.44, 0.18, 0.46),
     averageColor: '#' + avg.getHexString(),
     viewsUsed: views.map((v) => v.axis),
+    depthPreset: depthUsed,
+    depthRatio: depthUsed ? +(outSize.z / Math.max(1e-4, outSize.y)).toFixed(3) : null,
     reliefCanvas, material,
     honest: method === 'single'
       ? '1뷰 대칭 추정(깊이 스캔 아님)' : method === 'hull2'
@@ -520,7 +569,7 @@ function canonView(axis, inside, colorFn) {
       rgb[o * 3] = rgbv[0]; rgb[o * 3 + 1] = rgbv[1]; rgb[o * 3 + 2] = rgbv[2];
     }
   }
-  return { axis, normalized: true, mask, rgb, scale: 1, extentX: 1 };
+  return { axis, normalized: true, mask, rgb, scale: 1, extentX: 1, extentY: 1 };
 }
 
 const shade = (base, l) => [clamp(base[0] * l, 0, 255), clamp(base[1] * l, 0, 255), clamp(base[2] * l, 0, 255)];
@@ -625,7 +674,10 @@ export function packViews(views) {
       img.data[o * 4 + 3] = 255;
     }
     ctx.putImageData(img, 0, 0);
-    out.push({ axis: nv.axis, url: cv.toDataURL('image/png') });
+    // v8.8: keep the silhouette extents next to the raster (exact doubles) so a restored single photo rebuilds
+    // the very same puff depth (previously they were dropped → extentX fell back to 1 → +60.8 % depth)
+    const ext = viewExtent(nv);
+    out.push({ axis: nv.axis, url: cv.toDataURL('image/png'), extentX: ext.ex, extentY: ext.ey });
   }
   return out;
 }
@@ -654,7 +706,15 @@ export async function unpackViews(packed) {
           rgb[o * 3] = d[o * 4]; rgb[o * 3 + 1] = d[o * 4 + 1]; rgb[o * 3 + 2] = d[o * 4 + 2];
         }
       }
-      out.push({ axis: p.axis, normalized: true, mask, rgb, scale: 1 });
+      // v8.8: restore saved extents; legacy saves (no extent fields) recompute them from the canonical mask bbox
+      const view = { axis: p.axis, normalized: true, mask, rgb, scale: 1 };
+      if (typeof p.extentX === 'number' && typeof p.extentY === 'number') {
+        view.extentX = p.extentX; view.extentY = p.extentY;
+      } else {
+        const ext = viewExtent(view);
+        view.extentX = ext.ex; view.extentY = ext.ey;
+      }
+      out.push(view);
     } catch (e) { /* skip broken view */ }
   }
   return out;

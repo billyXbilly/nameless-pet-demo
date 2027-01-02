@@ -270,11 +270,13 @@ const MOODS = {
     layers: [
       // v8.5 gap-moe joy: big star + spinning sparkles + heart + rosy blush pads on both cheeks + extra tiny stars
       { art: 'star4', x: 0.24, y: 0.10, s: 0.82, d: 0.0, w: 0.07, f: 3.4, tw: 0.10, spin: 0.5 },
-      { art: 'star4s', x: -0.42, y: 0.30, s: 0.50, d: 0.06, w: 0.10, f: 4.6, tw: 0.28, spin: 1.3 },
-      { art: 'star4s', x: 0.62, y: 0.42, s: 0.36, d: 0.13, w: 0.12, f: 5.3, tw: 0.34, spin: -1.6 },
+      { art: 'star4s', x: -0.42, y: 0.25, s: 0.50, d: 0.06, w: 0.10, f: 4.6, tw: 0.28, spin: 1.3 },
+      { art: 'star4s', x: 0.62, y: 0.30, s: 0.36, d: 0.13, w: 0.12, f: 5.3, tw: 0.34, spin: -1.6 },
       // v8.7 (Mash): the heart sat high enough to be clipped by the top screen edge right after the pick →
       // lowered from y 0.54 to 0.40 (still above the head, safe inside the portrait frame)
-      { art: 'heart', x: -0.06, y: 0.40, s: 0.46, d: 0.10, w: 0.09, f: 3.9, tw: 0.12 },
+      // v8.8 (Mash): at the pick jump apex the heart / stars still reached the top edge → lowered again
+      // (heart 0.40 → 0.30, top sparkle 0.42 → 0.30, left sparkle 0.30 → 0.25)
+      { art: 'heart', x: -0.06, y: 0.30, s: 0.46, d: 0.10, w: 0.09, f: 3.9, tw: 0.12 },
       { art: 'star4s', x: 0.86, y: 0.10, s: 0.28, d: 0.22, w: 0.08, f: 6.1, tw: 0.4, spin: 1.9 },
       // (the two rosy cheek pads are appended per-creature in _setMood from `this.blush` world coords)
     ],
