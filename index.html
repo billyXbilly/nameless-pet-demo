@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#F5EFE6" />
     <meta name="description" content="A quiet clay buddy that grows from the things you show it. It never talks — only wiggles, hops and pulls faces." />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cellipse cx='32' cy='36' rx='26' ry='16' fill='%239AA6B8'/%3E%3Ccircle cx='25' cy='34' r='2.8' fill='%23262220'/%3E%3Ccircle cx='39' cy='34' r='2.8' fill='%23262220'/%3E%3C/svg%3E" />
-    <title>Clay Buddy · v8.8</title>
+    <title>Clay Buddy · v9.0</title>
   </head>
   <body>
     <canvas id="scene" aria-label="3D clay buddy — drag to look around, tap to say hi"></canvas>
@@ -211,6 +211,22 @@
         <button class="depth-opt" type="button" data-depth="flat" aria-pressed="false" title="Thin, like a badge">Flat</button>
         <button class="depth-opt" type="button" data-depth="normal" aria-pressed="true" title="Soft clay">Normal</button>
         <button class="depth-opt" type="button" data-depth="plump" aria-pressed="false" title="Round and plump">Plump</button>
+      </div>
+      <!-- v9.0 clay match picker: 1-photo cutout → recommended smooth clay prop · 12-shape grid · Save / Evolve -->
+      <div id="clay-picker" class="clay-picker" aria-label="Clay match">
+        <div class="clay-stage">
+          <canvas id="clay-preview-canvas" aria-label="Clay prop 3D preview"></canvas>
+          <div class="clay-head">
+            <b id="clay-title">Clay Match!</b>
+            <span id="clay-sub">Tap a shape</span>
+          </div>
+          <div id="clay-match-meta" class="clay-match-meta" aria-hidden="true"></div>
+        </div>
+        <div id="clay-grid" class="clay-grid" role="group" aria-label="Pick a clay shape"></div>
+        <div class="clay-actions">
+          <button id="clay-save" class="clay-btn save" type="button">Save clay item</button>
+          <button id="clay-evolve" class="clay-btn evolve" type="button">Evolve with this</button>
+        </div>
       </div>
       <div class="scan-bar">
         <button id="btn-upload" class="scan-btn side" data-stage-only="view tap" aria-label="Pick a photo">

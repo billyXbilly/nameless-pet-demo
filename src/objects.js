@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { clamp } from './utils.js';
 import { matteMat } from './clay.js';
+import { buildClayProp, CLAY_PROPS } from './clayProps.js';
 import {
   reconstructFromViews, viewFromAnalysis, packViews, unpackViews, DEMO_PRESETS,
   makeDemoViews, makeDemoTwoView,
@@ -166,6 +167,84 @@ export async function restoreSpecFromPacked(packed, opts = {}) {
   const views = await unpackViews(packed);
   if (!views || !views.length) return null;
   return makeSpecFromViews(views, { ...opts, viewsPacked: packed });
+}
+
+/* ================================================================== v9.0 clay library item (smooth matte-clay prop)
+   `clay` = { propId, primaryColor, accentColor, scale } → a physics-ready toy spec whose group is a smooth
+   matte-clay prop (built fresh per instance from clayProps.js). Saved fields (propId / colours / scale) are
+   sufficient to rebuild the exact same item after a reload. */
+export const CLAY_OBJ_SIZE = 0.62;
+
+function disposeClayGroup(g) {
+  if (!g) return;
+  g.traverse((o) => {
+    if (!o.isMesh) return;
+    const ms = Array.isArray(o.material) ? o.material : [o.material];
+    for (const m of ms) if (m && !m.userData?.shared) m.dispose();
+  });
+}
+
+/** the room toy group for a clay item: prop centred on the body origin (−h/2 below = bottom on the floor) */
+export function buildClayObjectGroup(clay = {}) {
+  const propId = CLAY_PROPS[clay.propId] ? clay.propId : 'mug';
+  const meta = CLAY_PROPS[propId];
+  const primaryColor = clay.primaryColor || meta.defaults.primary;
+  const accentColor = clay.accentColor || meta.defaults.accent;
+  const sizeWorld = CLAY_OBJ_SIZE * clamp(Number(clay.scale) || 1, 0.5, 1.4);
+  const outer = new THREE.Group();
+  const prop = buildClayProp(propId, primaryColor, accentColor, { size: sizeWorld });
+  if (!prop) return outer;
+  prop.position.y = -prop.userData.size.y * 0.5;
+  outer.add(prop);
+  outer.userData.material = prop.userData.material;
+  outer.userData.clay = { propId, primaryColor, accentColor, scale: clamp(Number(clay.scale) || 1, 0.5, 1.4), sizeWorld };
+  outer.userData.tris = prop.userData.tris;
+  outer.userData.parts = prop.userData.parts;
+  return outer;
+}
+
+export function makeClaySpec(clay = {}, opts = {}) {
+  const propId = CLAY_PROPS[clay.propId] ? clay.propId : (CLAY_PROPS[clay.recommended] ? clay.recommended : 'mug');
+  const meta = CLAY_PROPS[propId];
+  const primaryColor = clay.primaryColor || meta.defaults.primary;
+  const accentColor = clay.accentColor || meta.defaults.accent;
+  const scale = clamp(Number(clay.scale) || 1, 0.5, 1.4);
+  const sizeWorld = CLAY_OBJ_SIZE * scale;
+  const id = opts.id || ('clay-' + propId + '-' + (OBJ_UID++) + '-' + Date.now());
+  let dims = { x: sizeWorld, y: sizeWorld, z: sizeWorld };
+  let tris = 0, parts = 0;
+  try {
+    const probe = buildClayProp(propId, primaryColor, accentColor, { size: sizeWorld });
+    if (probe) { dims = probe.userData.size; tris = probe.userData.tris; parts = probe.userData.parts; disposeClayGroup(probe); }
+  } catch (e) { /* geometry probe is only for the collider size */ }
+  const colliderR = clamp(0.5 * Math.max(dims.y, Math.max(dims.x, dims.z) * 0.9), 0.16, 0.34);
+  const mass = clamp(0.5 + dims.x * dims.y * dims.z * 1.5, 0.5, 1.5);
+  const label = opts.label || meta.name;
+  const analysis = {
+    fingerprint: opts.fingerprint || ('clay' + propId + String(primaryColor).replace('#', '') + String(accentColor).replace('#', '')),
+    colors: [primaryColor, accentColor],
+    aiLabel: label,
+    _template: propId,
+    propId, primaryColor, accentColor, clayScale: scale,
+    shape: 'clay', roundness: 0.72, aspect: +(dims.x / Math.max(0.05, dims.y)).toFixed(2),
+    softness: 0.62, elasticity: 0.30, mass: +mass.toFixed(2),
+    method: 'clay', methodLabel: 'Clay library', viewsUsed: ['front'], voxelCount: 0, gridN: 0,
+    honest: 'Clay prop matched from 1 photo (silhouette ratio heuristic + clay colours)',
+    nViews: 1, brightness: 0.6, saturation: 0.3, foodLike: false, size: sizeWorld,
+    aiCutout: false, cutoutMode: 'clay', tapSeeded: false,
+    material: { roughness: 0.84, metalness: 0, envIntensity: 1.0, bumpScale: 0.032 },
+    depthPreset: null, depthRatio: null, viewsPacked: null,
+    clay: { propId, primaryColor, accentColor, scale },
+  };
+  const clayCfg = { propId, primaryColor, accentColor, scale };
+  return {
+    id, source: opts.source || 'clay',
+    analysis, colors: analysis.colors, aiLabel: label, template: propId,
+    fingerprint: analysis.fingerprint, method: 'clay', methodLabel: 'Clay library',
+    colliderR, mass, elasticity: 0.30, rollFactor: 0.22, upright: true, size: sizeWorld,
+    build: () => buildClayObjectGroup(clayCfg),
+    _result: { size: dims, colliderR, tris, parts, material: analysis.material, clay: clayCfg },
+  };
 }
 
 export { DEMO_PRESETS };

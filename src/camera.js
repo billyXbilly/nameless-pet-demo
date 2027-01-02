@@ -3,6 +3,9 @@ import { clamp } from './utils.js';
 import { analyzeWithAI, classifyTapObject, templateName, ai } from './cutout.js';
 import { cutoutAtTap, redrawCutout } from './tapcut.js';
 import { viewFromAnalysis, normalizeView, CANON_RES, DEMO_PRESETS } from './multiview3d.js';
+import { matchClay } from './clayMatcher.js';
+import { ClayPreview } from './clayPreview.js';
+import { CLAY_PROPS } from './clayProps.js';
 
 export { templateName };
 
@@ -125,9 +128,15 @@ export class CameraCapture {
     this.cutEmpty = false;      // v8.7: true when the painted mask has no usable object (0 px / too small)
     this._stroke = null;
     this.previewRect = null;
-    // v8.8 single-photo clay depth preset (saved with the toy and restored after reload)
+    // v8.8 single-photo clay depth preset (saved with the toy and restored after reload) — legacy voxel path
     this.depthPreset = 'normal';
     this._failTip = '';
+    // v9.0 clay match (photo 1 cutout → smooth clay prop from the 12-prop library: propId / primary / accent)
+    this.clay = null;
+    this.clayPickerEl = document.getElementById('clay-picker');
+    this.claySaveBtn = document.getElementById('clay-save');
+    this.clayEvolveBtn = document.getElementById('clay-evolve');
+    this.clayPreview = new ClayPreview({ audio, onSelect: (id) => this.selectClayProp(id) });
     this._bind();
   }
 
@@ -153,6 +162,9 @@ export class CameraCapture {
     if (this.cutUndoBtn) this.cutUndoBtn.addEventListener('click', () => this.undoCut());
     for (const b of this.depthBtns) b.addEventListener('click', () => this.setDepthPreset(b.dataset.depth));
     if (this.finish1Btn) this.finish1Btn.addEventListener('click', () => this.finishOnePhoto());
+    // v9.0 clay picker actions
+    if (this.claySaveBtn) this.claySaveBtn.addEventListener('click', () => this.clayFinish('save'));
+    if (this.clayEvolveBtn) this.clayEvolveBtn.addEventListener('click', () => this.clayFinish('evolve'));
     this.canvas.addEventListener('pointerdown', (e) => this._onPointerDown(e));
     this.canvas.addEventListener('pointermove', (e) => this._onPointerMove(e));
     window.addEventListener('pointerup', (e) => this._onPointerUp(e));
@@ -189,6 +201,8 @@ export class CameraCapture {
     this.depthPreset = 'normal';
     this._failTip = '';
     this._lastStep = '';
+    this.clay = null;
+    this.clayPreview.hide();
     this._resetCutState();
     this._syncUI();
     this.onOpenChange && this.onOpenChange(true);
@@ -259,6 +273,8 @@ export class CameraCapture {
     this.queue = [];
     this.multiMode = false;
     this._tapHint = '';
+    this.clay = null;
+    this.clayPreview.hide();
     this._resetCutState();
     this.onOpenChange && this.onOpenChange(false);
   }
@@ -661,8 +677,14 @@ export class CameraCapture {
 
   _syncDepthUI() {
     const first = this.stage === 'preview' && this.shots.length === 0;
-    if (this.overlay) this.overlay.dataset.first = first ? '1' : '0';
-    if (this.depthPicker) this.depthPicker.classList.toggle('show', first);
+    const clayFlow = first && !!this.clay;
+    if (this.overlay) {
+      this.overlay.dataset.first = first ? '1' : '0';
+      // v9.0: the 1-photo cutout preview now runs the clay library flow; the legacy voxel depth picker stays in code
+      this.overlay.dataset.flow = clayFlow ? 'clay' : 'legacy';
+    }
+    if (!clayFlow && this.clayPreview && this.clayPreview.visible) this.clayPreview.hide();
+    if (this.depthPicker) this.depthPicker.classList.toggle('show', first && !clayFlow);
     for (const b of this.depthBtns) {
       const on = b.dataset.depth === this.depthPreset;
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -674,6 +696,94 @@ export class CameraCapture {
       this.finish1Btn.setAttribute('aria-disabled', empty ? 'true' : 'false');
       this.finish1Btn.classList.toggle('disabled', empty);
     }
+  }
+
+  /* ------------------------------------------------ v9.0 clay match: 1-photo cutout → smooth clay prop */
+  _matchFromCanvas(cv) {
+    if (!cv || cv.width < 2 || cv.height < 2) return null;
+    try {
+      const ctx = cv.getContext('2d', { willReadFrequently: true });
+      const img = ctx.getImageData(0, 0, cv.width, cv.height);
+      return matchClay({ data: img.data, width: cv.width, height: cv.height });
+    } catch (e) { return null; }
+  }
+
+  _defaultClayMatch() {
+    return {
+      propId: 'mug', name: 'Mug', primary: CLAY_PROPS.mug.defaults.primary, accent: CLAY_PROPS.mug.defaults.accent,
+      confidence: 0, features3: null, ranking: [], palette: { accentSource: 'default' }, features: null,
+    };
+  }
+
+  _initClayMatch(analysis) {
+    let m = this._matchFromCanvas(analysis && analysis.cutoutCanvas) || this._matchFromCanvas(this.previewCanvas);
+    if (!m) m = this._defaultClayMatch();
+    this.clay = {
+      propId: m.propId, recommended: m.propId, userPicked: false,
+      primary: m.primary, accent: m.accent, scale: 1,
+      confidence: m.confidence, features: m.features3 || null,
+      ranking: (m.ranking || []).slice(0, 4).map((r) => ({ id: r.id, distance: r.distance })),
+      accentSource: m.palette ? m.palette.accentSource : null,
+      cutSize: m.features && m.features.bbox ? { w: m.features.bbox.w, h: m.features.bbox.h } : null,
+    };
+    if (this.clayPreview) {
+      this.clayPreview.show({ propId: this.clay.propId, primary: this.clay.primary, accent: this.clay.accent, recommended: this.clay.recommended });
+    }
+  }
+
+  _refreshClayMatch(analysis) {
+    if (!this.clay || !analysis) return;
+    const m = this._matchFromCanvas(analysis.cutoutCanvas || this.previewCanvas);
+    if (!m) return;
+    this.clay.primary = m.primary; this.clay.accent = m.accent;
+    this.clay.features = m.features3 || null;
+    this.clay.ranking = (m.ranking || []).slice(0, 4).map((r) => ({ id: r.id, distance: r.distance }));
+    this.clay.confidence = m.confidence; this.clay.accentSource = m.palette ? m.palette.accentSource : null;
+    this.clay.recommended = m.propId;
+    if (!this.clay.userPicked) this.clay.propId = m.propId;
+    if (this.clayPreview) this.clayPreview.setProp(this.clay.propId, this.clay.primary, this.clay.accent, { animate: false });
+  }
+
+  /** user tapped one of the 12 shape pills → swap the 3D clay preview instantly */
+  selectClayProp(id) {
+    if (!this.clay || !CLAY_PROPS[id] || this.busy || this.stage !== 'preview') return;
+    if (id === this.clay.propId) return;
+    this.clay.propId = id;
+    this.clay.userPicked = true;
+    if (this.clayPreview) this.clayPreview.setProp(id, this.clay.primary, this.clay.accent, { animate: true });
+    this._updateGuide();
+  }
+
+  /** Save clay item (place it in the room) · Evolve with this (absorb & fuse into the pet) */
+  clayFinish(mode) {
+    if (!this.clay || this.busy || this.stage !== 'preview') return;
+    if (!this._cutHasObject()) {
+      this.cutEmpty = true;
+      this.audio.play && this.audio.play('nope');
+      return;
+    }
+    const meta = CLAY_PROPS[this.clay.propId] || { name: 'Clay item' };
+    const payload = {
+      propId: this.clay.propId, primaryColor: this.clay.primary, accentColor: this.clay.accent,
+      scale: this.clay.scale || 1, recommended: this.clay.recommended, mode: mode === 'evolve' ? 'evolve' : 'save',
+      label: meta.name, features: this.clay.features,
+    };
+    this.lastResult = { nViews: 1, axes: ['front'], source: 'clay', clay: payload };
+    this.busy = true;
+    if (this.clayPreview) this.clayPreview.setDisabled(true);
+    let built = false;
+    try {
+      built = this.onCapture ? this.onCapture(null, { clay: payload, nViews: 1, source: 'clay', label: meta.name }) !== false : false;
+    } catch (e) { console.warn('[nameless-pet] clay onCapture failed', e); built = false; }
+    this.busy = false;
+    if (this.clayPreview) this.clayPreview.setDisabled(false);
+    if (!built) {
+      this._failTip = 'Could not save it. Try again';
+      this._syncUI();
+      return;
+    }
+    this.audio.play && this.audio.play('chime');
+    this.close();
   }
 
   _eventCanvasXY(e) {
@@ -793,6 +903,7 @@ export class CameraCapture {
     this.cutEmpty = !view;
     this.pending = { ...p, analysis, view, rawView, edited: true, edits: this.cutEdits };
     this.previewCanvas = out.cutoutCanvas;
+    if (this.shots.length === 0 && this.clay) this._refreshClayMatch(analysis);
     this._syncCutUI();
     this._updateGuide();
   }
@@ -955,6 +1066,8 @@ export class CameraCapture {
     }
     this._syncCutUI();
     this._buildPreviewCanvas(analysis);
+    // v9.0: the first-photo cutout goes straight into the clay match (12-prop library + 2 clay colours)
+    if (this.shots.length === 0) this._initClayMatch(analysis);
     this.stage = 'preview';
     this.audio.play && this.audio.play('pop');
     this._syncUI();
@@ -1000,6 +1113,8 @@ export class CameraCapture {
     this.previewCanvas = null;
     this._tapHint = '';
     this._hideChip();
+    this.clay = null;
+    if (this.clayPreview) this.clayPreview.hide();
     this._resetCutState();
     this.stage = 'tap';
     this._syncUI();
@@ -1028,6 +1143,8 @@ export class CameraCapture {
     this.tap = null;
     this.previewCanvas = null;
     this._hideChip();
+    this.clay = null;
+    if (this.clayPreview) this.clayPreview.hide();
     this._resetCutState();
     this.audio.play && this.audio.play('pop');
 
@@ -1073,6 +1190,8 @@ export class CameraCapture {
     this.tap = null;
     this.previewCanvas = null;
     this._hideChip();
+    this.clay = null;
+    if (this.clayPreview) this.clayPreview.hide();
     this._resetCutState();
     this.audio.play && this.audio.play('pop');
     this.finish();
@@ -1087,6 +1206,8 @@ export class CameraCapture {
     this._tapHint = '';
     this._failTip = '';
     this._hideChip();
+    this.clay = null;
+    if (this.clayPreview) this.clayPreview.hide();
     this._resetCutState();
     this.queue = [];
     this.multiMode = false;
@@ -1285,8 +1406,10 @@ export class CameraCapture {
     if (stage === 'tap') {
       tip = this._tapHint || (this.tap ? 'Selected! Cutting out...' : 'Tap the object to cut out');
     } else if (stage === 'preview') {
+      // v9.0: 1-photo cutout → clay match (easy English: "Clay Match!" / "Tap a shape")
+      if (this.clay && this.shots.length === 0 && this._cutHasObject()) tip = 'Clay Match! Tap a shape';
       // v8.7: empty cutout → short easy-English prompt instead of the brush hint
-      if (!this._cutHasObject()) tip = 'Draw or tap an object first';
+      else if (!this._cutHasObject()) tip = 'Draw or tap an object first';
       else if (this.brush) tip = (this.brush === 'add' ? 'Brush on the photo to add' : 'Brush on the photo to erase');
       else if (this.shots.length === 0) tip = 'Pick a depth, then Finish (1 photo)';
       else tip = (this.cutEdits > 0 ? 'Looks good? Tap Done' : 'Fix with + Add or - Erase');
@@ -1371,6 +1494,15 @@ export class CameraCapture {
         tip: this.tipEl ? this.tipEl.textContent : null,
       },
       aiPhase: ai.phase,
+      clay: this.clay ? {
+        flow: this.overlay ? this.overlay.dataset.flow || null : null,
+        propId: this.clay.propId, recommended: this.clay.recommended, userPicked: !!this.clay.userPicked,
+        primary: this.clay.primary, accent: this.clay.accent, scale: this.clay.scale,
+        confidence: this.clay.confidence, accentSource: this.clay.accentSource,
+        features: this.clay.features, ranking: this.clay.ranking,
+        preview: this.clayPreview ? this.clayPreview.getDebug() : null,
+        source: this.clayPreview && this.clayPreview.sourceCanvas ? this.clayPreview.sourceCanvas : null,
+      } : null,
       ai: { phase: ai.phase, pct: ai.pct, label: ai.label, cutout: ai.cutout, error: ai.error },
     };
   }

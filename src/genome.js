@@ -8,6 +8,7 @@ import { traitForSeed, TRAIT_IDS } from './traits.js';
 import { createGlbModel, glbReady, GLB_KINDS } from './glbmodels.js';
 import { GlbFace } from './glbface.js';
 import { FaceRig } from './facerig.js';
+import { buildClayAttach, CLAY_PROP_IDS, CLAY_PREFERRED_SLOT } from './clayProps.js';
 
 /* ================================================================== v7 genome — identity-preserving clay evolution
    The creature NEVER changes its base silhouette, base clay colour or dot-eye identity:
@@ -60,7 +61,7 @@ function featureFromSpec(spec, slot, variant) {
   const an = spec && spec.analysis ? spec.analysis : {};
   const colors = objColors(spec);
   const label = an.aiLabel || spec.aiLabel || (an._template ? String(an._template) : null) || '물건';
-  return {
+  const f = {
     slot, variant,
     color: colors[0] || '#C9A98C',
     colors,
@@ -68,6 +69,14 @@ function featureFromSpec(spec, slot, variant) {
     label,
     method: spec.method || null,
   };
+  // v9.0 clay fusion: a clay-library item becomes a smooth clay prop seated on the pet socket
+  if (an.propId && CLAY_PROP_IDS.includes(an.propId)) {
+    f.propId = an.propId;
+    f.primaryColor = an.primaryColor || colors[0] || '#C9A98C';
+    f.accentColor = an.accentColor || colors[1] || '#EDE4D5';
+    f.clayScale = an.clayScale ?? 1;
+  }
+  return f;
 }
 
 /** evolve: keep kind/colour, accumulate one new embedded feature per absorbed object (max 3) */
@@ -81,8 +90,13 @@ export function deriveGenome(prev, absorbedSpecs = [], opts = {}) {
   if (g.stage < MAX_STAGE && specs.length) {
     const usedSlots = new Set(g.features.map((f) => f.slot));
     const freeSlots = FEATURE_SLOTS.filter((s) => !usedSlots.has(s));
-    const slot = freeSlots[0] || FEATURE_SLOTS[g.stage % FEATURE_SLOTS.length];
+    let slot = freeSlots[0] || FEATURE_SLOTS[g.stage % FEATURE_SLOTS.length];
     const spec = specs[specs.length - 1]; // the newest absorbed object shapes this stage
+    // v9.0: a clay prop prefers its natural socket (crown / hat / flower on the head, book / ball on the side…)
+    const specAn = (spec && spec.analysis) || {};
+    if (specAn.propId && CLAY_PREFERRED_SLOT[specAn.propId] && freeSlots.includes(CLAY_PREFERRED_SLOT[specAn.propId])) {
+      slot = CLAY_PREFERRED_SLOT[specAn.propId];
+    }
     g.features.push(featureFromSpec(spec, slot, g.stage));
     g.stage += 1;
     // stats grow a little with each absorbed object (object-driven battle strength)
@@ -169,10 +183,47 @@ function pastelize(c, mix = 0.44, maxS = 0.23, minL = 0.56, maxL = 0.86) {
   return o;
 }
 
+/* v9.0 — smooth clay prop seated on a pet socket (holder +Y = socket normal, handled by featureHolder).
+   The prop lives inside a `settle` group so the evolve swap can squash-&-bounce it onto the body (pet.js). */
+function buildClayFeature(f, anchor, i) {
+  const prim = f.primaryColor || f.color || (f.colors && f.colors[0]) || '#C9A98C';
+  const acc = f.accentColor || (f.colors && f.colors[1]) || '#EDE4D5';
+  const attach = buildClayAttach(f.propId, prim, acc);
+  if (!attach) return null;
+  const holder = new THREE.Group();
+  holder.position.copy(anchor.pos);
+  const n = anchor.normal.clone().normalize();
+  if (f.slot === 'head') {
+    // the head ray-anchor normal leans diagonally off the shoulder — blend it toward world-up so a crown /
+    // mug / flower sits upright on the crown of the head instead of jutting sideways
+    n.lerp(new THREE.Vector3(0, 1, 0), 0.55).normalize();
+    holder.position.addScaledVector(anchor.normal, -0.022);
+  }
+  holder.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), n);
+  const settle = new THREE.Group();
+  settle.name = 'claySettle';
+  settle.add(attach);
+  holder.add(settle);
+  const meshes = [];
+  attach.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; meshes.push(o); } });
+  return {
+    holder, settle, slot: f.slot, index: i, label: f.label, isClay: true, propId: f.propId,
+    primaryColor: prim, accentColor: acc, color: f.color || prim, clayMeshes: meshes.length,
+    basePos: holder.position.clone(), baseQuat: holder.quaternion.clone(),
+    swayX: 0, swayZ: 0, velX: 0, velZ: 0,
+    spr: { ax: 0, az: 0, vx: 0, vz: 0, delay: 0.045 + i * 0.06, k: 112 / (1 + i * 0.28), c: 8.6 },
+  };
+}
+
 function buildFeature(f, kd, kindIdx, i) {
   const slot = f.slot;
   if (!kd.anchors[slot]) return null;
   const anchor = kd.anchors[slot];
+  // v9.0: a clay-library feature builds its own smooth clay prop on the socket (no legacy code-shape)
+  if (f.propId && CLAY_PROP_IDS.includes(f.propId)) {
+    const clayNode = buildClayFeature(f, anchor, i);
+    if (clayNode) return clayNode;
+  }
   const raw = new THREE.Color(f.color || (f.colors && f.colors[0]) || '#C9A98C');
   // v8.4 (Mash P1 #4): pull the attachment colour further toward the warm ivory clay family (less
   // saturated / lighter) so a bright scanned toy never pops out of the matte pastel body.
@@ -481,7 +532,15 @@ export function buildCreature(genome) {
     });
   }
 
-  for (const node of features) group.add(node.holder);
+  for (const node of features) {
+    // v9.0: procedural-buddy fallback (no `.glb`) — seat clay props at the same proportion cap as the glb path
+    if (node.isClay) {
+      const cap = Math.min((kd.width || 0.9) * 0.36, (kd.height || 0.7) * 0.42);
+      node.holder.scale.setScalar(cap);
+      node.appliedScale = +cap.toFixed(3);
+    }
+    group.add(node.holder);
+  }
 
   return {
     group, bodyMesh: bodyMeshes[0], bodyMeshes, bodyMat, face, faceMesh: face.mesh,

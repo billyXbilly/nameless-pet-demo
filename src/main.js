@@ -48,6 +48,16 @@ async function start() {
     }
     return;
   }
+  // v9.0 review flag: ?claylib=preview → the 12 smooth matte-clay props laid out on the beige studio floor
+  if (params.get('claylib') === 'preview') {
+    try {
+      const m = await import('./claylib_preview.js');
+      await m.mountClayLibPreview();
+    } catch (err) {
+      showWebGLFallback(err);
+    }
+    return;
+  }
   try {
     await import('./app.js');
   } catch (err) {

@@ -10,7 +10,7 @@ import { SumoBattle } from './battle.js';
 import { buildShelter } from './structures.js';
 import { buildCreature, disposeCreature, baseGenome, deriveGenome, switchKind, randomGenome } from './genome.js';
 import { CLAY_KINDS, FRIEND_KINDS, kindIndex } from './bodies.js';
-import { makeSpecFromViews, makeSpecFromResult, makeDemoSpec, restoreSpecFromPacked, DEMO_PRESETS } from './objects.js';
+import { makeSpecFromViews, makeSpecFromResult, makeDemoSpec, restoreSpecFromPacked, makeClaySpec, DEMO_PRESETS } from './objects.js';
 import { CameraCapture } from './camera.js';
 import { GazeCamera } from './gaze.js';
 import { VoiceController } from './voice.js';
@@ -551,6 +551,27 @@ function updateAbsorbFx(dt) {
   }
 }
 
+/* ------------------------------------------------------------------ v9.0 clay fusion: absorb a clay item into the pet */
+function clayEvolveWith(body) {
+  if (!body || body.consumed || body.absorbed) return false;
+  if (battle.active || pet.state === 'evolveCharge' || !body.spec) return false;
+  body.observed = true;
+  const nextGenome = deriveGenome(pet.genome, [body.spec], { seed: pet.genome.seed, kind: pet.genome.kind });
+  if (nextGenome.stage === (pet.genome.stage || 0)) {
+    // already fully grown (3 features) → the clay item stays on the floor as a toy and the pet is happy
+    pet.setExpression('happy', 1.5);
+    updateUI(); saveSoon();
+    return false;
+  }
+  body.absorbed = true;
+  startAbsorbFx([body]);
+  pet.startEvolve(nextGenome);
+  stage = nextGenome.stage;
+  updateUI();
+  saveSoon();
+  return true;
+}
+
 function requestEvolve() {
   audio.unlock();
   if (battle.active) return;
@@ -693,6 +714,22 @@ const cameraCapture = new CameraCapture({
   onCapture: (views, opts = {}) => {
     audio.unlock();
     stopOnboarding();
+    // v9.0 clay library: photo 1 cutout → smooth matte-clay prop (propId + 2 clay colours) placed in the room
+    if (opts.clay) {
+      let spec = null;
+      try { spec = makeClaySpec(opts.clay, { label: opts.label }); } catch (e) { console.warn('clay spec failed', e); spec = null; }
+      if (!spec) return false;
+      const body = spawnObject(spec, spec.build());
+      lastScan = spec.analysis;
+      showScanBadge(spec);
+      // Evolve with this → after the clay item pops onto the floor, it is absorbed and fused onto the pet
+      if (opts.clay.mode === 'evolve') {
+        setTimeout(() => {
+          try { clayEvolveWith(body); } catch (e) { console.warn('[nameless-pet] clay evolve failed', e); }
+        }, 460);
+      }
+      return true;
+    }
     if (opts.demo) {
       const spec = makeDemoSpec(opts.demo, opts.nViews || 3);
       if (spec) { spawnObject(spec, spec.build()); lastScan = spec.analysis; showScanBadge(spec); }
@@ -715,6 +752,11 @@ const cameraCapture = new CameraCapture({
 function showScanBadge(spec) {
   const an = spec.analysis || {};
   const n = an.nViews || 1;
+  // v9.0 clay library item (smooth clay prop matched from the photo)
+  if (spec.method === 'clay' || an.cutoutMode === 'clay') {
+    showBadge(`Clay item · ${an.aiLabel || 'clay'}`, 'ok');
+    return;
+  }
   // v8.3 (Andrew P0 #3): the built-in Demo toys are synthetic silhouettes — not a photo and not an AI cutout.
   // Label them honestly so a Demo sample can never be read as "3-photo 3D · AI cutout".
   if (spec.source === 'demo') {
@@ -1333,6 +1375,11 @@ function saveState() {
       pos: [b.pos.x, b.pos.y, b.pos.z], quat: [b.quat.x, b.quat.y, b.quat.z, b.quat.w], yaw: b.yaw,
       observed: !!b.observed, absorbed: !!b.absorbed, consumed: !!b.consumed, scale: b.scaleT,
       viewsPacked: b.spec.analysis?.viewsPacked || null,
+      // v9.0: a clay-library item is rebuilt from propId + the two clay colours + scale (no voxel rasters)
+      clay: b.spec.analysis?.clay || (b.spec.analysis?.propId ? {
+        propId: b.spec.analysis.propId, primaryColor: b.spec.analysis.primaryColor,
+        accentColor: b.spec.analysis.accentColor, scale: b.spec.analysis.clayScale ?? 1,
+      } : null),
       analysis: {
         fingerprint: b.spec.analysis?.fingerprint, colors: b.spec.analysis?.colors,
         aiLabel: b.spec.analysis?.aiLabel || null, _template: b.spec.analysis?._template || null,
@@ -1346,10 +1393,12 @@ function saveState() {
         saturation: b.spec.analysis?.saturation, foodLike: b.spec.analysis?.foodLike,
         shape: b.spec.analysis?.shape, material: b.spec.analysis?.material || null,
         depthPreset: b.spec.analysis?.depthPreset || null, depthRatio: b.spec.analysis?.depthRatio ?? null,
+        propId: b.spec.analysis?.propId || null, primaryColor: b.spec.analysis?.primaryColor || null,
+        accentColor: b.spec.analysis?.accentColor || null, clayScale: b.spec.analysis?.clayScale ?? null,
       },
     }));
     const data = {
-      version: 7, v: '8.8', chosen, lastSeenAt: Date.now(), generation, stage,
+      version: 7, v: '9.0', chosen, lastSeenAt: Date.now(), generation, stage,
       pet: { pos: { x: pet.pos.x, z: pet.pos.z }, yaw: pet.yaw, brain: pet.brain.getState() },
       genome: serializeGenome(pet.genome),
       ancestors: pet.ancestors.map(serializeGenome),
@@ -1387,33 +1436,41 @@ async function restoreSaved() {
   stage = data.stage || 0;
   showGhost = !!data.showGhost;
 
-  // objects: rebuild each visual hull from its packed canonical views
+  // objects: rebuild each visual hull from its packed canonical views, or each clay item from its clay payload
   for (const s of data.specs || []) {
-    if (!s.viewsPacked || !s.viewsPacked.length) continue;
     let spec = null;
-    try {
-      spec = await restoreSpecFromPacked(s.viewsPacked, {
-        id: s.id, source: s.source, label: s.analysis?.aiLabel || null, template: s.analysis?._template || null,
-        aiCutout: s.analysis?.aiCutout, cutoutMode: s.analysis?.cutoutMode,
-        fingerprint: s.analysis?.fingerprint,
-        // v8.8: rebuild the single-photo puff with the saved Flat / Normal / Plump choice (default Normal)
-        depthPreset: s.analysis?.depthPreset || null,
-      });
-    } catch (e) { spec = null; }
-    if (!spec) continue;
-    // restore saved analysis scalars — but keep the method / view / voxel numbers from THIS rebuild, because a
-    // broken or dropped packed view can rebuild as a smaller hull than the saved label claims (v8.8 Andrew:
-    // "3축 불일치 null" guard).
-    const rebuilt = {
-      method: spec.analysis.method, methodLabel: spec.analysis.methodLabel, viewsUsed: spec.analysis.viewsUsed,
-      nViews: spec.analysis.nViews, voxelCount: spec.analysis.voxelCount, honest: spec.analysis.honest,
-      shape: spec.analysis.shape, size: spec.analysis.size, depthPreset: spec.analysis.depthPreset,
-      depthRatio: spec.analysis.depthRatio,
-    };
-    Object.assign(spec.analysis, s.analysis || {}, rebuilt, { viewsPacked: s.viewsPacked });
-    if (s.analysis && s.analysis.material && spec._result && spec._result.material) {
-      spec._result.material = { ...spec._result.material, ...s.analysis.material };
+    if (s.clay && s.clay.propId) {
+      // v9.0 clay library item — exact same prop / colours / scale after reload
+      try {
+        spec = makeClaySpec(s.clay, { id: s.id, source: s.source || 'clay', label: s.analysis?.aiLabel || null });
+      } catch (e) { spec = null; }
+    } else if (s.viewsPacked && s.viewsPacked.length) {
+      try {
+        spec = await restoreSpecFromPacked(s.viewsPacked, {
+          id: s.id, source: s.source, label: s.analysis?.aiLabel || null, template: s.analysis?._template || null,
+          aiCutout: s.analysis?.aiCutout, cutoutMode: s.analysis?.cutoutMode,
+          fingerprint: s.analysis?.fingerprint,
+          // v8.8: rebuild the single-photo puff with the saved Flat / Normal / Plump choice (default Normal)
+          depthPreset: s.analysis?.depthPreset || null,
+        });
+      } catch (e) { spec = null; }
+      if (spec) {
+        // restore saved analysis scalars — but keep the method / view / voxel numbers from THIS rebuild, because a
+        // broken or dropped packed view can rebuild as a smaller hull than the saved label claims (v8.8 Andrew:
+        // "3축 불일치 null" guard).
+        const rebuilt = {
+          method: spec.analysis.method, methodLabel: spec.analysis.methodLabel, viewsUsed: spec.analysis.viewsUsed,
+          nViews: spec.analysis.nViews, voxelCount: spec.analysis.voxelCount, honest: spec.analysis.honest,
+          shape: spec.analysis.shape, size: spec.analysis.size, depthPreset: spec.analysis.depthPreset,
+          depthRatio: spec.analysis.depthRatio,
+        };
+        Object.assign(spec.analysis, s.analysis || {}, rebuilt, { viewsPacked: s.viewsPacked });
+        if (s.analysis && s.analysis.material && spec._result && spec._result.material) {
+          spec._result.material = { ...spec._result.material, ...s.analysis.material };
+        }
+      }
     }
+    if (!spec) continue;
     let group = null;
     try { group = spec.build(); } catch (e) { continue; }
     const pos = new THREE.Vector3(...(s.pos || [0, 0.35, 0]));
@@ -1541,7 +1598,7 @@ window.__namelessPet = {
     const c = pet.creature;
     return {
       version: 7,
-      versionTag: '8.8',
+      versionTag: '9.0',
       glb: {
         models: Object.keys(GLB_KINDS).map((k) => {
           const e = glbEntry(Number(k)) || {};
@@ -1594,7 +1651,10 @@ window.__namelessPet = {
       genomeSummary: pet.genome.summary,
       genomeColor: pet.genome.color,
       genomeStage: pet.genome.stage,
-      features: (pet.genome.features || []).map((f) => ({ slot: f.slot, color: f.color, label: f.label })),
+      features: (pet.genome.features || []).map((f) => ({
+        slot: f.slot, color: f.color, label: f.label,
+        propId: f.propId || null, primaryColor: f.primaryColor || null, accentColor: f.accentColor || null, clayScale: f.clayScale ?? null,
+      })),
       bodyColor: c && c.bodyMat ? '#' + c.bodyMat.color.getHexString() : null,
       objectCount: bodies.length,
       observedCount: observedBodies().length,
@@ -1606,6 +1666,9 @@ window.__namelessPet = {
         viewsUsed: b.spec.analysis?.viewsUsed || null, honest: b.spec.analysis?.honest || null,
         depthPreset: b.spec.analysis?.depthPreset || null, depthRatio: b.spec.analysis?.depthRatio ?? null,
         voxelCount: b.spec.analysis?.voxelCount ?? null,
+        propId: b.spec.analysis?.propId || null, primaryColor: b.spec.analysis?.primaryColor || null,
+        accentColor: b.spec.analysis?.accentColor || null, clayScale: b.spec.analysis?.clayScale ?? null,
+        clayTris: b.spec._result && b.spec._result.tris ? b.spec._result.tris : null,
         size: b.spec._result && b.spec._result.size ? { x: +b.spec._result.size.x.toFixed(3), y: +b.spec._result.size.y.toFixed(3), z: +b.spec._result.size.z.toFixed(3) } : null,
         material: b.group && b.group.userData && b.group.userData.material ? {
           roughness: +b.group.userData.material.roughness.toFixed(2),
@@ -1635,6 +1698,14 @@ window.__namelessPet = {
         bodyMinY: c.glbMode ? c.floorOffset : (c && c.bodyMeshes && c.bodyMeshes[0] ? +new THREE.Box3().setFromObject(c.group).min.y.toFixed(4) : null),
         limbRoles: c.limbs ? c.limbs.map((l) => l.role) : [],
         features: c.features ? c.features.length : 0,
+        clayFeatures: c.features ? c.features.filter((f) => f.isClay).map((f) => ({
+          slot: f.slot, propId: f.propId || null, label: f.label,
+          primaryColor: f.primaryColor || null, accentColor: f.accentColor || null,
+          appliedScale: f.appliedScale ?? null, meshes: f.clayMeshes ?? null,
+          settling: !!f.arrive, settleT: f.arrive ? +f.arrive.t.toFixed(2) : null,
+          settleScale: f.settle ? +f.settle.scale.x.toFixed(3) : null,
+          holderPos: [+f.basePos.x.toFixed(3), +f.basePos.y.toFixed(3), +f.basePos.z.toFixed(3)],
+        })) : [],
         featureSway: c.features ? c.features.map((f) => ({
           slot: f.slot, x: +(f.swayX || 0).toFixed(3), z: +(f.swayZ || 0).toFixed(3),
           springX: +(f.spr ? f.spr.ax : 0).toFixed(3), springZ: +(f.spr ? f.spr.az : 0).toFixed(3),
@@ -1653,6 +1724,23 @@ window.__namelessPet = {
       face: c && c.face && c.face.p ? { ...c.face.p, draws: c.face.drawCount } : null,
       battle: battle.getSummary(),
       camera: cameraCapture.getDebug(),
+      // v9.0 clay library: current picker state + fused clay props on the pet + clay items in the room
+      clay: {
+        flow: cameraCapture.getDebug().clay ? cameraCapture.getDebug().clay.flow : null,
+        picker: cameraCapture.getDebug().clay,
+        attached: c && c.features ? c.features.filter((f) => f.isClay).map((f) => ({
+          slot: f.slot, propId: f.propId, primaryColor: f.primaryColor, accentColor: f.accentColor,
+          appliedScale: f.appliedScale ?? null, settling: !!f.arrive, settleScale: f.settle ? +f.settle.scale.x.toFixed(3) : null,
+        })) : [],
+        items: bodies.filter((b) => b.spec.analysis && b.spec.analysis.propId).map((b) => ({
+          id: b.spec.id, propId: b.spec.analysis.propId, primaryColor: b.spec.analysis.primaryColor,
+          accentColor: b.spec.analysis.accentColor, scale: b.spec.analysis.clayScale ?? 1,
+          tris: b.spec._result && b.spec._result.tris ? b.spec._result.tris : null,
+          size: b.spec._result && b.spec._result.size ? { x: +b.spec._result.size.x.toFixed(3), y: +b.spec._result.size.y.toFixed(3), z: +b.spec._result.size.z.toFixed(3) } : null,
+          observed: !!b.observed, absorbed: !!b.absorbed, consumed: !!b.consumed,
+          pos: [b.pos.x, b.pos.y, b.pos.z].map((v) => +v.toFixed(3)),
+        })),
+      },
       lastScan: lastScan ? { method: lastScan.method, methodLabel: lastScan.methodLabel, nViews: lastScan.nViews, viewsUsed: lastScan.viewsUsed, honest: lastScan.honest } : null,
       ai: aiDebug(),
       voice: voice.getDebug(),
@@ -1691,6 +1779,16 @@ window.__namelessPet = {
     return body.spec.analysis;
   },
   _spawnSpec: (spec) => spawnObject(spec, spec.build()),
+  // v9.0 clay library debug hooks (verification + screenshots)
+  _makeClaySpec: makeClaySpec,
+  _spawnClay: (clay) => {
+    const spec = makeClaySpec(clay || {});
+    const body = spawnObject(spec, spec.build());
+    lastScan = spec.analysis;
+    showScanBadge(spec);
+    return body;
+  },
+  _clayEvolveWith: (body) => clayEvolveWith(body),
   _setCam(pos, tgt, lock = true) {
     camera.position.set(pos[0], pos[1], pos[2]);
     controls.target.set(tgt[0], tgt[1], tgt[2]);

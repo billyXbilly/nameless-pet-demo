@@ -495,6 +495,16 @@ export class Pet {
       if (this.ancestors.length > 4) this.ancestors.shift();
       this.genome = this.pendingGenome || this.genome;
       this._attachModel(this.genome);
+      // v9.0 clay fusion: the freshly absorbed clay prop drops in with a squash-&-bounce settle on its socket
+      try {
+        const cNew = this.creature;
+        const lastFeat = cNew && cNew.features && cNew.features.length ? cNew.features[cNew.features.length - 1] : null;
+        if (lastFeat && lastFeat.isClay && lastFeat.settle) {
+          lastFeat.arrive = { t: 0, dur: 0.95, delay: 0.06 };
+          lastFeat.settle.scale.setScalar(0.2);
+          lastFeat.settle.position.y = 0.16;
+        }
+      } catch (e) { /* settle is cosmetic — never block the evolve swap */ }
       const c = this._center();
       // soft clay dust + light motes + sparkle ring so the evolution is unmistakable
       this.effects.burst(c, {
@@ -1129,6 +1139,30 @@ export class Pet {
         node.swayX = sp.ax; node.swayZ = sp.az;
         _swayQuat.setFromEuler(_swayEuler.set(sp.ax, 0, sp.az));
         node.holder.quaternion.copy(node.baseQuat).multiply(_swayQuat);
+        // v9.0 clay prop arrival: drop onto the socket, squash on landing, bounce and settle (clay, not rigid)
+        if (node.arrive && node.settle) {
+          const a = node.arrive;
+          a.t += dt;
+          const tt = a.t - a.delay;
+          if (tt <= 0) {
+            node.settle.scale.setScalar(0.2);
+            node.settle.position.y = 0.16;
+          } else {
+            const pr = clamp(tt / a.dur, 0, 1);
+            if (pr >= 1) {
+              node.settle.scale.setScalar(1);
+              node.settle.position.y = 0;
+              node.arrive = null;
+            } else {
+              const c1 = 1.70158, c3 = c1 + 1;
+              const grow = 1 + c3 * Math.pow(pr - 1, 3) + c1 * Math.pow(pr - 1, 2);  // easeOutBack (overshoot)
+              const s = 0.2 + 0.8 * grow;
+              const sq = 1 + Math.sin(pr * Math.PI * 3) * 0.20 * (1 - pr) * (1 - pr);
+              node.settle.scale.set(s * (1 + (sq - 1) * 0.55), s * sq, s * (1 + (sq - 1) * 0.55));
+              node.settle.position.y = (1 - pr) * (1 - pr) * 0.16;
+            }
+          }
+        }
       }
     }
 
