@@ -615,7 +615,8 @@ export class Pet {
       const z = clamp(this.home.z + Math.sin(ang) * rad, -1.6, 1.5);
       if (shelter) {
         const sx = shelter.group.position.x, sz = shelter.group.position.z;
-        if (Math.hypot(x - sx, z - sz) < Math.max(shelter.width, shelter.depth) * 0.5 + 0.35) continue;
+        const sScale = shelter.baseScale ?? (shelter.group.scale.x || 1);
+        if (Math.hypot(x - sx, z - sz) < Math.max(shelter.width, shelter.depth) * sScale * 0.5 + 0.35) continue;
       }
       spot = { x, z };
       break;
@@ -636,6 +637,7 @@ export class Pet {
     const g = shelter.group;
     const r = shelter.rest;
     // v8.3: the shelter can be drawn at a smaller base scale on portrait phones → scale its rest spot too
+    // v8.6: rest is no longer inside the shelter — each kit's rest offset is on the open floor beside it
     const s = shelter.baseScale ?? (g.scale.x || 1);
     const cy = Math.cos(g.rotation.y || 0), sy = Math.sin(g.rotation.y || 0);
     const lx = (r.x || 0) * s, lz = (r.z || 0) * s;

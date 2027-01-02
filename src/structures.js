@@ -66,7 +66,9 @@ function buildUCradle(group) {
   s.closePath();
   const geo = extrudeProfile(s, 0.62, 0.048);
   addMesh(group, geo, mat, 0, 0, 0);
-  return { rest: { x: 0, z: 0.0, lift: 0.055, yaw: 0 }, width: 2.0, depth: 0.72, height: 0.6 };
+  // v8.6 (Mash v8.4 review): rest spot is OUTSIDE the structure on the open floor — left-front, facing the
+  // camera — so the cradle/roof never covers the sleeping pet's head or its Zz. (local coords, × baseScale)
+  return { rest: { x: -2.1, z: 0.5, lift: 0.0, yaw: 0.22 }, width: 2.0, depth: 0.72, height: 0.6 };
 }
 
 /* ---------------------------------------------------------------- 2) blue pebble — flat gap shelter */
@@ -83,7 +85,8 @@ function buildGapSlab(group) {
   addMesh(group, rbox(1.42, 0.48, 0.16, 0.055), mat, 0, 0.34, -0.40);
   // thick rounded top slab resting on the walls (slight front overhang — the reference sandwich)
   addMesh(group, rbox(1.94, 0.185, 1.04, 0.065), matL, 0, 0.6475, 0.02);
-  return { rest: { x: 0, z: 0.05, lift: 0.10, yaw: 0 }, width: 1.98, depth: 1.08, height: 0.74 };
+  // v8.6: sleep BESIDE the shelter (left-front open floor), not inside the slot under the top slab
+  return { rest: { x: -2.15, z: 0.5, lift: 0.0, yaw: 0.22 }, width: 1.98, depth: 1.08, height: 0.74 };
 }
 
 /* ---------------------------------------------------------------- 3) yellow grain — C-shaped arc wall */
@@ -103,7 +106,8 @@ function buildCArc(group) {
   geo.rotateX(-Math.PI / 2);           // lay the C wall upright: extrude axis → +y
   geo.translate(0, depth / 2 + 0.05, 0); // sit on the floor (bevel adds 0.05 on both ends)
   addMesh(group, geo, mat, 0, 0, 0);
-  return { rest: { x: -0.06, z: 0.02, lift: 0.0, yaw: 0.08 }, width: 2.05, depth: 2.05, height: 0.56 };
+  // v8.6: rest just outside the C-arc wall on the left-front floor (open side, no wall over the pet)
+  return { rest: { x: -2.2, z: 0.55, lift: 0.0, yaw: 0.22 }, width: 2.05, depth: 2.05, height: 0.56 };
 }
 
 /* ---------------------------------------------------------------- 4) green block — stepped block stairs */
@@ -128,7 +132,8 @@ function buildStairs(group) {
   s.closePath();
   const geo = extrudeProfile(s, 0.86, 0.045);
   addMesh(group, geo, mat, 0, 0, 0);
-  return { rest: { x: -0.17, z: 0.0, lift: 0.46, yaw: 0 }, width: 2.14, depth: 0.95, height: 1.12 };
+  // v8.6: rest on the floor beside the stairs (left-front), clear of the tall back wall at −x
+  return { rest: { x: -2.25, z: 0.55, lift: 0.0, yaw: 0.22 }, width: 2.14, depth: 0.95, height: 1.12 };
 }
 
 const BUILDERS = {
@@ -140,7 +145,10 @@ const BUILDERS = {
 
 /** build the shelter for a kit — returns { group, type, rest, update(dt), dispose() }
  *  v8.3: `opts.scale` (default 1) — portrait phones draw the shelter a bit smaller (0.86) so the buddy can sit
- *  closer to the lens and read bigger without anything leaving the frame. */
+ *  closer to the lens and read bigger without anything leaving the frame.
+ *  v8.6 (Mash v8.4 review): the shelter was still ~1.7–2× the pet's width and its roof covered the pet when it
+ *  slept inside — the app now draws it smaller (shelterScale: 0.68 desktop · 0.62 portrait) and every rest
+ *  spot above sits on the open floor beside it. */
 export function buildShelter(kind, opts = {}) {
   const idx = kindIndex(kind);
   const ids = ['blue_pebble', 'green_block', 'yellow_grain', 'cream_seed']; // matches CLAY_KINDS order

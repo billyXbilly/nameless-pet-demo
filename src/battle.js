@@ -33,6 +33,9 @@ const CFG = {
   hpFloorTime: 10.5,     // hit points cannot reach 0 before the early back-and-forth is over
   damageScale: 1.85,     // heavier hits (same hit-stop feel) so HP actually runs out around the ring phase
   bumpScale: 1.4,
+  bodyBound: 0.90,       // v8.6: early ring cushion keeps body centres inside 0.90×ringR (was 0.93) — no overhang at the lip
+  outMaxR: 2.8,          // v8.6: knock-out slide is capped at this floor radius (still past the 2.5 platform edge) so the
+                         // tumbling loser stays inside the portrait battle frame instead of sliding off-screen
 };
 
 function makeFighterVisual(genome) {
@@ -692,7 +695,7 @@ export class SumoBattle {
           f.vx -= nx * (over * 16 + 1.0) * dt;
           f.vz -= nz * (over * 16 + 1.0) * dt;
         }
-        const hard = this.ringR * 0.93;
+        const hard = this.ringR * CFG.bodyBound;
         if (cd > hard) {
           f.x = nx * hard; f.z = nz * hard;
           const vn = f.vx * nx + f.vz * nz;
@@ -915,6 +918,9 @@ export class SumoBattle {
         f.y += f.vy * dt;
         f.x += f.vx * dt * 0.72;
         f.z += f.vz * dt * 0.72;
+        // v8.6: cap the knock-out slide so the loser lands just off the cushion (and stays in the mobile frame)
+        const outCd = Math.hypot(f.x, f.z);
+        if (outCd > CFG.outMaxR) { f.x *= CFG.outMaxR / outCd; f.z *= CFG.outMaxR / outCd; }
         f.vx *= Math.exp(-1.4 * dt); f.vz *= Math.exp(-1.4 * dt);
         f.fallSpin += dt * 6.5;
         if (f.y <= 0.02) {

@@ -9,7 +9,8 @@ export { templateName };
 /* ================================================================== v8.2 tap-to-cut + step-by-step loading
    "손가락으로 누르면 해당 물체를 딸 수 있게" · "시간이 오래 걸리면 로딩 표기를"
 
-   Per shot (1/3 Front → 2/3 Side (90°) → 3/3 Back — the three axes the capture actually stores: front, side, back):
+   Per shot (v8.6 orthogonal 3-axis: 1/3 Front → 2/3 Side (90°) → 3/3 Top (from above) — the three axes
+   the capture actually stores: front, side, top, the iPhone-cutout way: front, turn 90°, shoot from above):
      view   live camera / picked photo / empty backdrop (v8.1 guides + ghost silhouette)
        ↓ shutter or photo chosen → the frame freezes
      tap    "Tap the object to cut out" — finger tap = foreground seed
@@ -24,7 +25,7 @@ export { templateName };
    or colour-grows from the tap colour when the matte missed that object / AI is offline. See tapcut.js
    for the honest limits (no SAM-level promptable segmentation on an on-device 0-won build). */
 
-const AXES = ['front', 'side', 'back'];
+const AXES = ['front', 'side', 'top'];
 const STEP_TITLES = { 1: 'Loading AI...', 2: 'Finding the object...', 3: 'Cutting it out...', 4: 'Building 3D shape...' };
 
 function nextFrame() {
@@ -400,11 +401,13 @@ export class CameraCapture {
     lens.addColorStop(0.65, 'rgba(255,250,240,0.10)');
     lens.addColorStop(1, 'rgba(255,250,240,0)');
     ctx.fillStyle = lens; ctx.beginPath(); ctx.arc(gx, gy, gR * 1.55, 0, Math.PI * 2); ctx.fill();
+    // v8.6: the 3rd shot is TOP (looking straight down). The side silhouette is not a useful overlay
+    // for a top-down shot, so only the first step shows the ghost and the 3rd shows the plain ring.
     if (this.shots.length === 0) {
       drawRing(gR, 1);
     } else if (this.shots.length < 3) {
       // ghost silhouette of the previous shot inside the circle + thin ring so the next angle lines up
-      const ghost = this._ghostOf(this.shots[this.shots.length - 1]);
+      const ghost = this.shots.length === 1 ? this._ghostOf(this.shots[0]) : null;
       drawRing(gR, 0.75);
       if (ghost) {
         const gh = gR * 1.62, gw = gh * ghost.aspect;
@@ -751,7 +754,7 @@ export class CameraCapture {
     const W = frame.width, H = frame.height;
     const poly = [[2, 2], [W - 2, 2], [W - 2, H - 2], [2, H - 2]];
     const seed = { x: tap.x, y: tap.y };
-    const axis = AXES[this.shots.length] || 'back';
+    const axis = AXES[this.shots.length] || 'top';
 
     // ---- 1/4 Loading AI... (engine + matte model, on-device; bar follows the real download %)
     let res = null;
@@ -1119,11 +1122,10 @@ export class CameraCapture {
     const n = this.shots.length;
     const stage = this.stage;
     let step, tip;
-    // v8.3 (Andrew P0 #2): the labels name the real capture axes (front → side → back).
-    // The old 3rd label said "Top or back" but the capture always stores the 'back' view.
+    // v8.6: the labels name the real capture axes — front → side → top (looking down from above).
     if (n === 0) step = '1/3 · Front';
     else if (n === 1) step = '2/3 · Side (90°)';
-    else if (n === 2) step = '3/3 · Back';
+    else if (n === 2) step = '3/3 · Top (from above)';
     else step = 'All 3 done';
 
     if (stage === 'tap') {
@@ -1138,7 +1140,7 @@ export class CameraCapture {
       const ready = this._sourceReady();
       if (n === 0) tip = ready ? 'Fit the toy inside the circle' : 'Tap Photo to pick one, or try Demo';
       else if (n === 1) tip = 'Line it up with the ghost, or tap Done';
-      else if (n === 2) tip = 'Last one — turn it to the back';
+      else if (n === 2) tip = 'Last one — point the camera down at the top';
       else tip = 'Tap Done to build your toy';
       if (this.busy) tip = 'Working on your photo...';
     }

@@ -51,11 +51,14 @@ function makeBattleCam() {
   const aspect = window.innerWidth / Math.max(1, window.innerHeight);
   // v8.3 (Mash memo): portrait battle camera pulled back ~9% so the ring keeps ~7% side margins
   // (was 1.9%/2.3% — the ring edge nearly touched the phone edges)
-  if (aspect < 0.8) return { pos: new THREE.Vector3(0, 4.40, 10.72), target: new THREE.Vector3(0, 0.30, 0.05) };
+  // v8.6: portrait battle rig pulled back to 1.24× + FOV 56→58. With the ring cushion body bound (0.90·ring)
+  // and the knock-out slide cap (battle.js outMaxR 2.8) both bodies now stay inside the 390px frame with
+  // ≥ ~40px fight margin and ≥ ~10px even when the loser tumbles off the cushion (was 3.6px / clipped).
+  if (aspect < 0.8) return { pos: new THREE.Vector3(0, 5.38, 13.28), target: new THREE.Vector3(0, 0.30, 0.05) };
   if (aspect < 1.15) return { pos: new THREE.Vector3(0, 3.55, 7.9), target: new THREE.Vector3(0, 0.38, 0) };
   return { pos: new THREE.Vector3(0, 3.15, 6.95), target: new THREE.Vector3(0, 0.42, 0) };
 }
-function battleFov(aspect) { return aspect < 0.8 ? 56 : aspect < 1.15 ? 44 : 38; }
+function battleFov(aspect) { return aspect < 0.8 ? 58 : aspect < 1.15 ? 44 : 38; }
 let CAM_BATTLE = makeBattleCam();
 function makeHomeCam() {
   const aspect = window.innerWidth / Math.max(1, window.innerHeight);
@@ -159,10 +162,12 @@ function shelterSpot() {
 }
 let shelter = null;
 function shelterScale() {
-  // v8.3 (Mash memo, mobile pet size): portrait phones draw the shelter at 86% so the buddy + shelter fit
-  // the narrower frame while the camera sits closer to the buddy. Desktop / tablet stay at 100%.
+  // v8.3 (Mash memo, mobile pet size): portrait phones draw the shelter a bit smaller so the buddy + shelter fit
+  // the narrower frame while the camera sits closer to the buddy.
+  // v8.6 (Mash v8.4 review): the shelter read ~1.7–2× the pet's width — now 0.68 desktop · 0.62 portrait
+  // (≈1.2–1.4× the pet, a little bench/bed beside it instead of a roof over it).
   const aspect = window.innerWidth / Math.max(1, window.innerHeight);
-  return aspect < 0.8 ? 0.86 : 1;
+  return aspect < 0.8 ? 0.62 : 0.68;
 }
 function rebuildShelter(kind, opts = {}) {
   if (shelter) shelter.dispose();
@@ -469,7 +474,7 @@ function pickDropSpot(r, radius = 1.5) {
   const limZ = narrow ? 0.9 : 1.9;
   let best = null, bestScore = -1e9;
   const sx = shelter ? shelter.group.position.x : 1.22, sz = shelter ? shelter.group.position.z : 0;
-  const sRad = shelter ? Math.max(shelter.width, shelter.depth) * 0.5 + 0.15 : 1.0;
+  const sRad = shelter ? Math.max(shelter.width, shelter.depth) * (shelter.baseScale ?? 1) * 0.5 + 0.15 : 1.0;
   for (let i = 0; i < 18; i++) {
     const ang = Math.random() * TAU;
     const d = 0.55 + Math.random() * radius;
@@ -1517,7 +1522,7 @@ window.__namelessPet = {
     const c = pet.creature;
     return {
       version: 7,
-      versionTag: '8.5',
+      versionTag: '8.6',
       glb: {
         models: Object.keys(GLB_KINDS).map((k) => {
           const e = glbEntry(Number(k)) || {};
@@ -1588,7 +1593,13 @@ window.__namelessPet = {
           bumpScale: +b.group.userData.material.bumpScale.toFixed(3),
         } : null,
       })),
-      shelter: shelter ? { type: shelter.type, x: +shelter.group.position.x.toFixed(2), z: +shelter.group.position.z.toFixed(2) } : null,
+      shelter: shelter ? {
+        type: shelter.type, x: +shelter.group.position.x.toFixed(2), z: +shelter.group.position.z.toFixed(2),
+        scale: +shelter.group.scale.x.toFixed(2), baseScale: shelter.baseScale,
+        width: +(shelter.width * (shelter.baseScale ?? 1)).toFixed(2), depth: +(shelter.depth * (shelter.baseScale ?? 1)).toFixed(2), height: +(shelter.height * (shelter.baseScale ?? 1)).toFixed(2),
+        rest: shelter.rest,
+        sleepSpot: (() => { const sp = pet._shelterSpot ? pet._shelterSpot(shelter) : null; return sp ? { x: +sp.x.toFixed(2), z: +sp.z.toFixed(2), lift: +sp.lift.toFixed(2), yaw: +sp.yaw.toFixed(2) } : null; })(),
+      } : null,
       morphology: c ? {
         bodyCenterY: +c.bodyCenterY.toFixed(3), height: +c.height.toFixed(3),
         bodyBox: c.bodyMesh && c.bodyMesh.geometry && c.bodyMesh.geometry.boundingBox ? {

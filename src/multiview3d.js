@@ -9,16 +9,21 @@ import { clamp } from './utils.js';
         on-device AI matte (camera.js + cutout.js)
      2. each view is normalized into a shared 128×128 canonical raster: the FRONT shot's object height
         = 1.0 world unit = 64 px; every other view uses the same scale and its own silhouette centre
-     3. a 28³ voxel grid is intersected against the extruded silhouettes:
-          front  : (X, Y)          side (camera at +X) : (−Z, Y)        back : (−X, Y)
+     3. a 28³ voxel grid is intersected against the extruded silhouettes — v8.6 orthogonal 3-axis
+        (Front · Side · Top, the iPhone-cutout way: shoot front, turn 90°, shoot top from above):
+          front (camera at +Z) : (X, Y)     side (camera at +X) : (−Z, Y)     top (camera at +Y, looking down) : (X, −Z)
         a voxel survives only if EVERY provided view says "solid" there  → the visual hull
+        (the top mask carves the X-Z footprint — e.g. an L-shaped or oval top cuts the corners the
+        front+side extrusion alone would leave as a box; legacy saved 'back' views are ignored so an
+        old 3-view save still rebuilds as a valid 2-view hull)
      4. with only ONE photo the depth is not scanned — we carve a symmetric "puffed" extrusion
         (half-depth from the silhouette's distance transform), and the UI badge says so explicitly
      5. the largest 6-connected voxel island is turned into a watertight quad mesh, Laplacian-smoothed,
         and vertex-coloured by projecting each photo onto the faces it actually saw
 
    HONEST LIMITS (also stated in the UI badge / code): the visual hull cannot see CONCAVE interiors,
-   under-cuts or hidden back faces; a 2-view hull is symmetric in the un-shot direction; each view's
+   under-cuts, handle holes or the unseen bottom/back; a 2-view hull (front+side, no top) is extruded
+   straight through in Z as before; each view's
    centring is estimated from its own silhouette bounding box, so the scale between shots is a guess
    (objects should be photographed at similar distance). */
 
@@ -156,14 +161,18 @@ export function reconstructFromViews(rawViews, opts = {}) {
   if (!front) return null;
   // make sure the primary view is tagged front for the mask math
   front.axis = 'front';
-  const others = list.filter((v) => v !== frontRaw).map((v) => normalizeView(v, front.scale)).filter(Boolean);
-  // order: front, side, back
-  const order = { front: 0, side: 1, back: 2 };
+  // v8.6 orthogonal axes: front → side → top. Only these three carve the hull (a legacy saved 'back'
+  // view from v8.5 and earlier is dropped here, so old saved objects rebuild as a 2-view hull).
+  const order = { front: 0, side: 1, top: 2 };
+  const seen = new Set(['front']);
+  const others = list.filter((v) => v !== frontRaw && (v.axis === 'side' || v.axis === 'top') && !seen.has(v.axis))
+    .map((v) => normalizeView(v, front.scale)).filter(Boolean)
+    .filter((v) => { if (seen.has(v.axis)) return false; seen.add(v.axis); return true; });
   const views = [front, ...others].sort((a, b) => (order[a.axis] ?? 9) - (order[b.axis] ?? 9));
   const hasSide = views.some((v) => v.axis === 'side');
-  const hasBack = views.some((v) => v.axis === 'back');
-  const nViews = (hasSide ? 1 : 0) + (hasBack ? 1 : 0) + 1;
-  const method = !hasSide && !hasBack ? 'single' : hasBack ? 'hull3' : 'hull2';
+  const hasTop = views.some((v) => v.axis === 'top');
+  const nViews = (hasSide ? 1 : 0) + (hasTop ? 1 : 0) + 1;
+  const method = !hasSide && !hasTop ? 'single' : (hasSide && hasTop) ? 'hull3' : 'hull2';
 
   const N = opts.res ?? (method === 'hull3' ? 30 : 28);
   const solid = new Uint8Array(N * N * N);
@@ -192,7 +201,8 @@ export function reconstructFromViews(rawViews, opts = {}) {
           for (const v of views) {
             if (v === front) continue;
             if (v.axis === 'side' && !sampleCanon(v, -Z, Y)) { ok = false; break; }
-            if (v.axis === 'back' && !sampleCanon(v, -X, Y)) { ok = false; break; }
+            // top view: image right = +X, image up = −Z (front of the object at the bottom of the top photo)
+            if (v.axis === 'top' && !sampleCanon(v, X, -Z)) { ok = false; break; }
           }
           if (!ok) continue;
         }
@@ -294,7 +304,7 @@ export function reconstructFromViews(rawViews, opts = {}) {
 
   // ---- vertex colours projected from the views that actually saw each face
   const side = views.find((v) => v.axis === 'side') || null;
-  const back = views.find((v) => v.axis === 'back') || null;
+  const top = views.find((v) => v.axis === 'top') || null;
   const col = new Float32Array(nV * 3);
   const c3 = new THREE.Color();
   const acc = [0, 0, 0];
@@ -305,12 +315,16 @@ export function reconstructFromViews(rawViews, opts = {}) {
     const nx = nrm.getX(v), ny = nrm.getY(v), nz = nrm.getZ(v);
     acc[0] = acc[1] = acc[2] = 0; wsum = 0;
     if (nz > 0.02) add(sampleColor(front, X, Y), Math.pow(nz, 1.4));
-    if (back && nz < -0.02) add(sampleColor(back, -X, Y), Math.pow(-nz, 1.4));
     if (side) {
       if (nx > 0.02) add(sampleColor(side, -Z, Y), Math.pow(nx, 1.4));
       else if (nx < -0.02) add(sampleColor(side, Z, Y), Math.pow(-nx, 1.4) * 0.8); // mirrored guess for the far side
     }
-    if (nz < -0.02 && !back) add(sampleColor(front, X, Y), Math.pow(-nz, 1.4) * 0.85); // colour bleed to the unseen back
+    if (top) {
+      // the top photo colours the upward faces; the unseen bottom mirrors it (like the side's far side)
+      if (ny > 0.02) add(sampleColor(top, X, -Z), Math.pow(ny, 1.4));
+      else if (ny < -0.02) add(sampleColor(top, X, -Z), Math.pow(-ny, 1.4) * 0.8);
+    }
+    if (nz < -0.02) add(sampleColor(front, X, Y), Math.pow(-nz, 1.4) * 0.85); // colour bleed to the unseen back
     let r, g, b;
     if (wsum > 0.001) { r = acc[0] / wsum; g = acc[1] / wsum; b = acc[2] / wsum; }
     else { r = avgR; g = avgG; b = avgB; }
@@ -376,7 +390,7 @@ export function reconstructFromViews(rawViews, opts = {}) {
     reliefCanvas, material,
     honest: method === 'single'
       ? '1뷰 대칭 추정(깊이 스캔 아님)' : method === 'hull2'
-        ? '2뷰 실루엣 교차(숨은 오목면 추정 불가)' : '3뷰 실루엣 교차(숨은 오목면 추정 불가)',
+        ? '2뷰(Front·Side) 실루엣 교차(숨은 오목면 추정 불가)' : '3축(Front·Side·Top) 실루엣 교차(숨은 오목면 추정 불가)',
   };
 }
 
@@ -496,7 +510,11 @@ export function makeDemoViews(preset = 'mug') {
         const band = v < -0.24 ? [236, 240, 246] : v > 0.32 ? [62, 86, 140] : base;
         return shade(band, lit);
       });
-    return [mk('front'), mk('side'), mk('back')];
+    const top = canonView('top',
+      // looking straight down: u = X, v = −Z. The widest part of the bottle (r ≈ 0.30) is a circle.
+      (u, v) => (Math.hypot(u, v) <= 0.30 ? 1 : 0),
+      (u, v) => shade([108, 148, 206], 0.84 + 0.2 * (0.5 - v * 0.9)));
+    return [mk('front'), mk('side'), top];
   }
   if (preset === 'box') {
     const hw = 0.34, hd = 0.22, hh = 0.44;
@@ -507,13 +525,15 @@ export function makeDemoViews(preset = 'mug') {
     const side = canonView('side',
       (u, v) => (Math.abs(u) <= hd && Math.abs(v) <= hh ? 1 : 0),
       (u, v) => shade(base, 0.66 + 0.26 * (0.5 - u * 0.8) + 0.1 * v));
-    const back = canonView('back',
-      (u, v) => (Math.abs(u) <= hw && Math.abs(v) <= hh ? 1 : 0),
-      (u, v) => shade([196, 148, 92], 0.72 + 0.25 * (0.5 - u * 0.8) + 0.1 * v));
-    return [front, side, back];
+    // top view (v8.6): the box footprint in X-Z — width 2·hw, depth 2·hd (v = −Z)
+    const top = canonView('top',
+      (u, v) => (Math.abs(u) <= hw && Math.abs(v) <= hd ? 1 : 0),
+      (u, v) => shade(base, 0.82 + 0.16 * v - 0.1 * u));
+    return [front, side, top];
   }
-  // ---- mug: tapered cup body + C handle on +x (front/back views); the hull cannot carve the handle hole
-  //      from axis views alone (honest visual-hull limit), so the demo cycle leads with 'bottle' & 'box'
+  // ---- mug: tapered cup body + C handle on +x (front view, handle seen edge-on from the side);
+  //      v8.6: the top view shows the round rim + the small stub of the handle in the X-Z footprint.
+  //      The hull still cannot carve the handle's inner hole (honest visual-hull limit).
   const bodyBase = [92, 118, 166];
   const handleBase = [84, 108, 156];
   const bodyAt = (v) => 0.29 + 0.03 * v; // slight taper
@@ -533,11 +553,13 @@ export function makeDemoViews(preset = 'mug') {
   const side = canonView('side',
     (u, v) => (inBody(u, v) ? 1 : 0),
     (u, v) => shade(bodyBase, 0.68 + 0.3 * (0.5 - u * 0.8) + 0.14 * v));
-  // back view: the handle is still visible sticking out on the far side (mirrored, as a real back photo would show)
-  const back = canonView('back',
-    (u, v) => (inBody(u, v) || inHandle(-u, v) ? (inBody(u, v) ? 1 : 2) : 0),
-    (u, v, c) => (c === 2 ? shade(handleBase, 0.68 + 0.28 * (0.5 + u * 0.6)) : shade([84, 106, 150], 0.68 + 0.26 * (0.5 + u * 0.8) + 0.12 * v)));
-  return [front, side, back];
+  // top view: widest cup rim (r ≈ 0.30) + handle stub sticking out on +X (thin in Z)
+  const inBodyTop = (u, v) => Math.hypot(u, v) <= 0.30;
+  const inHandleTop = (u, v) => (u > 0.18 && u <= 0.63 && Math.abs(v) <= 0.075);
+  const top = canonView('top',
+    (u, v) => (inBodyTop(u, v) || inHandleTop(u, v) ? (inBodyTop(u, v) ? 1 : 2) : 0),
+    (u, v, c) => (c === 2 ? shade(handleBase, 0.74 + 0.18 * (0.5 - v)) : shade(bodyBase, 0.78 + 0.16 * (0.5 - v * 0.8) - 0.06 * u)));
+  return [front, side, top];
 }
 
 /** 2-view demo (front + side only) for exercising the 2-shot path */

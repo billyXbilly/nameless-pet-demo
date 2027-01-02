@@ -63,7 +63,7 @@ export function buildReconstructedGroup(result) {
 const METHOD_LABEL = {
   single: '1뷰 대칭 추정',
   hull2: '2뷰 실루엣 교차',
-  hull3: '3뷰 실루엣 교차',
+  hull3: '3축(Front·Side·Top) 실루엣 교차',
 };
 
 export function makeSpecFromResult(result, opts = {}) {
