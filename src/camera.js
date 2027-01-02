@@ -27,6 +27,9 @@ export { templateName };
 
 const AXES = ['front', 'side', 'top'];
 const STEP_TITLES = { 1: 'Loading AI...', 2: 'Finding the object...', 3: 'Cutting it out...', 4: 'Building 3D shape...' };
+// v8.7 (Andrew P0): a cutout smaller than this has no usable object — analyzeLasso's own trustMask floor is
+// 24 crop px. Below it the preview's Done button is disabled and nothing is saved / passed to the next shot.
+const MIN_CUT_PX = 24;
 
 function nextFrame() {
   return new Promise((resolve) => {
@@ -115,6 +118,7 @@ export class CameraCapture {
     this.undoStack = [];        // mask snapshots before each brush stroke
     this.cutEdits = 0;
     this.cutBaseArea = 0;
+    this.cutEmpty = false;      // v8.7: true when the painted mask has no usable object (0 px / too small)
     this._stroke = null;
     this.previewRect = null;
     this._bind();
@@ -577,10 +581,28 @@ export class CameraCapture {
     this.undoStack = [];
     this.cutEdits = 0;
     this.cutBaseArea = 0;
+    this.cutEmpty = false;
     this._stroke = null;
     this.cutSession = null;
     this.previewRect = null;
     this._syncCutUI();
+  }
+
+  /* ------------------------------------------------ v8.7 empty-cutout guard (Andrew P0) */
+  _maskPx(mask) {
+    if (!mask) return 0;
+    let n = 0;
+    for (let i = 0; i < mask.length; i++) if (mask[i]) n++;
+    return n;
+  }
+
+  /** true only when the cutout being previewed still holds a real object (mask area + a valid view) */
+  _cutHasObject() {
+    const p = this.pending;
+    if (!p || !p.view) return false;
+    const S = this.cutSession;
+    if (S && S.mask && this._maskPx(S.mask) < MIN_CUT_PX) return false;
+    return true;
   }
 
   _setBrush(mode) {
@@ -602,6 +624,13 @@ export class CameraCapture {
       this.cutEraseBtn.setAttribute('aria-pressed', this.brush === 'erase' ? 'true' : 'false');
     }
     if (this.cutUndoBtn) this.cutUndoBtn.disabled = !(can && this.undoStack.length > 0);
+    // v8.7: Done on the cutout preview is disabled while the mask is empty / too small
+    if (this.useBtn) {
+      const empty = this.stage === 'preview' && !this._cutHasObject();
+      this.useBtn.disabled = empty;
+      this.useBtn.setAttribute('aria-disabled', empty ? 'true' : 'false');
+      this.useBtn.classList.toggle('disabled', empty);
+    }
     if (this.cutToolsEl) this.cutToolsEl.dataset.brush = this.brush || 'none';
     if (this.canvas) this.canvas.style.cursor = (this.stage === 'preview' && this.brush) ? 'crosshair' : '';
   }
@@ -684,9 +713,28 @@ export class CameraCapture {
     const frame = this.freeze.canvas;
     const W = frame.width, H = frame.height;
     const poly = [[2, 2], [W - 2, 2], [W - 2, H - 2], [2, H - 2]];
+    // v8.7: an erased-empty mask (0 px / under MIN_CUT_PX) is never re-analysed or kept as a view —
+    // the old view is dropped (not carried over) and Done stays disabled until something is drawn back.
+    if ((out.area || 0) < MIN_CUT_PX) {
+      this.cutEmpty = true;
+      this.pending = { ...p, view: null, rawView: null, empty: true, edited: true, edits: this.cutEdits };
+      this.previewCanvas = out.cutoutCanvas;
+      if (this.brush === 'erase') this.brush = 'add';   // Done is off → invite drawing the object back
+      this._syncCutUI();
+      this._updateGuide();
+      return;
+    }
     let analysis = null;
     try { analysis = analyzeLasso(frame, poly, { maskCanvas: out.maskCanvas, trustMask: true }); } catch (e) { analysis = null; }
-    if (!analysis) return;
+    if (!analysis) {
+      this.cutEmpty = true;
+      this.pending = { ...p, view: null, rawView: null, empty: true, edited: true, edits: this.cutEdits };
+      this.previewCanvas = out.cutoutCanvas;
+      if (this.brush === 'erase') this.brush = 'add';
+      this._syncCutUI();
+      this._updateGuide();
+      return;
+    }
     const prev = p.analysis || {};
     analysis.cutoutMode = prev.cutoutMode || 'ai';
     analysis.aiCutout = !!prev.aiCutout;
@@ -699,10 +747,13 @@ export class CameraCapture {
       info: { ...prevInfo, area: out.area, edited: true, edits: this.cutEdits, baseArea: this.cutBaseArea || prevInfo.baseArea || out.area },
     };
     analysis.cutoutCanvas = out.cutoutCanvas;
-    let view = null;
-    try { view = normalizeView(viewFromAnalysis(analysis, p.axis)); } catch (e) { view = null; }
-    this.pending = { ...p, analysis, view: view || p.view, edited: true, edits: this.cutEdits };
+    let rawView = null, view = null;
+    try { rawView = viewFromAnalysis(analysis, p.axis); view = rawView ? normalizeView(rawView) : null; } catch (e) { rawView = null; view = null; }
+    this.cutEmpty = !view;
+    this.pending = { ...p, analysis, view, rawView, edited: true, edits: this.cutEdits };
     this.previewCanvas = out.cutoutCanvas;
+    this._syncCutUI();
+    this._updateGuide();
   }
 
   undoCut() {
@@ -810,9 +861,11 @@ export class CameraCapture {
         };
       }
     } catch (e) { analysis = null; }
-    let view = null;
+    // v8.7: keep the RAW view (source pixels) for the common-scale 3D reconstruction, and the normalized
+    // one only as the quick non-empty check + the next-shot ghost silhouette.
+    let rawView = null, view = null;
     if (analysis) {
-      try { view = normalizeView(viewFromAnalysis(analysis, axis)); } catch (e) { view = null; }
+      try { rawView = viewFromAnalysis(analysis, axis); view = rawView ? normalizeView(rawView) : null; } catch (e) { rawView = null; view = null; }
     }
     // name only the tapped object (tight crop of the tap-selected silhouette) — full-frame label was wrong
     // when another object dominated the photo
@@ -841,10 +894,11 @@ export class CameraCapture {
       return;
     }
     this.pending = {
-      axis, analysis, view, aiCutout, label: label || null,
+      axis, analysis, view, rawView, empty: !view, aiCutout, label: label || null,
       method: sel ? sel.method : 'fallback',
       tap: { cx: tap.cx, cy: tap.cy, x: tap.x, y: tap.y },
     };
+    this.cutEmpty = !view;
     // v8.5: keep the crop-space mask session so + Add / - Erase / Undo can edit the same cutout
     this.cutSession = (sel && sel.session) ? sel.session : null;
     this.undoStack = [];
@@ -911,11 +965,22 @@ export class CameraCapture {
 
   usePending() {
     if (!this.pending || this.busy || this.stage !== 'preview') return;
+    // v8.7 (Andrew P0): last check before a shot is saved / the flow moves on to Side / Top — a blank or
+    // too-small mask can never pass (the Done button is disabled too, this blocks a stale click / key).
+    if (!this._cutHasObject()) {
+      this.cutEmpty = true;
+      this.pending = { ...this.pending, view: null, rawView: null, empty: true };
+      this._syncCutUI();
+      this._updateGuide();
+      this.audio.play && this.audio.play('nope');
+      return;
+    }
     const p = this.pending;
     this.shots.push({
-      axis: p.axis, analysis: p.analysis, view: p.view, aiCutout: p.aiCutout, label: p.label,
+      axis: p.axis, analysis: p.analysis, view: p.view, rawView: p.rawView, aiCutout: p.aiCutout, label: p.label,
       tapped: true, method: p.method,
     });
+    this.cutEmpty = false;
     this.pending = null;
     this.freeze = null;
     this.tap = null;
@@ -1062,11 +1127,15 @@ export class CameraCapture {
     await nextFrame();
     if (isCancelled()) return;
 
-    const views = shots.map((s) => s.view).filter(Boolean);
+    // v8.7: only shots that still hold a real object pass; raw (source-pixel) views go to the reconstruction
+    // so the common-scale normalisation can preserve each photo's aspect ratio.
+    const validShots = shots.filter((s) => s.view && (s.rawView || s.view));
+    const views = validShots.map((s) => s.rawView || s.view);
     if (!views.length) {
       this._endLoading(); this.busy = false; this.job = null; this.stage = 'view'; this._syncUI();
       return;
     }
+    shots.length = 0; shots.push(...validShots);
     const opts = {
       aiCutout: shots.every((s) => s.aiCutout),
       cutoutMode: shots.every((s) => s.aiCutout) ? 'ai'
@@ -1131,9 +1200,10 @@ export class CameraCapture {
     if (stage === 'tap') {
       tip = this._tapHint || (this.tap ? 'Selected! Cutting out...' : 'Tap the object to cut out');
     } else if (stage === 'preview') {
-      tip = this.brush
-        ? (this.brush === 'add' ? 'Brush on the photo to add' : 'Brush on the photo to erase')
-        : (this.cutEdits > 0 ? 'Looks good? Tap Done' : 'Fix with + Add or - Erase');
+      // v8.7: empty cutout → short easy-English prompt instead of the brush hint
+      if (!this._cutHasObject()) tip = 'Draw or tap an object first';
+      else if (this.brush) tip = (this.brush === 'add' ? 'Brush on the photo to add' : 'Brush on the photo to erase');
+      else tip = (this.cutEdits > 0 ? 'Looks good? Tap Done' : 'Fix with + Add or - Erase');
     } else if (stage === 'loading') {
       tip = (this.loading && this.loading.title) || 'Working...';
     } else {
@@ -1190,6 +1260,10 @@ export class CameraCapture {
       queue: this.queue.length, multiMode: this.multiMode,
       cut: {
         brush: this.brush,
+        empty: !!this.cutEmpty || (this.stage === 'preview' && !this._cutHasObject()),
+        canDone: this.stage === 'preview' && this._cutHasObject() && !this.busy,
+        doneDisabled: !!(this.useBtn && this.useBtn.disabled),
+        maskArea: this.cutSession && this.cutSession.mask ? this._maskPx(this.cutSession.mask) : null,
         undo: this.undoStack.length,
         canUndo: this.undoStack.length > 0 && !this.busy,
         edits: this.cutEdits,

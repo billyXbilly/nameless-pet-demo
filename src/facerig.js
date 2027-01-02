@@ -28,7 +28,7 @@ import { clamp } from './utils.js';
                  a teeth bar + two fangs, trembling
        happy   → big crescent `^ ^` closed-smile eyes with sparkle glints, rosy blush cheek pads, wide open
                  laughing mouth with tongue (evolve / pick map to happy)
-       sleepy  → closed curved eyelid lines, small “o” mouth
+       sleepy  → closed curved eyelid lines, clean 3D “Zz” mark, small “o” mouth
        ko      → X eyes
 
    OVERLAY SAFETY: on the current painted-face `.glb` textures the rig must stay OFF so its 3D eyes never
@@ -119,7 +119,34 @@ function geom(name) {
   else if (name === 'ring') _geoms[name] = new THREE.TorusGeometry(1, 0.32, 10, 24);          // full “o”
   else if (name === 'cone') _geoms[name] = new THREE.ConeGeometry(1, 1, 12);                  // apex +Y
   else if (name === 'box') _geoms[name] = new THREE.BoxGeometry(1, 1, 1);
+  else if (name === 'plane') _geoms[name] = new THREE.PlaneGeometry(1, 1);
   return _geoms[name];
+}
+
+/* v8.7: the sleepy “Z” glyph — one clean cream Z with a soft taupe clay outline (drawn on a 256² canvas) */
+let _zzTex = null;
+function zzTexture() {
+  if (_zzTex) return _zzTex;
+  if (typeof document === 'undefined') return null;
+  const cv = document.createElement('canvas');
+  cv.width = 256; cv.height = 256;
+  const ctx = cv.getContext('2d');
+  const paint = () => {
+    ctx.clearRect(0, 0, 256, 256);
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    const z = (w, col) => {
+      ctx.beginPath(); ctx.moveTo(58, 68); ctx.lineTo(198, 68); ctx.lineTo(58, 188); ctx.lineTo(198, 188);
+      ctx.lineWidth = w; ctx.strokeStyle = col; ctx.stroke();
+    };
+    z(64, '#7B6957');   // soft taupe outline
+    z(30, '#FBF3E4');   // cream clay fill
+  };
+  paint();
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.magFilter = THREE.LinearFilter; tex.minFilter = THREE.LinearFilter; tex.generateMipmaps = false;
+  _zzTex = tex;
+  return tex;
 }
 
 export class FaceRig {
@@ -201,6 +228,19 @@ export class FaceRig {
     add('fangL', 'cone', C.fang); add('fangR', 'cone', C.fang);
     add('mouthRing', 'ring', C.mouth);
     add('mouthPout', 'arc', C.mouth);
+    // v8.7: clean “Zz” sleep mark (big Z + small z planes, shown only for sleepy)
+    const zzt = zzTexture();
+    if (zzt) {
+      for (const key of ['zzBig', 'zzSmall']) {
+        // depthTest off (like the app's mood glyph sprites) → the Zz always sits cleanly in front of the clay
+        const mat = new THREE.MeshBasicMaterial({ map: zzt, transparent: true, opacity: 0, depthWrite: false, depthTest: false, side: THREE.DoubleSide, toneMapped: false });
+        const mesh = new THREE.Mesh(geom('plane'), mat);
+        mesh.name = key; mesh.renderOrder = 8; mesh.visible = false; mesh.frustumCulled = false;
+        this.root.add(mesh);
+        const z = () => ({ x: 0, y: 0, z: 0, sx: 0.001, sy: 0.001, sz: 1, rx: 0, ry: 0, rz: 0, op: 0 });
+        this.parts[key] = { mesh, mat, baseOpacity: 1, cur: z(), tgt: z() };
+      }
+    }
 
     this.setExpr(expr || 'calm', { instant: true });
   }
@@ -292,6 +332,12 @@ export class FaceRig {
     } else if (expr === 'sleepy') {
       arcs('lidL', 'lidR', -0.002 * W, 0.038 * W, Math.PI);   // closed curved eyelid lines
       this._T('mouthRing', M.x, M.y, M.z + 0.004 * W, 0.009 * W, 0.009 * W, 0.009 * W);
+      // v8.7 (Mash): clean “Zz” drifting up beside the right temple — small z first, bigger Z above-right
+      if (this.parts.zzBig && this.parts.zzSmall) {
+        const zz = Math.max(L.z, R.z) + 0.10 * W;
+        this._T('zzSmall', R.x + 0.02 * W, R.y + 0.16 * W, zz, 0.120 * W, 0.120 * W, 1, { rz: -0.10, op: 0.96 });
+        this._T('zzBig', R.x + 0.17 * W, R.y + 0.34 * W, zz, 0.175 * W, 0.175 * W, 1, { rz: 0.10, op: 1 });
+      }
     } else if (expr === 'ko') {
       const bz = zMid + 0.006 * W;
       const len = 0.072 * W, th = 0.015 * W, dp = 0.015 * W;
@@ -366,6 +412,14 @@ export class FaceRig {
       m.rotation.set(c.rx, c.ry, c.rz);
       m.visible = c.op > 0.02;
       P.mat.opacity = clamp(c.op * P.baseOpacity, 0, 1);
+      if (key === 'zzBig' || key === 'zzSmall') {
+        // gentle sleep drift: the Zz pair bobs and breathes a little
+        const ph = key === 'zzBig' ? 0.6 : 0;
+        m.position.y += Math.sin(this.t * 1.5 + ph) * 0.020 * W;
+        m.position.x += Math.sin(this.t * 1.1 + ph) * 0.010 * W;
+        P.mat.opacity *= 0.84 + 0.16 * Math.sin(this.t * 1.7 + ph);
+        P.mat.opacity = clamp(P.mat.opacity, 0, 1);
+      }
     }
   }
 
@@ -396,6 +450,8 @@ export class FaceRig {
       teethOp: +this.parts.teeth.cur.op.toFixed(2),
       fangOp: +this.parts.fangL.cur.op.toFixed(2),
       mouthRingOp: +this.parts.mouthRing.cur.op.toFixed(2),
+      zzOp: this.parts.zzBig ? +Math.max(this.parts.zzBig.cur.op, this.parts.zzSmall.cur.op).toFixed(2) : 0,
+      zzVisible: !!(this.parts.zzBig && this.parts.zzBig.mesh.visible && this.parts.zzBig.cur.op > 0.5),
       mouthDotOp: +this.parts.mouthDot.cur.op.toFixed(2),
       glintOp: +Math.max(this.parts.glintL.cur.op, this.parts.glintR.cur.op).toFixed(2),
     };

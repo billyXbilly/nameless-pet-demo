@@ -1527,7 +1527,7 @@ window.__namelessPet = {
     const c = pet.creature;
     return {
       version: 7,
-      versionTag: '8.6',
+      versionTag: '8.7',
       glb: {
         models: Object.keys(GLB_KINDS).map((k) => {
           const e = glbEntry(Number(k)) || {};

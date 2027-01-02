@@ -10,7 +10,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
        calm (soft dot eyes) · angry (battle rage) · happy (joy / evolve) · sleepy (sleep)
 
-   Query: ?facerig=preview            → 4 buddies in a row
+   Query: ?facerig=preview            → 4 buddies in a row (wide screens) — v8.7: a 2×2 grid on a portrait
+                                         phone (e.g. 390×844) so all four faces stay in frame, all facing the
+                                         camera squarely; labels sit under each buddy
           ?facerig=preview&expr=angry → one big solo face (calm | angry | happy | sleepy | curious | sulky | ko)
    Exposes window.__facerigPreview = { getState, setExpr, solo, runTests } for Playwright verification. */
 
@@ -45,6 +47,7 @@ function makeBlankBuddy(color) {
   );
   shadow.rotation.x = -Math.PI / 2; shadow.position.y = -0.505;
   shadow.userData.faceRigSkip = true;      // helper disc — not part of the body bounds for FaceAnchor ray-casts
+  shadow.userData.facerigShadow = true;    // v8.7: hidden in the floating 2×2 phone grid
   g.add(shadow);
   return g;
 }
@@ -135,6 +138,7 @@ export async function mountFacerigPreview() {
     const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.55, 40), new THREE.MeshBasicMaterial({ color: '#5a4a3a', transparent: true, opacity: 0.16, depthWrite: false }));
     shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.004; shadow.scale.set(1.0, 1.45, 1);
     shadow.userData.faceRigSkip = true;
+    shadow.userData.facerigShadow = true;    // v8.7: hidden in the floating 2×2 phone grid
     g.add(shadow);
     return g;
   }
@@ -149,7 +153,7 @@ export async function mountFacerigPreview() {
     g.position.set(xs[i], baseY, 0);
     scene.add(g);
     const rig = new FaceRig({ group: g, overlay: true, expr: def.expr });
-    entries.push({ def, group: g, rig, homeX: xs[i], t: Math.random() * 3, baseY });
+    entries.push({ def, i, group: g, rig, homeX: xs[i], homeY: baseY, worldCenterY: null, baseScale: 1, halfH: 0, t: Math.random() * 3, baseY });
   });
 
   // HTML labels (easy English)
@@ -159,16 +163,71 @@ export async function mountFacerigPreview() {
   labels.innerHTML = entries.map((e) => `<div class="fr-card"><b>${e.def.title}</b><span>${e.def.sub}</span></div>`).join('')
     + (params.get('ui') === '0' ? '' : '');
   document.body.appendChild(labels);
+  const cards = Array.from(labels.querySelectorAll('.fr-card'));
   const tag = document.createElement('div');
   tag.className = 'fr-tag';
   tag.textContent = '3D face parts · FaceRig preview' + (wantBlank ? ' · blank .glb' : ' · test blob') + (soloMode ? ' · ' + entries[0].rig.expr : '');
   document.body.appendChild(tag);
 
+  /* ------------------------------------------------ v8.7 layout: row (wide) / 2×2 grid (portrait phone)
+     On a portrait phone the 4-in-a-row lineup ran past both screen edges (calm + sleepy were cut off).
+     A 2×2 grid with a long-lens camera straight on keeps all four faces in frame AND gives every face the
+     same camera direction (no off-axis shear). Layout is recomputed on resize. */
+  let gridMode = false;
+  let gridCamD = 12;
+  const gridFov = 24;
+  function applyLayout() {
+    const w = window.innerWidth, h = window.innerHeight;
+    const aspect = w / Math.max(1, h);
+    gridMode = !soloMode && entries.length > 1 && aspect < 0.82;
+    labels.classList.toggle('grid', gridMode);
+    if (gridMode) {
+      // per-kind body metrics in group-local units: centre height, half height, half width (incl. ear fins), grid scale
+      const m = wantBlank ? { centerY: 0.38, halfH: 0.34, halfW: 0.50, gs: 1.15 } : { centerY: -0.01, halfH: 0.50, halfW: 0.46, gs: 0.86 };
+      const colX = [-(m.halfW * m.gs + 0.10), (m.halfW * m.gs + 0.10)];
+      const rowY = [1.25, -1.25];   // world Y of each row's body centre (tall portrait has room to spread)
+      const tf = Math.tan((gridFov * Math.PI / 180) / 2);
+      const needW = (colX[1] + m.halfW * m.gs) * 1.10;
+      const needH = (rowY[0] + m.halfH * m.gs + 0.45) * 1.06;   // + label card space under the top row edge
+      gridCamD = Math.max(needW / (tf * aspect), needH / tf);
+      entries.forEach((e, i) => {
+        e.homeX = colX[i % 2];
+        e.worldCenterY = rowY[Math.floor(i / 2)];
+        e.baseScale = m.gs;
+        e.halfH = m.halfH * m.gs;
+        e.halfW = m.halfW * m.gs;
+        e.homeY = e.worldCenterY - m.centerY * m.gs;
+      });
+      camera.fov = gridFov;
+    } else {
+      entries.forEach((e, i) => {
+        e.homeX = xs[i]; e.homeY = e.baseY; e.baseScale = 1; e.worldCenterY = null; e.halfH = 0; e.halfW = 0;
+      });
+      camera.fov = 30;
+    }
+    camera.updateProjectionMatrix();
+    floor.visible = !gridMode;
+    for (const e of entries) e.group.traverse((o) => { if (o.userData.facerigShadow) o.visible = !gridMode; });
+  }
+
+  const _projV = new THREE.Vector3();
+  function placeGridLabels(w, h) {
+    if (!gridMode) return;
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i], card = cards[i];
+      if (!card) continue;
+      // anchor just below the buddy's body box
+      _projV.set(e.homeX, e.worldCenterY - e.halfH - 0.16, 0.3).project(camera);
+      card.style.left = Math.round((_projV.x + 1) / 2 * w) + 'px';
+      card.style.top = Math.round((1 - _projV.y) / 2 * h) + 'px';
+    }
+  }
+
   function resize() {
     const w = window.innerWidth, h = window.innerHeight;
     renderer.setSize(w, h, false);
     camera.aspect = w / Math.max(1, h);
-    camera.updateProjectionMatrix();
+    applyLayout();
   }
   window.addEventListener('resize', resize);
   resize();
@@ -200,16 +259,27 @@ export async function mountFacerigPreview() {
         rz = Math.sin(e.t * 0.8) * 0.03;
         rig.setLook(Math.sin(e.t * 0.45) * 0.3, Math.sin(e.t * 0.3) * 0.1);
       }
-      e.group.position.set(e.homeX, e.baseY + py, pz);
+      const bs = e.baseScale || 1;
+      e.group.position.set(e.homeX, e.homeY + py * bs, pz);
       e.group.rotation.z = rz;
-      e.group.scale.set(sx, sy, sx);
+      e.group.scale.set(sx * bs, sy * bs, sx * bs);
       rig.update(dt);
     }
-    if (wantBlank) {
-      camera.position.set(0, soloMode ? -0.02 : 0.5, soloMode ? 2.0 : 8.25);
+    if (gridMode) {
+      // v8.7: straight-on long-lens camera → all four faces share the same camera direction
+      camera.position.set(0, 0, gridCamD);
+      camera.lookAt(0, 0, 0);
+      placeGridLabels(window.innerWidth, window.innerHeight);
+    } else if (wantBlank) {
+      // v8.7: on a portrait screen the solo close-up backs off so the whole face + Zz fits the narrow width
+      const asp = Math.max(0.2, window.innerWidth / Math.max(1, window.innerHeight));
+      const soloD = soloMode ? Math.max(2.0, 0.74 / (Math.tan(15 * Math.PI / 180) * asp)) : 8.25;
+      camera.position.set(0, soloMode ? -0.02 : 0.5, soloD);
       camera.lookAt(0, soloMode ? -0.19 : -0.17, 0.12);
     } else {
-      camera.position.set(0, soloMode ? 0.42 : 0.55, soloMode ? 2.85 : 8.15);
+      const asp = Math.max(0.2, window.innerWidth / Math.max(1, window.innerHeight));
+      const soloD = soloMode ? Math.max(2.85, 0.60 / (Math.tan(15 * Math.PI / 180) * asp)) : 8.15;
+      camera.position.set(0, soloMode ? 0.42 : 0.55, soloD);
       camera.lookAt(0, soloMode ? -0.01 : -0.06, 0);
     }
     renderer.render(scene, camera);
@@ -290,6 +360,7 @@ export async function mountFacerigPreview() {
     for (let i = 0; i < 6; i++) rig.update(1 / 60);
     const mS = rig.getMetrics();
     addT('sleepy_closed_eyes_o_mouth', mS.lidOp > 0.9 && mS.mouthRingOp > 0.9 && mS.pupilScale.op < 0.1, { lidOp: mS.lidOp, mouthRingOp: mS.mouthRingOp, dotOp: mS.pupilScale.op });
+    addT('sleepy_clean_zz_mark', mS.zzOp > 0.9 && mS.zzVisible === true, { zzOp: mS.zzOp, zzVisible: mS.zzVisible });
     addT('expr_aliases_pick_evolve_map_happy', (() => { rig.setExpr('evolve'); const a = rig.expr; rig.setExpr('pick'); return a === 'happy' && rig.expr === 'happy'; })(), {});
     rig.dispose();
 
@@ -315,11 +386,28 @@ export async function mountFacerigPreview() {
     ready: true,
     mode: soloMode ? 'solo' : 'lineup',
     getState() {
+      const vw = window.innerWidth, vh = window.innerHeight;
+      const screen = (e) => {
+        // project the buddy's body box (centre ± half width/height) to viewport pixels
+        const cy = e.worldCenterY !== null ? e.worldCenterY : null;
+        const out = { cx: null, cy: null, x0: null, x1: null, y0: null, y1: null, inFrame: null };
+        if (cy === null) return out;
+        const hw = e.halfW, hh = e.halfH;
+        const p = (x, y) => { _projV.set(x, y, 0).project(camera); return [(_projV.x + 1) / 2 * vw, (1 - _projV.y) / 2 * vh]; };
+        const c = p(e.homeX, cy), l = p(e.homeX - hw, cy), r = p(e.homeX + hw, cy), b = p(e.homeX, cy - hh), t = p(e.homeX, cy + hh);
+        out.cx = +c[0].toFixed(1); out.cy = +c[1].toFixed(1);
+        out.x0 = +l[0].toFixed(1); out.x1 = +r[0].toFixed(1); out.y0 = +t[1].toFixed(1); out.y1 = +b[1].toFixed(1);
+        out.inFrame = out.x0 >= 0 && out.x1 <= vw && out.y0 >= 0 && out.y1 <= vh;
+        return out;
+      };
       return {
         mode: soloMode ? 'solo' : 'lineup',
+        layout: gridMode ? 'grid-2x2' : 'row',
+        viewport: [vw, vh],
+        camera: { pos: camera.position.toArray().map((v) => +v.toFixed(2)), fov: camera.fov },
         model: wantBlank ? 'blank-blue-pebble.glb' : 'test-blob',
         fps: +fps.toFixed(1),
-        entries: entries.map((e) => ({ expr: e.rig.expr, overlay: e.rig.overlay, visible: e.rig.root.visible, rig: e.rig.getMetrics() })),
+        entries: entries.map((e) => ({ i: e.i, expr: e.rig.expr, overlay: e.rig.overlay, visible: e.rig.root.visible, screen: screen(e), rig: e.rig.getMetrics() })),
       };
     },
     setExpr, solo, runTests,

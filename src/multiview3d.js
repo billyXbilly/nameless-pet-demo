@@ -7,8 +7,10 @@ import { clamp } from './utils.js';
    How it works (all on-device, plain JS):
      1. every shot is reduced to a binary silhouette (+ photo colours) by the existing lasso analysis /
         on-device AI matte (camera.js + cutout.js)
-     2. each view is normalized into a shared 128×128 canonical raster: the FRONT shot's object height
-        = 1.0 world unit = 64 px; every other view uses the same scale and its own silhouette centre
+     2. each view is normalized into a shared 128×128 canonical raster with ONE common scale for all shots
+        (v8.7): the longest silhouette dimension over all views = 1.0 world unit = 64 px, and every view keeps
+        its own bbox aspect ratio and silhouette centre — so a wide / flat object keeps its true W:H:D
+        proportions instead of every view being normalized to the same height and clipped to a 1:1:1 cube
      3. a 28³ voxel grid is intersected against the extruded silhouettes — v8.6 orthogonal 3-axis
         (Front · Side · Top, the iPhone-cutout way: shoot front, turn 90°, shoot top from above):
           front (camera at +Z) : (X, Y)     side (camera at +X) : (−Z, Y)     top (camera at +Y, looking down) : (X, −Z)
@@ -23,9 +25,9 @@ import { clamp } from './utils.js';
 
    HONEST LIMITS (also stated in the UI badge / code): the visual hull cannot see CONCAVE interiors,
    under-cuts, handle holes or the unseen bottom/back; a 2-view hull (front+side, no top) is extruded
-   straight through in Z as before; each view's
-   centring is estimated from its own silhouette bounding box, so the scale between shots is a guess
-   (objects should be photographed at similar distance). */
+   straight through in Z as before; each view's centring is estimated from its own silhouette bounding box,
+   and the common scale assumes the shots were taken at a similar distance (a photo taken much closer or
+   farther still reads larger / smaller). */
 
 export const CANON_RES = 128;
 export const CANON_PX = 64; // pixels per world unit (object height = 1)
@@ -55,10 +57,10 @@ export function viewFromAnalysis(analysis, axis) {
   return { axis, w, h, mask, rgba };
 }
 
-/** normalize a raw view into the shared canonical raster (centred on its silhouette bbox) */
-export function normalizeView(view, sharedScale = null) {
-  if (view.normalized) return view;
-  const { w, h, mask, rgba } = view;
+/** foreground bounding box of a raw view in source pixels (null when the mask is empty) */
+export function maskBBox(view) {
+  if (!view || !view.mask) return null;
+  const { w, h, mask } = view;
   let minX = w, maxX = -1, minY = h, maxY = -1;
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
@@ -68,7 +70,32 @@ export function normalizeView(view, sharedScale = null) {
     }
   }
   if (maxX < 0) return null;
-  const bh = maxY - minY + 1, bw = maxX - minX + 1;
+  return { minX, maxX, minY, maxY, bw: maxX - minX + 1, bh: maxY - minY + 1 };
+}
+
+/** v8.7: ONE shared scale for every raw view so each photo keeps its own bbox aspect ratio.
+    The longest silhouette dimension across all views maps to CANON_PX px = 1 world unit, so any view fits
+    inside the [-0.5, 0.5] voxel domain (no wide-axis clipping to 1:1:1). Returns null when no raw view. */
+export function sharedScaleFor(rawViews) {
+  let maxExt = 0;
+  for (const v of rawViews || []) {
+    if (!v || v.normalized) continue;
+    const bb = maskBBox(v);
+    if (!bb) continue;
+    if (bb.bw > maxExt) maxExt = bb.bw;
+    if (bb.bh > maxExt) maxExt = bb.bh;
+  }
+  return maxExt > 0 ? CANON_PX / maxExt : null;
+}
+
+/** normalize a raw view into the shared canonical raster (centred on its silhouette bbox) */
+export function normalizeView(view, sharedScale = null) {
+  if (!view) return null;
+  if (view.normalized) return view;
+  const { w, h, mask, rgba } = view;
+  const bbox = maskBBox(view);
+  if (!bbox) return null;
+  const { minX, maxX, minY, maxY, bh, bw } = bbox;
   if (bh < 8 || bw < 8) return null;
   const scale = sharedScale || (CANON_PX / bh); // canonical px per source px
   const cx = (minX + maxX + 1) / 2, cy = (minY + maxY + 1) / 2;
@@ -87,10 +114,12 @@ export function normalizeView(view, sharedScale = null) {
       nrgb[o * 3] = rgba[i * 4]; nrgb[o * 3 + 1] = rgba[i * 4 + 1]; nrgb[o * 3 + 2] = rgba[i * 4 + 2];
     }
   }
-  // drop empty normalized views (bad mask)
+  // drop empty normalized views (bad mask). v8.7: with the common longest-axis scale a thin side view can
+  // legitimately land on fewer canonical pixels than the old per-view height fill, so the floor is 12 px
+  // (an erased / blank mask still has 0 px and is dropped).
   let cnt = 0;
   for (let i = 0; i < R * R; i++) cnt += nm[i];
-  if (cnt < 40) return null;
+  if (cnt < 12) return null;
   return { axis: view.axis, normalized: true, mask: nm, rgb: nrgb, scale, extentX: (bw * scale) / CANON_PX, aspect: bw / bh };
 }
 
@@ -156,8 +185,13 @@ const FACE_DEFS = [
 export function reconstructFromViews(rawViews, opts = {}) {
   const list = (rawViews || []).filter(Boolean);
   if (!list.length) return null;
+  // v8.7 (Andrew P0): one common scale from ALL raw views' silhouette extents (longest-axis based).
+  // Previously camera.js normalized every shot on its own (height → 64 px), so a W180 H120 D160 object had
+  // each view clipped to the ±0.5 voxel box → 1:1:1. Pre-normalized views (demo presets, saved rasters)
+  // already carry their own shared canonical scale and are used as-is (sharedScale stays null for them).
+  const sharedScale = sharedScaleFor(list);
   const frontRaw = list.find((v) => v.axis === 'front') || list[0];
-  const front = normalizeView(frontRaw);
+  const front = normalizeView(frontRaw, sharedScale);
   if (!front) return null;
   // make sure the primary view is tagged front for the mask math
   front.axis = 'front';
@@ -166,7 +200,7 @@ export function reconstructFromViews(rawViews, opts = {}) {
   const order = { front: 0, side: 1, top: 2 };
   const seen = new Set(['front']);
   const others = list.filter((v) => v !== frontRaw && (v.axis === 'side' || v.axis === 'top') && !seen.has(v.axis))
-    .map((v) => normalizeView(v, front.scale)).filter(Boolean)
+    .map((v) => normalizeView(v, sharedScale)).filter(Boolean)
     .filter((v) => { if (seen.has(v.axis)) return false; seen.add(v.axis); return true; });
   const views = [front, ...others].sort((a, b) => (order[a.axis] ?? 9) - (order[b.axis] ?? 9));
   const hasSide = views.some((v) => v.axis === 'side');
@@ -573,8 +607,10 @@ export function makeDemoTwoView(preset = 'mug') {
    data-URLs so the visual hull can be rebuilt exactly after a reload (no server, a few KB per view). */
 export function packViews(views) {
   const out = [];
+  // v8.7: pack with the same common scale the reconstruction used, so a restored save rebuilds the same shape
+  const shared = sharedScaleFor(views);
   for (const v of views || []) {
-    const nv = v.normalized ? v : normalizeView(v);
+    const nv = v.normalized ? v : normalizeView(v, shared);
     if (!nv) continue;
     const R = CANON_RES;
     const cv = document.createElement('canvas');

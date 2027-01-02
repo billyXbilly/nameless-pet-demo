@@ -437,6 +437,9 @@ body.op-selected .op-hint { opacity: 0; transform: translateX(-50%) translateY(1
 #camera-overlay[data-stage="preview"] .scan-btn[data-stage-only~="preview"] { display: flex !important; }
 #camera-overlay[data-stage="loading"] .scan-bar { display: none !important; }
 .scan-btn.use { background: rgba(255, 236, 200, 0.95); color: #5b3a10; border-color: rgba(255, 255, 255, 0.5); }
+/* v8.7: Done on the cutout preview is off while the mask is empty (erased to 0 px) */
+.scan-btn.use:disabled, .scan-btn.use.disabled { opacity: 0.34; filter: grayscale(0.55); cursor: default; }
+.scan-btn.use:disabled:active, .scan-btn.use.disabled:active { transform: none; }
 #camera-overlay[data-stage="loading"] .cam-ai { opacity: 0 !important; }
 #camera-overlay[data-stage="tap"] .scan-tip, #camera-overlay[data-stage="preview"] .scan-tip { background: rgba(255, 236, 200, 0.92); color: #5b3a10; font-weight: 800; }
 
@@ -629,6 +632,9 @@ body.facerig-preview #scene { position: fixed; inset: 0; width: 100vw; height: 1
 .fr-card b { display: block; font-size: 15px; font-weight: 800; letter-spacing: 0.01em; }
 .fr-card span { display: block; margin-top: 2px; font-size: 11.5px; font-weight: 600; color: #7b6b5b; }
 .fr-labels.solo .fr-card { max-width: 260px; }
+/* v8.7: portrait phone 2×2 grid — each label card sits right under its own buddy (positioned from 3D projection) */
+.fr-labels.grid { display: block; top: 0; bottom: 0; padding: 0; }
+.fr-labels.grid .fr-card { position: absolute; left: 0; top: 0; width: 40vw; max-width: 168px; transform: translateX(-50%); flex: none; }
 .fr-tag {
   position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 20; pointer-events: none;
   padding: 8px 16px; border-radius: 999px; background: rgba(28, 25, 22, 0.55); color: #FFF6E6;

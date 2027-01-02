@@ -260,15 +260,10 @@ const MOODS = {
   sleepy: { layers: [{ art: 'zz', x: 0.17, y: 0.06, s: 0.80, d: 0.0, w: 0.05, f: 0.9, tw: 0.04 }] },
   angry: {
     layers: [
-      // v8.5 balanced rage cluster: main vein 0.78 (was 1.55 — it covered the face), pushed to the temple,
-      // then a mini vein, bolt, zigzag crackle, two rising steam puffs and a small flame around the head rim
-      { art: 'vein', x: 0.34, y: 0.02, s: 0.78, d: 0.0, w: 0.04, f: 15, tw: 0.15, boil: 1 },
-      { art: 'bolt', x: 0.72, y: 0.30, s: 0.52, d: 0.04, w: 0.09, f: 11, tw: 0.24, rot: 0.24 },
-      { art: 'veinSmall', x: 0.56, y: 0.34, s: 0.40, d: 0.09, w: 0.04, f: 13, tw: 0.20, boil: 1 },
-      { art: 'spark', x: -0.60, y: 0.40, s: 0.52, d: 0.08, w: 0.08, f: 16, tw: 0.30, rot: -0.18 },
-      { art: 'steam', x: -0.36, y: 0.18, s: 0.56, d: 0.12, w: 0.05, f: 2.7, tw: 0.05, drift: 1 },
-      { art: 'flame', x: -0.10, y: 0.46, s: 0.40, d: 0.17, w: 0.07, f: 12, tw: 0.13, boil: 1 },
-      { art: 'steam', x: 0.14, y: 0.60, s: 0.40, d: 0.23, w: 0.04, f: 2.2, tw: 0.04, drift: 1 },
+      // v8.7 (Mash v8.5 review): battle used to stack vein + bolt + mini vein + spark + 2 steam puffs + flame
+      // around each head and they overlapped into noise. Keep ONE highest-priority icon — the main anger vein
+      // at the temple — and drop the rest (the hard shiver / boil still carries the rage).
+      { art: 'vein', x: 0.34, y: 0.04, s: 0.88, d: 0.0, w: 0.04, f: 15, tw: 0.15, boil: 1 },
     ],
   },
   happy: {
@@ -277,7 +272,9 @@ const MOODS = {
       { art: 'star4', x: 0.24, y: 0.10, s: 0.82, d: 0.0, w: 0.07, f: 3.4, tw: 0.10, spin: 0.5 },
       { art: 'star4s', x: -0.42, y: 0.30, s: 0.50, d: 0.06, w: 0.10, f: 4.6, tw: 0.28, spin: 1.3 },
       { art: 'star4s', x: 0.62, y: 0.42, s: 0.36, d: 0.13, w: 0.12, f: 5.3, tw: 0.34, spin: -1.6 },
-      { art: 'heart', x: -0.06, y: 0.54, s: 0.46, d: 0.10, w: 0.09, f: 3.9, tw: 0.12 },
+      // v8.7 (Mash): the heart sat high enough to be clipped by the top screen edge right after the pick →
+      // lowered from y 0.54 to 0.40 (still above the head, safe inside the portrait frame)
+      { art: 'heart', x: -0.06, y: 0.40, s: 0.46, d: 0.10, w: 0.09, f: 3.9, tw: 0.12 },
       { art: 'star4s', x: 0.86, y: 0.10, s: 0.28, d: 0.22, w: 0.08, f: 6.1, tw: 0.4, spin: 1.9 },
       // (the two rosy cheek pads are appended per-creature in _setMood from `this.blush` world coords)
     ],
