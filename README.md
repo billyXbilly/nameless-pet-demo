@@ -58,7 +58,7 @@
 - **3D FaceRig 민무늬 `.glb` 실물 검증 범위:** `?facerig=preview&model=blank`로 민무늬 파란 넙적이(`public/models/blank-blue-pebble.glb`, 4.05 MB)에 얹는 것은 확인했지만, ① 게임 본편(`GLB_KINDS.blank=true` 경로)에서의 자동 오버레이는 아직 모델 교체 전이라 미검증, ② 초록 각돌(512 추출 찢김 결함)·크림 씨앗(나뭇가지 분리) 민무늬 `.glb`는 앵커·자세 캘리브레이션이 필요해 연결하지 않았다. ③ 파츠는 클레이 재질이지만 현재 모델의 텍스처(회색 반점)는 추출 원본 그대로다.
 - **glb 페인트 얼굴과 2D 글리프의 공존:** 기존 통메시 `.glb`는 얼굴이 텍스처에 박혀 있어 angry/happy의 눈·입 자체는 여전히 안 바뀐다(2D 글리프 + 몸 연출로 표현). 진짜 3D 눈·입 변화는 FaceRig가 민무늬 `.glb`에서 켜질 때부터다. 볼터치 패드 위치(`GLB_KINDS.blush`)는 스크린샷 보고 세 종에 맞춘 값이라, 모델 교체 시 재보정이 필요할 수 있다.
 - **브러시 크기·Undo 깊이:** 브러시는 화면 기준 22px 고정 원형이고, Undo는 스트로크 단위 최대 16개. 편집 후 재분석(`analyzeLasso`)은 3/4단계와 같은 파이프라인이라 큰 사진에서도 수십 ms 수준이나, 저사양 실기기 지연은 미측정이다.
-- **Vercel 프리뷰 수치는 이 문서 작성 후 배포 검증에서 갱신**했다(아래 검증 요약·`verify-report.json`).
+- **프리뷰 배포 검증(최종 커밋 기준, Playwright 1280×800 + 390×844):** 프리뷰 URL **HTTP 200**, `versionTag 8.5`, `.glb` 3종 ready, 콘솔 에러 **0** · pageerror **0** · 4xx/5xx **0**, 산출물 스크린샷 48장. 표정 3종 × calm/angry/happy(+sleepy)·배틀 angry/승자 happy, `?facerig=preview` 테스트 몸 11/11·민무늬 `.glb` 12/12 단위 테스트 통과, 누끼 미리보기 면적 8,745 → +Add 12,542 → -Erase 11,503 → Undo 12,542 → Undo 8,745(원복) → Re-tap → 다른 물체 5,358 → Done → `2/3 · Side (90°)`, 모바일 가로 오버플로 0, `Demo sample · 3-view` 배지 정상, 배틀 `Foe Pebble wins!` 확인. (헤드리스 SwiftShader에서 배틀 1판이 ~60초 걸리고 `glLost`플래그가 1 찍히는 경우가 있어 배틀·데모 배지는 새 컨텍스트에서 단독 재시도로 검증했다 — 수치는 `downloads/nameless-pet-demo-v8.5/verify-report.json`.)
 
 ---
 
