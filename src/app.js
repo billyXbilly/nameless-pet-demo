@@ -369,6 +369,9 @@ const battle = new SumoBattle({
       CAM_BATTLE = makeBattleCam();
       camera.fov = battleFov(window.innerWidth / Math.max(1, window.innerHeight));
       camera.updateProjectionMatrix();
+      // v8.6: the portrait battle rig sits ~14.2 from its target; raise the orbit zoom-out limit (home: 12)
+      // so OrbitControls.update() does not pull the battle camera back in (it silently clamped 13.28 → 11.25).
+      controls.maxDistance = 16;
       animateCamera(CAM_BATTLE.pos, CAM_BATTLE.target, 1.0);
       updateUI();
     },
@@ -383,6 +386,7 @@ const battle = new SumoBattle({
       if (hpColMe) { hpColMe.classList.remove('win', 'lose'); hpColFoe.classList.remove('win', 'lose'); }
       camera.fov = aspectFov(window.innerWidth / Math.max(1, window.innerHeight));
       camera.updateProjectionMatrix();
+      controls.maxDistance = 12;
       animateCamera(CAM_HOME.pos, CAM_HOME.target, 0.9);
       pet.onReturnFromBattle();
       updateUI();
@@ -1283,6 +1287,7 @@ function onResize() {
     CAM_BATTLE = makeBattleCam();
     camera.fov = battleFov(w / h);
     camera.updateProjectionMatrix();
+    controls.maxDistance = 16;
     camera.position.copy(CAM_BATTLE.pos);
     controls.target.copy(CAM_BATTLE.target);
     controls.update();
