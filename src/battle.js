@@ -34,8 +34,9 @@ const CFG = {
   damageScale: 1.85,     // heavier hits (same hit-stop feel) so HP actually runs out around the ring phase
   bumpScale: 1.4,
   bodyBound: 0.90,       // v8.6: early ring cushion keeps body centres inside 0.90×ringR (was 0.93) — no overhang at the lip
-  outMaxR: 2.8,          // v8.6: knock-out slide is capped at this floor radius (still past the 2.5 platform edge) so the
-                         // tumbling loser stays inside the portrait battle frame instead of sliding off-screen
+  outMaxR: 2.7,          // v8.6: knock-out slide is capped at this floor radius (still past the 2.5 platform edge) so the
+                         // tumbling loser stays inside the portrait battle frame (≥ ~15px conservative margin) instead
+                         // of sliding up to radius 4–8 off-screen
 };
 
 function makeFighterVisual(genome) {

@@ -52,7 +52,7 @@ function makeBattleCam() {
   // v8.3 (Mash memo): portrait battle camera pulled back ~9% so the ring keeps ~7% side margins
   // (was 1.9%/2.3% — the ring edge nearly touched the phone edges)
   // v8.6: portrait battle rig pulled back to 1.24× + FOV 56→58. With the ring cushion body bound (0.90·ring)
-  // and the knock-out slide cap (battle.js outMaxR 2.8) both bodies now stay inside the 390px frame with
+  // and the knock-out slide cap (battle.js outMaxR 2.7) both bodies now stay inside the 390px frame with
   // ≥ ~40px fight margin and ≥ ~10px even when the loser tumbles off the cushion (was 3.6px / clipped).
   if (aspect < 0.8) return { pos: new THREE.Vector3(0, 5.38, 13.28), target: new THREE.Vector3(0, 0.30, 0.05) };
   if (aspect < 1.15) return { pos: new THREE.Vector3(0, 3.55, 7.9), target: new THREE.Vector3(0, 0.38, 0) };
