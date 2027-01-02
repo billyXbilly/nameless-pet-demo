@@ -1,13 +1,61 @@
-# 클레이 버디 — v8.7 (교차검수 버그 5건 수정: 빈 누끼 Done 가드 · 공통 스케일 비율 보존 · FaceRig 모바일 2×2 + sleepy Zz · 제목 v8.7 · 배틀 아이콘 정리)
+# 클레이 버디 — v8.8 (1장 저장/복원 깊이 버그 수정 · 1장 클레이 깊이 선택 Flat/Normal/Plump · HP 바 대비 · Pick 점프 하트 높이)
 
 무광 클레이 생명체가 사진으로 가져온 물건을 삼키며 진화하는 3D 토이. **펫은 말을 못 하지만(대사 없음) 게임 UI·안내·라벨은 쉬운 영어로 친절하게** 안내한다.
-**브랜치:** `chips/v8.7` (`chips/v8.6` `1382050`에서 분기 — `main` `cf2d4cb` · `chips/v7.1` · `andrew/v7.1` · `mash/v7.1` · `chips/v8-glb` · `chips/v8.1` ~ `chips/v8.6` 보호 브랜치 전부 그대로)
-**프리뷰 URL:** https://nameless-pet-demo-git-chips-v87-billyxbilly.vercel.app/ (브랜치 `chips/v8.7` → Vercel 슬러그 `chips-v87`)
-**이전(v8.6):** https://nameless-pet-demo-git-chips-v86-billyxbilly.vercel.app/
-**3D 표정 파츠 프리뷰:** https://nameless-pet-demo-git-chips-v87-billyxbilly.vercel.app/?facerig=preview · `?facerig=preview&model=blank` (모바일 세로 390×844는 2×2 그리드)
+**브랜치:** `chips/v8.8` (`chips/v8.7` `0e8c4aa`에서 분기 — `main` `cf2d4cb` · `chips/v7.1` · `andrew/v7.1` · `mash/v7.1` · `chips/v8-glb` · `chips/v8.1` ~ `chips/v8.7` 보호 브랜치 전부 그대로)
+**프리뷰 URL:** https://nameless-pet-demo-git-chips-v88-billyxbilly.vercel.app/ (브랜치 `chips/v8.8` → Vercel 슬러그 `chips-v88`)
+**이전(v8.7):** https://nameless-pet-demo-git-chips-v87-billyxbilly.vercel.app/
+**3D 표정 파츠 프리뷰:** https://nameless-pet-demo-git-chips-v88-billyxbilly.vercel.app/?facerig=preview · `?facerig=preview&model=blank` (모바일 세로 390×844는 2×2 그리드)
 **라이브(v7):** https://nameless-pet-demo.vercel.app/ (서버비 0원 · 전부 온디바이스)
 
-## v8.7에서 바뀐 것 — 앤드류 · 매쉬 `v8.5/v8.6` 교차검수 확실한 버그 5건
+## v8.8에서 바뀐 것 — 앤드류 `v8.7` P0(1장 저장 깊이) + 매쉬 `v8.7` 2건 + 사진 1장 깊이 선택 프로토타입
+
+### 1) [P0] 단일 사진 저장/복원 깊이 `+60.8%` 버그 수정 (`src/multiview3d.js`, `src/objects.js`, `src/app.js`)
+- **원인(앤드류):** 새로고침 복원은 `packViews`가 저장한 128×128 정규화 래스터로 다시 만드는데, 그때 **`extentX`가 저장되지 않아** 복원된 뷰의 `extentX`가 `undefined`였다. `single` 깊이 반지름 `singleR = 0.30·extentX + 0.13`이 `extentX ?? 1`로 계산돼 얇은 물체도 기본값 `0.43`(두툼)으로 부풀려졌다.
+- **수정:** `normalizeView`가 **`extentX`·`extentY` 둘 다**(월드 단위, 최장 실루엣 변 = 1) 계산 → `packViews`가 정규화 래스터 옆에 **정확한 double 값**으로 저장 → `unpackViews`가 복원. **v8.7 이전 저장분(extent 없음)** 은 128² 캐논 마스크 **bbox에서 재계산**(`viewExtent`). 이제 `single` 깊이는 extents와 `depthPreset`만으로 결정된다.
+- **검증(Node 재현 + 프리뷰 실동작):** 얇은 물체(세로 1 : 가로 0.35 스타디움, 1장 경로)에서 v8.7은 `size.z 0.283 → 0.421 (**+48.8%**)`, 복셀 `2,298 → 3,140`로 재현. v8.8은 `0.468 → 0.468`(**차 0.000**), 복셀 `3,412 → 3,412`(**Δ 0**) · 레거시(extent 없는 저장) 폴백도 동일값. 프리뷰에서 실제 사진 1장으로 만든 Flat/Normal/Plump 3개 모두 새로고침 전후 `size x/y/z 차 0.000`, 복셀 차 **0**.
+
+### 2) [신규 프로토타입] 사진 1장 클레이 깊이 선택 `Flat / Normal / Plump` + `Finish (1 photo)` (`index.html`, `src/camera.js`, `src/multiview3d.js`, `src/style.css`)
+- **UI:** `1/3 · Front` 누끼 미리보기에 **파스텔 클레이 알약 3버튼 `Flat / Normal / Plump`**(기본 `Normal`)와 **`Finish (1 photo)`** 버튼을 추가. 안내 팁 `Pick a depth, then Finish (1 photo)`. 2/3·3/3 촬영과 `Done`(다음 컷으로) 흐름은 그대로 — 깊이 선택은 1/3 미리보기에서만 보이고 2/3 미리보기에서는 숨겨진다.
+- **깊이 계산:** 1장 부풀림은 실루엣 가장자리에서의 거리 d에 대해 반지름 R인 클레이 단면 `z(d) = sqrt(2Rd − d²)`. 실루엣 최대 내접 반지름 `dmax`를 재서 가장 깊은 부분이 목표 깊이/높이 비율 `T`에 닿도록 `R` 결정 → **`Flat T=0.40` · `Normal T=0.72` · `Plump T=1.00`**(zmax는 복셀 도메인 ±0.5로 상한, 얇은 물체의 Plump는 깊이 1.0×를 꽉 채움).
+- **저장/복원:** `analysis.depthPreset`·`depthRatio`로 저장되고 새로고침 때 같은 프리셋으로 재구성(기본 Normal, v8.7 이전 저장분은 Normal).
+- **검증(프리뷰, 같은 사진 1장 = 얇은 펜 모양 누끼):**
+
+| 프리셋 | 목표 T | 실측 `z` | 실측 z/y | 복셀 |
+|---|---|---|---|---|
+| Flat | 0.40 | 0.282 | **0.428** | 3,632 |
+| Normal | 0.72 | 0.471 | **0.714** | 5,674 |
+| Plump | 1.00 | 0.657 | **0.995** | 7,444 |
+
+  x 0.283·y 0.660은 세 프리셋 동일(실루엣은 그대로, 깊이만 변화). 노드 합성 4형상(0.35·0.55·0.7 얇기, 넓은 1×0.5)에서도 `Flat 0.357~0.428 / Normal 0.709~0.714 / Plump 0.924~1.000`. 저장→복원 후 3개 모두 정확히 동일(위 1항).
+
+### 3) 배틀 HP 바 내부 채움 대비 상향 (`src/style.css`) — 매쉬 `v8.7`
+- `You` 채움을 연한 금색→주황에서 **딥 오렌지→코랄**(`#ffa23a → #f25c2a`)로, `Foe`를 연파랑→중간파랑에서 **선명한 블루**(`#5aa2f5 → #2f5ce0`)로, 트랙을 `rgba(70,58,46,0.26)` + 더 진한 안쪽 그림자로 바꿔 채워진 정도가 한눈에 읽히게 했다.
+- **실측(프리뷰, 전투 중 채움 44~80% 프레임의 실제 스크린샷 픽셀 평균):** 트랙 빈 부분 RGB `218,211,202 → 201,194,185`. `You` 채움 `255,180,87 → 248,132,58`(트랙 대비 휘도비 1.19 → **1.43**), `Foe` 채움 `145,175,246 → 76,132,235`(1.46 → **2.05**). 모바일 390×844 (`141×11px`)·데스크톱 1280×800 (`293×11px`) 모두 확인.
+
+### 4) Pick 확정 직후 점프 최고점 하트·별 높이 보정 (`src/glbface.js`) — 매쉬 `v8.7`
+- `happy` 무드 레이어를 **하트 `y 0.40 → 0.30`**, 왼쪽 반짝이 `0.30 → 0.25`, 오른쪽 위 반짝이 `0.42 → 0.30`으로 낮췄다.
+- **실측(프리뷰, Pick 확정 첫 점프 최고점 프레임 고정 `pickT 0.167~0.200 · hopY 0.289~0.300`, 화면 최상단 레이어의 상단 y):** 모바일 390×844 **322.7 → 328.2px**, 데스크톱 1280×800 **99.2 → 107.6px**, 와이드 1920×959 **124.2 → 134.9px** (하트만 보면 322.7→328.6 / 114.8→124.5 / 143.3→159.6). 전 화면에서 잘림 없이 상단 여백 100px 이상.
+
+### 5) 소규모 안전 가드 (`src/camera.js`, `src/app.js`)
+- **3축 불일치 null 빌드 가드(앤드류):** `onCapture`가 성공 여부(`true/false`)를 돌려주고, 뷰가 교차해 복원이 **null이면 완료음을 재생하거나 오버레이를 닫지 않고** `Could not build it. Tap Photo to try again` 안내와 함께 `1/3 · Front`로 되돌린다(샷 초기화). 검증: 서로 교차하지 않는 front/side 뷰로 `finish()` → `directOnCaptureReturn false`, `open true`, `stage view`, `shots 0`, 재생된 소리 목록에 `chime` 없음.
+- **복원 메타데이터:** 저장분에 뷰가 3개지만 하나가 깨져 2뷰로 재구성된 경우에도 `method/viewsUsed/nViews/voxelCount`는 **재구성 결과 값**을 유지한다(저장된 라벨 덮어쓰기 방지).
+- `<title>` **`Clay Buddy · v8.8`** / `versionTag '8.8'`.
+
+### v8.8 검증 요약 (프리뷰 URL, 1280×800 · 390×844 · 1920×959)
+- `npm run build` 성공. 프리뷰 **HTTP 200**, `title Clay Buddy · v8.8`, `versionTag 8.8`, 콘솔 에러 **0** · pageerror **0** · 4xx/5xx **0**, 가로 오버플로 0(데스크톱·모바일).
+- 2샷 회귀: Front 미리보기 `Done` → `2/3 · Side (90°)` → 미리보기에서 깊이 선택 숨김 확인 → `Done` → `3/3 · Top (from above)` → `Done` → `hull2`(2-view) 정상 생성.
+- 산출물: `downloads/nameless-pet-demo-v8.8/` — `01-single-depth-selector.png`(모바일) · `01b-desktop-single-depth-selector.png` · `02-single-depth-comparison.png` · `03-single-reload-check.png` · `04-battle-hp-contrast.png`(모바일) · `04b-desktop-battle-hp-contrast.png` · `05-pick-jump-apex-heart.png`(모바일) · `05b-desktop-pick-jump-apex-heart.png` · `verify-report.json` · `depth-node-test.json` · `v87-vs-v88.json` · `baseline-v87-apex.json` · `baseline-v87-hp.json` · `verify_v88.py`.
+
+### 정직한 한계 (v8.8)
+- **깊이는 여전히 1장 대칭 추정**이다(실제 깊이 스캔 아님). 목표 T(0.40/0.72/1.00)는 합성 형상으로 보정한 값이고, 얇은 테스트 물체 실측은 0.428 / 0.714 / 0.995. 복셀 `N=28`이라 ±1복셀 ≈ 3.5% 단위 오차가 남고, Plump는 ±0.5 복셀 도메인 상한 때문에 깊이 1.0×를 넘지 못한다.
+- **v8.7 이전 저장분(extent 없음)** 은 캐논 마스크 bbox로 재계산하므로 1px 반올림(≈1.5% 이하) 차이가 날 수 있다(테스트 얇은 물체에서는 정확히 일치).
+- **점프 최고점 고정 프레임 측정**은 헤드리스 SwiftShader 3개 뷰포트에서 `opening.update`를 `pickT≈0.165`에 멈춰 실측한 것. 매쉬가 본 '화면 최상단에 닿는' 순간은 v8.7 기준선에서도 상단 여백 99~322px로 재현되지 않아, 개선 폭은 최상단 레이어 +5.5 / +8.4 / +10.7px이다.
+- **HP 대비**는 색상·채도·트랙 명도를 올린 것이고, 채도 높은 주황은 휘도 자체가 높아 WCAG 휘도비로는 1.43(파랑 2.05)이다. 스크린샷 육안 구분은 확실하다.
+- 깊이 프리셋은 `single`(1장) 경로에만 적용된다(2·3장 Visual Hull은 그대로). 실기기 카메라·실물 촬영은 미검증.
+
+---
+
+## (이전) v8.7에서 바뀐 것 — 앤드류 · 매쉬 `v8.5/v8.6` 교차검수 확실한 버그 5건
 
 ### 1) 빈 누끼 `0px` `Done` 가드 (`src/camera.js`, `src/style.css`)
 - **증상(앤드류 P0):** 누끼 미리보기에서 `- Erase`로 물체를 전부 지워 마스크가 비어도 `Done`이 눌려 빈 이미지가 저장되고 다음 뷰(`Side`/`Top`)로 넘어갔다.
