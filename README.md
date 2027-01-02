@@ -4,7 +4,7 @@
 **브랜치:** `chips/v8.5` (`chips/v8.4` `9e50446`에서 분기 — `main` `cf2d4cb` · `chips/v7.1` `676ef90` · `andrew/v7.1` `d879087` · `mash/v7.1` `711cf76` · `chips/v8-glb` `8ed8e31` · `chips/v8.1` `2a0dea8` · `chips/v8.2` `094b009` · `chips/v8.3` `6e45107` · `chips/v8.4` `9e50446` 는 그대로)
 **프리뷰 URL:** https://nameless-pet-demo-git-chips-v85-billyxbilly.vercel.app/ (브랜치 `chips/v8.5` → Vercel 슬러그 `chips-v85`)
 **이전(v8.4):** https://nameless-pet-demo-git-chips-v84-billyxbilly.vercel.app/
-**3D 표정 파츠 프리뷰:** https://nameless-pet-demo-git-chips-v85-billyxbilly.vercel.app/?facerig=preview (4종 나란히) · `?facerig=preview&expr=angry|happy|calm|sleepy` (단독 확대)
+**3D 표정 파츠 프리뷰:** https://nameless-pet-demo-git-chips-v85-billyxbilly.vercel.app/?facerig=preview (테스트 몸 4종 나란히) · `?facerig=preview&expr=angry|happy|calm|sleepy` (단독 확대) · **`?facerig=preview&model=blank`** (실제 민무늬 파란 넙적이 `.glb`에 얹은 4종)
 **라이브(v7):** https://nameless-pet-demo.vercel.app/ (서버비 0원 · 전부 온디바이스)
 
 ## v8.5에서 바뀐 것 — 표정(갭모에) + 누끼(경계·보정) 집중 디벨롭
@@ -25,7 +25,8 @@
 - **기쁨/진화(happy·pick·evolve 별칭):** 활짝 휜 반달 눈(`^ ^` 토러스 아크) · 반짝 하이라이트 · **분홍 볼터치 패드 2개** · 큰 웃는 입 + 혀.
 - **졸림/수면(sleepy):** 감긴 곡선 눈꺼풀 · 작은 오므린 입(o). curious(한쪽 눈썹 + 동그란 입) · sulky(반쯤 감긴 눈 + 삐진 입) · ko(X 눈)도 지원.
 - **overlay 기본 `false`:** 현재 얼굴이 텍스처에 그려진 통메시 `.glb` 위에서는 `FaceRig`가 생성돼 달라붙어도 `root.visible=false`로 절대 겹치지 않는다(실측: 앱 상태 `morphology.faceRig = {overlay:false, enabled:false, visible:false, source:'raycast'}`). `GLB_KINDS[idx].blank = true`인 민무늬 모델이 들어오면 자동으로 켜진다.
-- **증명:** `src/facerig_preview.js` + `?facerig=preview`. 민무늬 클레이 대체 테스트 몸(구+발 2개, 얼굴 텍스처 없음) 4개에 rig를 올려 calm/angry/happy/sleepy를 실제 3D 파츠로 렌더하고, `window.__facerigPreview.runTests()` **11개 단위 체크 전부 통과**(파츠 24개 메시·앵커 해석·눈 지름/간격/돌출 비율·깜빡임·angry/happy/sleepy 파츠 on/off·별칭·overlay 기본 off).
+- **증명 ① 테스트 몸:** `src/facerig_preview.js` + `?facerig=preview`. 민무늬 클레이 대체 테스트 몸(구+발 2개, 얼굴 텍스처 없음) 4개에 rig를 올려 calm/angry/happy/sleepy를 실제 3D 파츠로 렌더하고, `window.__facerigPreview.runTests()` **11개 단위 체크 전부 통과**(파츠 24개 메시·앵커 해석·눈 지름/간격/돌출 비율·깜빡임·angry/happy/sleepy 파츠 on/off·별칭·overlay 기본 off).
+- **증명 ② 실제 민무늬 `.glb`:** 같은 날 11:50 재시도로 확보된 `downloads/glb-blank/blue-pebble-blank.glb`(12.96 MB)를 gltf-transform(weld→simplify 0.09→resize 1024→webp→quantize)으로 **4.05 MB**로 줄여 `public/models/blank-blue-pebble.glb`에 넣고, `?facerig=preview&model=blank`에서 **얼굴이 텍스처에 없는 진짜 민무늬 클레이 몸 위에 FaceRig 3D 눈·입**을 얹었다. 레이캐스트 앵커가 실제 표면에 안착(실측 width 0.9919, eyeSpacingRatio 0.2601, FaceAnchorL/R (±0.129,0), Mouth (0.001,−0.161))하고, calm 점눈 → angry 눈썹·작아진 동공·하이라이트·송곳니 입 → happy `^ ^`·볼터치·웃는 입 → sleepy 감긴 눈·o 입으로 **3D 파츠가 실제로 바뀌는 것**을 캡처했다. 이 모드에서 `runTests()`는 **12/12 통과**(+ `blank_glb_rig_mounted`). 초록 각돌·크림 씨앗 민무늬 `.glb`는 아직 연결하지 않았다(각돌은 512 추출 결함으로 1/3 재생성 대기).
 
 ### 3) 누끼(탭 컷아웃) 지각적 경계 알고리즘 (`src/tapcut.js`)
 - **OKLab 지각적 색차 + 에지/그라디언트 배리어:** RGB L1 거리 대신 OKLab(ΔE×100)로 색을 비교하고, 픽셀별 OKLab 그라디언트(에지 강도)를 계산해 **강한 에지 너머로 색 성장이 번지지 않게** 막았다. 붙은 두 물체의 접촉면·그림자 경계에서 멈춘다.
@@ -47,14 +48,14 @@
   - 실제 `mug.jpeg`(2개 머그, 실제 ORMbg 매트): 왼쪽 면적 11,368 → 11,042(-2.9%), 잔여 배경 2,755 → **2,461(-11%)**, 경계-내부 ΔE 5.67 → **4.52** / 오른쪽 11,404 → 11,011(-3.4%), 잔여 배경 2,470 → **2,163(-12%)**, ΔE 8.43 → **6.42**. 빠진 픽셀은 경계 1px 헤일로·섀도 조각(윤곽 손상 없음).
   - 실제 `bottle.jpeg`(투명 생수병, 실제 ORMbg 매트): 면적 12,171 → 9,495(-22%), 그림자 1,789px·헤일로 703px 제거, 잔여 배경 4,520 → 4,198. 투명 유리 내부의 반점 구멍은 여전히 남음(한계 참조) — `+ Add`로 메울 수 있다.
 - **브러시 실동작(로컬 Playwright):** 머그 프리뷰 8,745px → `+ Add` 드래그 **12,012px** → `- Erase` 드래그 **10,812px** → `Undo` **12,012px** → `Undo` **8,745px(원복)** → `Re-tap` 후 tap 단계 복귀 → 다른 물체(병) 재탭 → `Done` 후 `2/3 · Side (90°)`로 진행. 콘솔 에러 0 · pageerror 0.
-- **표정·FaceRig:** 프리뷰 URL에서 3종(데스크톱 1280×800) calm/angry/happy 스크린샷 + `?facerig=preview` 라인업·단독(calm/angry/happy/sleepy) 스크린샷, `runTests()` 11/11 통과. 앱 상태 `faceRig.overlay=false, visible=false` 확인. 배틀 중 angry 클러스터·승자 happy 캡처 포함.
+- **표정·FaceRig:** 프리뷰 URL에서 3종(데스크톱 1280×800) calm/angry/happy 스크린샷 + `?facerig=preview` 테스트 몸 라인업·단독(calm/angry/happy/sleepy) 및 `?facerig=preview&model=blank` 민무늬 `.glb` 라인업·단독 스크린샷, `runTests()` 11/11(테스트 몸)·12/12(민무늬 glb) 통과. 앱 상태 `faceRig.overlay=false, visible=false` 확인. 배틀 중 angry 클러스터·승자 happy 캡처 포함.
 - **모바일(390×844):** 가로 오버플로 0, 누끼 미리보기 툴바·`Re-tap`/`Done` 배치 정상.
 - 산출물: `downloads/nameless-pet-demo-v8.5/` 스크린샷 + `verify-report.json`.
 
 ### 정직한 한계 (v8.5)
 - **누끼는 여전히 SAM급 프롬프트 분할이 아니다:** ORMbg 매트 + OKLab 색 성장/에지 배리어/그림자 트림 조합이다. **같은 색끼리 에지 없이 붙은 두 물체**는 분리할 수 없고, **투명 유리·물·심한 반사체**(bottle.jpeg)는 내부에 배경 비슷한 구멍이 남는다(브러시로 보완). 헤일로 트림은 흰 머그처럼 배경과 대비가 낮은 흰 물체의 윤곽을 먹지 않도록 보수적으로(ΔE≤6.4·저그라디언트·배경보다 밝지 않은 픽셀만) 제한했기 때문에 합성 헤일로의 21%는 남았다.
 - **분할 판정은 임계값 기반:** ΔE≥8·경계 에지≥6.2·비율 18~88% 조합은 합성·실사 4종으로 맞춘 값이다. 접촉면이 흐릿한 실사 사진이나 아주 작은 물체(덩어리의 18% 미만) 옆에 붙은 경우는 분할되지 않고 통째로 잡힐 수 있다(이때는 `- Erase`로 지우면 된다).
-- **3D FaceRig는 민무늬 `.glb` 실물에 아직 얹어보지 못했다:** 2027-01-02 11:49 기준 예약 추출(`😮-민무늬-클레이-glb-추출-재시도`) 결과가 아직 `downloads/glb-blank/`에 도착하지 않아, 검증은 민무늬 클레이 대체 테스트 몸(구+발)으로 했다. 엔진은 ① 빈 노드 앵커 ② 표면 레이캐스트 앵커 둘 다 지원하고 `GLB_KINDS[idx].blank=true`만 켜면 자동으로 오버레이되도록 배선했지만, 실제 민무늬 `.glb`에서의 블렌딩·깊이 겹침은 미검증이다.
+- **3D FaceRig 민무늬 `.glb` 실물 검증 범위:** `?facerig=preview&model=blank`로 민무늬 파란 넙적이(`public/models/blank-blue-pebble.glb`, 4.05 MB)에 얹는 것은 확인했지만, ① 게임 본편(`GLB_KINDS.blank=true` 경로)에서의 자동 오버레이는 아직 모델 교체 전이라 미검증, ② 초록 각돌(512 추출 찢김 결함)·크림 씨앗(나뭇가지 분리) 민무늬 `.glb`는 앵커·자세 캘리브레이션이 필요해 연결하지 않았다. ③ 파츠는 클레이 재질이지만 현재 모델의 텍스처(회색 반점)는 추출 원본 그대로다.
 - **glb 페인트 얼굴과 2D 글리프의 공존:** 기존 통메시 `.glb`는 얼굴이 텍스처에 박혀 있어 angry/happy의 눈·입 자체는 여전히 안 바뀐다(2D 글리프 + 몸 연출로 표현). 진짜 3D 눈·입 변화는 FaceRig가 민무늬 `.glb`에서 켜질 때부터다. 볼터치 패드 위치(`GLB_KINDS.blush`)는 스크린샷 보고 세 종에 맞춘 값이라, 모델 교체 시 재보정이 필요할 수 있다.
 - **브러시 크기·Undo 깊이:** 브러시는 화면 기준 22px 고정 원형이고, Undo는 스트로크 단위 최대 16개. 편집 후 재분석(`analyzeLasso`)은 3/4단계와 같은 파이프라인이라 큰 사진에서도 수십 ms 수준이나, 저사양 실기기 지연은 미측정이다.
 - **Vercel 프리뷰 수치는 이 문서 작성 후 배포 검증에서 갱신**했다(아래 검증 요약·`verify-report.json`).

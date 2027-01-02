@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { FaceRig, FACE_RIG_SPEC, FACE_ANCHOR_NAMES } from './facerig.js';
 import { clamp } from './utils.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 /* ================================================================== v8.5 — `?facerig=preview` debug / proof scene
    A standalone on-device preview of the 3D face-parts engine (src/facerig.js). It mounts the rig on BLANK
@@ -47,10 +49,11 @@ function makeBlankBuddy(color) {
   return g;
 }
 
-export function mountFacerigPreview() {
+export async function mountFacerigPreview() {
   const params = new URLSearchParams(location.search);
   const soloExpr = (params.get('expr') || '').toLowerCase();
   const soloMode = !!soloExpr;
+  const wantBlank = (params.get('model') || '') === 'blank';   // real blank blue-pebble .glb (no painted face)
 
   document.body.classList.add('facerig-preview');
   for (const id of ['opening-ui', 'ui', 'glb-loader', 'camera-overlay', 'battle-hp', 'battle-winner', 'webgl-fallback', 'gaze-pip', 'gaze-preview']) {
@@ -72,6 +75,10 @@ export function mountFacerigPreview() {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color('#F3EFE6');
   const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 50);
+  try {
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  } catch (e) { /* direct lights still work */ }
 
   // soft studio lights (same warm cream studio mood as the game)
   scene.add(new THREE.HemisphereLight('#fff8ec', '#c9b9a2', 1.15));
@@ -89,16 +96,60 @@ export function mountFacerigPreview() {
   floor.rotation.x = -Math.PI / 2; floor.position.y = -0.508; floor.receiveShadow = true;
   scene.add(floor);
 
+  // real blank clay .glb (blue pebble, no painted eyes) — ?facerig=preview&model=blank
+  let blankTpl = null;
+  if (wantBlank) {
+    const gltf = await new GLTFLoader().loadAsync(`${import.meta.env.BASE_URL}models/blank-blue-pebble.glb`);
+    const root = gltf.scene;
+    root.traverse((o) => {
+      if (!o.isMesh) return;
+      const m = o.material;
+      if (m.map) m.map.colorSpace = THREE.SRGBColorSpace;
+      m.metalness = 0; m.roughness = 1.0; m.envMapIntensity = 1.15; m.needsUpdate = true;
+      o.castShadow = true; o.receiveShadow = true;
+    });
+    // the TRELLIS blank export faces −Z (the first preview showed its tail side) → turn its face to +Z
+    root.rotation.y = Math.PI;
+    root.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(root);
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    const sc = 0.62 / Math.max(1e-4, size.y);
+    root.scale.setScalar(sc);
+    root.position.set(-center.x * sc, -box.min.y * sc + 0.07, -center.z * sc);   // bottom sits on the floor, centred in x/z
+    const wrap = new THREE.Group();
+    wrap.add(root);
+    blankTpl = wrap;
+  }
+  function makeGlbBuddy(tpl) {
+    const g = new THREE.Group();
+    const inst = tpl.clone(true);
+    inst.traverse((o) => {
+      if (!o.isMesh) return;
+      o.material = o.material.clone();
+      o.material.metalness = 0; o.material.roughness = 1.0; o.material.envMapIntensity = 1.15;
+      if (o.material.map) o.material.map.colorSpace = THREE.SRGBColorSpace;
+      o.castShadow = true; o.receiveShadow = true;
+    });
+    g.add(inst);
+    const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.55, 40), new THREE.MeshBasicMaterial({ color: '#5a4a3a', transparent: true, opacity: 0.16, depthWrite: false }));
+    shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.004; shadow.scale.set(1.0, 1.45, 1);
+    shadow.userData.faceRigSkip = true;
+    g.add(shadow);
+    return g;
+  }
+
   const defs = soloMode ? [STATE_DEFS.find((d) => d.expr === (soloExpr === 'sleep' ? 'sleepy' : soloExpr)) || { expr: soloExpr, title: soloExpr, sub: '', color: '#A3AF97' }] : STATE_DEFS;
 
   const entries = [];
   const xs = defs.length === 1 ? [0] : [-2.52, -0.84, 0.84, 2.52];
   defs.forEach((def, i) => {
-    const g = makeBlankBuddy(def.color);
-    g.position.set(xs[i], 0, 0);
+    const g = wantBlank ? makeGlbBuddy(blankTpl) : makeBlankBuddy(def.color);
+    const baseY = wantBlank ? -0.508 : 0;
+    g.position.set(xs[i], baseY, 0);
     scene.add(g);
-    const rig = new FaceRig({ group: g, overlay: true, expr: def.expr, faceWidth: 0.92 });
-    entries.push({ def, group: g, rig, homeX: xs[i], t: Math.random() * 3 });
+    const rig = new FaceRig({ group: g, overlay: true, expr: def.expr });
+    entries.push({ def, group: g, rig, homeX: xs[i], t: Math.random() * 3, baseY });
   });
 
   // HTML labels (easy English)
@@ -110,7 +161,7 @@ export function mountFacerigPreview() {
   document.body.appendChild(labels);
   const tag = document.createElement('div');
   tag.className = 'fr-tag';
-  tag.textContent = '3D face parts · FaceRig preview' + (soloMode ? ' · ' + entries[0].rig.expr : '');
+  tag.textContent = '3D face parts · FaceRig preview' + (wantBlank ? ' · blank .glb' : ' · test blob') + (soloMode ? ' · ' + entries[0].rig.expr : '');
   document.body.appendChild(tag);
 
   function resize() {
@@ -149,13 +200,18 @@ export function mountFacerigPreview() {
         rz = Math.sin(e.t * 0.8) * 0.03;
         rig.setLook(Math.sin(e.t * 0.45) * 0.3, Math.sin(e.t * 0.3) * 0.1);
       }
-      e.group.position.set(e.homeX, py, pz);
+      e.group.position.set(e.homeX, e.baseY + py, pz);
       e.group.rotation.z = rz;
       e.group.scale.set(sx, sy, sx);
       rig.update(dt);
     }
-    camera.position.set(0, soloMode ? 0.42 : 0.55, soloMode ? 2.85 : 8.15);
-    camera.lookAt(0, soloMode ? -0.01 : -0.06, 0);
+    if (wantBlank) {
+      camera.position.set(0, soloMode ? -0.02 : 0.5, soloMode ? 2.0 : 8.25);
+      camera.lookAt(0, soloMode ? -0.19 : -0.17, 0.12);
+    } else {
+      camera.position.set(0, soloMode ? 0.42 : 0.55, soloMode ? 2.85 : 8.15);
+      camera.lookAt(0, soloMode ? -0.01 : -0.06, 0);
+    }
     renderer.render(scene, camera);
     requestAnimationFrame(frame);
   }
@@ -246,6 +302,11 @@ export function mountFacerigPreview() {
     addT('overlay_default_off', offState.overlay === false && offState.visible === false && onState === true && rigOff.root.visible === true, { defaultOverlay: offState.overlay, defaultVisible: offState.visible });
     rigOff.dispose();
 
+    if (wantBlank && entries[0]) {
+      const mB = entries[0].rig.getMetrics();
+      addT('blank_glb_rig_mounted', mB.overlay === true && mB.visible === true && FACE_ANCHOR_NAMES.every((k) => Array.isArray(mB.anchors[k])) && entries[0].rig.root.parent === entries[0].group,
+        { model: 'blank-blue-pebble.glb', source: mB.source, width: mB.width, spacingRatio: mB.eyeSpacingRatio, anchors: mB.anchors });
+    }
     const failed = tests.filter((t) => !t.pass).map((t) => t.name);
     return { pass: failed.length === 0, total: tests.length, failed, tests };
   }
@@ -256,6 +317,7 @@ export function mountFacerigPreview() {
     getState() {
       return {
         mode: soloMode ? 'solo' : 'lineup',
+        model: wantBlank ? 'blank-blue-pebble.glb' : 'test-blob',
         fps: +fps.toFixed(1),
         entries: entries.map((e) => ({ expr: e.rig.expr, overlay: e.rig.overlay, visible: e.rig.root.visible, rig: e.rig.getMetrics() })),
       };

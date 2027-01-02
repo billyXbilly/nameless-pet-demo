@@ -99,7 +99,7 @@ export function resolveFaceAnchors(group, opts = {}) {
   };
   const eyeX = 0.5 * FACE_RIG_SPEC.eyeSpacing * W;
   const eyeY = center.y + 0.02 * H;
-  const mouthY = eyeY - 0.175 * W;
+  const mouthY = eyeY - 0.15 * W;
   const L = surf(center.x - eyeX, eyeY);
   const R = surf(center.x + eyeX, eyeY);
   const M = surf(center.x, mouthY);
@@ -250,8 +250,8 @@ export class FaceRig {
     };
     const blush = () => {
       const z = zMid - 0.004 * W;
-      this._T('blushL', L.x * 1.24, L.y - 0.085 * W, z, 0.085 * W, 0.048 * W, 0.010 * W, { rz: 0.12 });
-      this._T('blushR', R.x * 1.24, R.y - 0.085 * W, z, 0.085 * W, 0.048 * W, 0.010 * W, { rz: -0.12 });
+      this._T('blushL', L.x * 1.24, L.y - 0.082 * W, z, 0.076 * W, 0.043 * W, 0.009 * W, { rz: 0.12 });
+      this._T('blushR', R.x * 1.24, R.y - 0.082 * W, z, 0.076 * W, 0.043 * W, 0.009 * W, { rz: -0.12 });
     };
 
     if (expr === 'calm') {
