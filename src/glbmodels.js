@@ -35,12 +35,14 @@ export const GLB_KINDS = {
       head: [0.0, 0.95, 0.45], side: [1, 0.30, -0.18], back: [0, 0.50, -1],
     },
     emoteY: 0.20, emoteSize: 0.26, emoteZ: 0.34,
+    blush: [0.33, -0.17],   // v8.5 happy cheek pads (group-local world position on the painted face)
   },
   1: {
     id: 'green_block', url: url('models/green-block.glb'),
     yaw: 0, height: 1.02, colliderR: 0.42, shadow: 1.0, softAmp: 1.0, env: 1.15,
     anchors: { head: [-0.62, 0.74, 0.36], side: [1, 0.2, -0.3], back: [0.0, 0.24, -1] },
     emoteY: 0.20, emoteSize: 0.30, emoteZ: 0.0,
+    blush: [0.235, 0.065],
   },
   3: {
     id: 'cream_seed', url: url('models/cream-seed.glb'),
@@ -50,6 +52,7 @@ export const GLB_KINDS = {
     // pot that sits beside it on the left shoulder instead of covering it
     featureScale: { head: 0.62 },
     emoteY: 0.18, emoteSize: 0.30, emoteZ: 0.0,
+    blush: [0.165, 0.02],
   },
 };
 

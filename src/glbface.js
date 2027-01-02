@@ -1,23 +1,26 @@
 import * as THREE from 'three';
 import { clamp, easeOutBack, registerCanvasRedraw } from './utils.js';
 
-/* ================================================================== v8.1 — expression layer for the static `.glb` creatures
+/* ================================================================== v8.1 → v8.5 expression layer for the static `.glb` creatures
    The `.glb` models are one baked clay mesh whose eyes are painted into the texture, so the procedural
    bead-eye decal (face.js) must NOT be drawn on top. GlbFace keeps the interface the rest of the game
    drives (setExpr / setLook / setTremble / setPulse / blink / update / dispose) and expresses moods in the
    wordless way the user asked for: a calm, simple everyday face; a HUGE, detailed burst when angry or
-   happy (gap-moe). Each mood is a small set of hand-drawn manga-style sprites over the head:
+   happy (gap-moe). Each mood is a set of hand-drawn manga-style sprites hung around the head:
 
-     calm    → nothing (only the gentle breathing body)
+     calm    → nothing (only the gentle breathing body + a soft slow head tilt in pet.js)
      curious → small hand-drawn “?”
      sulky   → soft sweat drop
-     sleepy  → z z
-     angry   → BOLD red anger vein + crackling lightning bolt + steam puffs + small flame, shaking
-     happy   → big sparkle + small sparkles + heart + white gloss shine, popping in rhythm
+     sleepy  → clean Z z (unchanged from v8.4)
+     angry   → balanced main anger vein (no longer covering the face) + mini vein + lightning bolt + zigzag
+               spark + drifting steam puffs + small flame + hard shiver / boil / squash-and-stretch
+     happy   → layered big star + spinning sparkles + heart + rosy BLUSH cheek pads + double-bounce rhythm
      ko      → swirling little stars + x mark (battle knock-out)
 
-   The sprites are additive/normal canvas textures (256 px, thick ink + highlight) — far more detailed than
-   the flat 128 px line icons of v8.0. */
+   v8.5 changes: the angry cluster is rebalanced (main vein 1.55 → 0.78 scale, pushed to the temple) and
+   richer (multi-layer vein + mini vein + zigzag spark), happy gains blush cheek pads and a double bounce,
+   and every sprite is additive to the BODY animation (breathing / tilt / shake in pet.js) instead of
+   covering the creature. All sprites are 256 px ink+highlight canvas textures, 100% on-device. */
 
 const INK = '#4a3b32';
 const OUT = '#3a2a22';
@@ -47,6 +50,29 @@ const ART = {
     }
     ctx.restore();
   },
+  veinSmall(ctx) {
+    // v8.5 secondary 2-lobe anger vein that pops in beside the main mark (detail layer)
+    const lobe = (fill, lw) => {
+      ctx.save(); ctx.translate(128, 128);
+      for (let q = 0; q < 2; q++) {
+        ctx.save(); ctx.rotate(q * Math.PI + Math.PI / 4 + 0.2);
+        ctx.strokeStyle = fill; ctx.lineWidth = lw; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.arc(46, 0, 38, Math.PI * 0.62, Math.PI * 1.38); ctx.stroke();
+        ctx.restore();
+      }
+      ctx.restore();
+    };
+    lobe('#7E1611', 32);
+    lobe('#E8412E', 20);
+    ctx.save(); ctx.translate(128, 128);
+    for (let q = 0; q < 2; q++) {
+      ctx.save(); ctx.rotate(q * Math.PI + Math.PI / 4 + 0.2);
+      ctx.strokeStyle = 'rgba(255,176,148,0.9)'; ctx.lineWidth = 4.5; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.arc(46, 0, 38, Math.PI * 0.80, Math.PI * 1.20); ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+  },
   bolt(ctx) {
     // jagged lightning bolt, yellow fill with dark outline + white core highlight
     const path = () => {
@@ -61,6 +87,19 @@ const ART = {
     ctx.fillStyle = '#FFF7C2';
     ctx.beginPath(); ctx.moveTo(144, 30); ctx.lineTo(92, 126); ctx.lineTo(128, 124); ctx.closePath(); ctx.fill();
     ctx.restore();
+  },
+  spark(ctx) {
+    // v8.5 zigzag crackle spark: two thin energy zigzags with a bright core + fiery orange edge
+    const zig = (pts, lw, col) => {
+      ctx.beginPath();
+      pts.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+      ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.lineJoin = 'miter'; ctx.lineCap = 'round'; ctx.stroke();
+    };
+    const a = [[176, 18], [110, 90], [152, 94], [84, 176]];
+    const b = [[196, 122], [140, 186], [176, 188], [120, 246]];
+    zig(a, 18, '#B4430F'); zig(b, 16, '#B4430F');
+    zig(a, 9, '#FFD43B'); zig(b, 8, '#FFD43B');
+    zig(a, 3.5, '#FFFBE0'); zig(b, 3, '#FFFBE0');
   },
   flame(ctx) {
     const path = () => {
@@ -88,13 +127,28 @@ const ART = {
     // grumpy steam puff: three overlapping round puffs
     const puff = (x, y, r, fill) => { ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fillStyle = fill; ctx.fill(); };
     const cloud = (lw, fill) => {
-      ctx.fillStyle = fill; ctx.strokeStyle = fill; ctx.lineWidth = lw; ctx.lineJoin = 'round';
+      ctx.strokeStyle = fill; ctx.lineWidth = lw; ctx.lineJoin = 'round';
       const cs = [[128, 150, 52], [84, 162, 38], [172, 162, 38], [128, 106, 42]];
       for (const [x, y, r] of cs) { ctx.beginPath(); ctx.arc(x, y, r + lw / 2, 0, Math.PI * 2); ctx.fillStyle = fill; ctx.fill(); }
     };
     cloud(22, '#9D9487');
     cloud(0, '#F0EAE0');
     puff(112, 122, 16, '#FFFFFF'); puff(150, 142, 12, 'rgba(255,255,255,0.85)');
+  },
+  blush(ctx) {
+    // v8.5 rosy cheek pad: soft pink oval + diagonal hatch + highlight
+    const g = ctx.createRadialGradient(128, 128, 12, 128, 128, 112);
+    g.addColorStop(0, 'rgba(255,132,150,0.92)');
+    g.addColorStop(0.62, 'rgba(255,150,164,0.72)');
+    g.addColorStop(1, 'rgba(255,170,180,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.ellipse(128, 128, 118, 84, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(236,88,112,0.78)'; ctx.lineWidth = 11; ctx.lineCap = 'round';
+    for (let i = -1; i <= 1; i++) {
+      ctx.beginPath(); ctx.moveTo(96 + i * 34, 150); ctx.lineTo(120 + i * 34, 110); ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(255,255,255,0.72)';
+    ctx.beginPath(); ctx.ellipse(88, 112, 20, 11, -0.5, 0, Math.PI * 2); ctx.fill();
   },
   star4(ctx) {
     // big four-point sparkle with a warm glow + crisp white core & cartoon outline
@@ -118,7 +172,6 @@ const ART = {
     star(128, 128, 116, 34, '#FFE066', '#C47A14', 16);
     star(128, 128, 88, 24, '#FFF3B0', null, 0);
     star(128, 128, 54, 15, '#FFFFFF', null, 0);
-    // little gloss dot
     ctx.beginPath(); ctx.arc(100, 100, 10, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255,255,255,0.95)'; ctx.fill();
   },
   star4s(ctx) {
@@ -186,7 +239,6 @@ const ART = {
     z(158, 166, 0.72, 0.14);
   },
   ko(ctx) {
-    // little swirl + x eyes motif for knock-out
     ctx.strokeStyle = OUT; ctx.lineWidth = 22; ctx.lineCap = 'round';
     ctx.beginPath(); ctx.moveTo(54, 54); ctx.lineTo(118, 118); ctx.moveTo(118, 54); ctx.lineTo(54, 118); ctx.stroke();
     ctx.beginPath(); ctx.arc(168, 150, 44, 0.4, Math.PI * 1.9); ctx.stroke();
@@ -199,7 +251,8 @@ const ART = {
 /* ---------------------------------------------------------------- mood → sprite layers
    x,y = offset from the head-top anchor (in glyph-size units), s = scale vs. base size,
    d = pop-in delay (s), w = bob/wobble amplitude, f = bob frequency, spin = constant spin (rad/s),
-   pulse = extra scale pulse with `setPulse` (angry boil), blend = 'add' additive glow */
+   tw = wobble rotation amplitude, boil = extra scale pulse with `setPulse` (angry), drift = rising steam,
+   hop = 0 to opt out of the happy hop-bounce (cheek pads stay on the face) */
 const MOODS = {
   calm: { layers: [] },
   curious: { layers: [{ art: 'ask', x: 0.16, y: 0.05, s: 0.80, d: 0.0, w: 0.035, f: 2.1, rot: 0.0, tw: 0.05 }] },
@@ -207,20 +260,26 @@ const MOODS = {
   sleepy: { layers: [{ art: 'zz', x: 0.17, y: 0.06, s: 0.80, d: 0.0, w: 0.05, f: 0.9, tw: 0.04 }] },
   angry: {
     layers: [
-      { art: 'vein', x: 0.17, y: 0.12, s: 1.55, d: 0.0, w: 0.05, f: 16, tw: 0.16, boil: 1 },
-      { art: 'bolt', x: 0.54, y: 0.32, s: 0.86, d: 0.05, w: 0.10, f: 11, tw: 0.22, rot: 0.22 },
-      { art: 'steam', x: -0.38, y: 0.24, s: 0.72, d: 0.12, w: 0.06, f: 2.6, tw: 0.06, drift: 1 },
-      { art: 'flame', x: -0.16, y: 0.40, s: 0.58, d: 0.18, w: 0.08, f: 13, tw: 0.14, boil: 1 },
-      { art: 'steam', x: 0.12, y: 0.54, s: 0.52, d: 0.24, w: 0.05, f: 2.1, tw: 0.05, drift: 1 },
+      // v8.5 balanced rage cluster: main vein 0.78 (was 1.55 — it covered the face), pushed to the temple,
+      // then a mini vein, bolt, zigzag crackle, two rising steam puffs and a small flame around the head rim
+      { art: 'vein', x: 0.34, y: 0.02, s: 0.78, d: 0.0, w: 0.04, f: 15, tw: 0.15, boil: 1 },
+      { art: 'bolt', x: 0.72, y: 0.30, s: 0.52, d: 0.04, w: 0.09, f: 11, tw: 0.24, rot: 0.24 },
+      { art: 'veinSmall', x: 0.56, y: 0.34, s: 0.40, d: 0.09, w: 0.04, f: 13, tw: 0.20, boil: 1 },
+      { art: 'spark', x: -0.60, y: 0.40, s: 0.52, d: 0.08, w: 0.08, f: 16, tw: 0.30, rot: -0.18 },
+      { art: 'steam', x: -0.36, y: 0.18, s: 0.56, d: 0.12, w: 0.05, f: 2.7, tw: 0.05, drift: 1 },
+      { art: 'flame', x: -0.10, y: 0.46, s: 0.40, d: 0.17, w: 0.07, f: 12, tw: 0.13, boil: 1 },
+      { art: 'steam', x: 0.14, y: 0.60, s: 0.40, d: 0.23, w: 0.04, f: 2.2, tw: 0.04, drift: 1 },
     ],
   },
   happy: {
     layers: [
-      { art: 'star4', x: 0.20, y: 0.16, s: 0.98, d: 0.0, w: 0.07, f: 3.4, tw: 0.10, spin: 0.5 },
-      { art: 'star4s', x: -0.34, y: 0.32, s: 0.54, d: 0.07, w: 0.10, f: 4.6, tw: 0.28, spin: 1.3 },
-      { art: 'star4s', x: 0.54, y: 0.46, s: 0.40, d: 0.15, w: 0.12, f: 5.3, tw: 0.34, spin: -1.6 },
-      { art: 'heart', x: -0.06, y: 0.56, s: 0.50, d: 0.11, w: 0.09, f: 3.9, tw: 0.12 },
-      { art: 'star4s', x: 0.80, y: 0.15, s: 0.32, d: 0.22, w: 0.08, f: 6.1, tw: 0.4, spin: 1.9 },
+      // v8.5 gap-moe joy: big star + spinning sparkles + heart + rosy blush pads on both cheeks + extra tiny stars
+      { art: 'star4', x: 0.24, y: 0.10, s: 0.82, d: 0.0, w: 0.07, f: 3.4, tw: 0.10, spin: 0.5 },
+      { art: 'star4s', x: -0.42, y: 0.30, s: 0.50, d: 0.06, w: 0.10, f: 4.6, tw: 0.28, spin: 1.3 },
+      { art: 'star4s', x: 0.62, y: 0.42, s: 0.36, d: 0.13, w: 0.12, f: 5.3, tw: 0.34, spin: -1.6 },
+      { art: 'heart', x: -0.06, y: 0.54, s: 0.46, d: 0.10, w: 0.09, f: 3.9, tw: 0.12 },
+      { art: 'star4s', x: 0.86, y: 0.10, s: 0.28, d: 0.22, w: 0.08, f: 6.1, tw: 0.4, spin: 1.9 },
+      // (the two rosy cheek pads are appended per-creature in _setMood from `this.blush` world coords)
     ],
   },
   ko: { layers: [{ art: 'ko', x: 0.0, y: 0.10, s: 0.95, d: 0.0, w: 0.04, f: 1.4, tw: 0.10 }] },
@@ -250,15 +309,18 @@ function artTexture(name) {
   return tex;
 }
 
-const MAX_LAYERS = 5;
+const MAX_LAYERS = 8;
 
 export class GlbFace {
-  constructor({ group, topY = 0.3, size = 0.28, side = 1 }) {
+  constructor({ group, topY = 0.3, size = 0.28, side = 1, blush = null, bodyW = 1, bodyH = 1 }) {
     this.kind = 'glb';
     this.group = group;
     this.topY = topY;
     this.size = size;
     this.side = side;
+    // v8.5: world-space cheek centre [x, y] (relative to the creature group origin) for the happy blush pads.
+    // Each `.glb` has its painted face at a different height, so the caller passes the per-kind calibration.
+    this.blush = Array.isArray(blush) && blush.length === 2 ? blush : [0.30 * bodyW, -0.16 * bodyH];
     this.emoteZ = 0.02;
     this.expr = 'calm';
     this.p = { expr: 'calm', lookX: 0, lookY: 0, eyeOpen: 1 };
@@ -288,7 +350,14 @@ export class GlbFace {
 
   _setMood(name) {
     this._mood = MOODS[name] || null;
-    const layers = this._mood ? this._mood.layers : [];
+    let layers = this._mood ? this._mood.layers : [];
+    if (name === 'happy' && layers.length) {
+      // v8.5 rosy cheek pads sit on the real cheeks (world coords) and stay put while the stars hop
+      layers = layers.concat([
+        { art: 'blush', world: 1, x: -this.blush[0], y: this.blush[1], s: 0.19, d: 0.04, w: 0.008, f: 2.2, tw: 0.02, hop: 0, pulse: 0 },
+        { art: 'blush', world: 1, x: this.blush[0], y: this.blush[1], s: 0.19, d: 0.04, w: 0.008, f: 2.2, tw: 0.02, hop: 0, pulse: 0 },
+      ]);
+    }
     for (let i = 0; i < this._layers.length; i++) {
       const L = this._layers[i];
       const def = layers[i];
@@ -353,24 +422,38 @@ export class GlbFace {
       let rot = (d.rot || 0) + Math.sin(this.t * (bobF * 0.7 + 1) + i) * (d.tw || 0.05) + (d.spin || 0) * this.t;
       let sc = d.s;
       if (angry) {
-        // boiling rage: hard jitter + pulse blow-up
-        ox += (Math.random() - 0.5) * 0.035 * (0.6 + this.tremble * 0.5);
-        oy += (Math.random() - 0.5) * 0.035 * (0.6 + this.tremble * 0.5);
-        sc *= 1 + 0.16 * this.pulse + 0.10 * Math.sin(this.t * 17 + i * 1.3);
-        if (d.drift) oy += ((this.t * 0.5 + i * 0.37) % 1) * 0.16;
+        // v8.5 boiling rage: hard shiver (stronger with setTremble) + pulse blow-up + uneven boil
+        const tr = 0.6 + this.tremble * 0.55;
+        ox += (Math.sin(this.t * 53 + i * 2.1) + Math.sin(this.t * 37 + i * 0.7)) * 0.018 * tr;
+        oy += (Math.cos(this.t * 47 + i * 1.7) + Math.sin(this.t * 31 + i)) * 0.018 * tr;
+        rot += Math.sin(this.t * 41 + i * 1.3) * (d.tw || 0.1) * 0.9 * tr;
+        sc *= 1 + (d.boil ? 0.17 * this.pulse : 0.07) + 0.09 * Math.sin(this.t * 17 + i * 1.3);
+        if (d.drift) oy += ((this.t * 0.55 + i * 0.37) % 1) * 0.15;
       } else if (happy) {
-        // joy: rhythmic hop-bounce of every layer (staggered) + eager spin
-        oy += Math.abs(Math.sin(this.t * 5.2 + i * 0.8)) * 0.12;
-        sc *= 1 + 0.10 * Math.sin(this.t * 6.2 + i * 1.1);
+        // v8.5 joy: double-bounce rhythm (staggered per layer) + eager twinkle/spin; cheek pads stay put
+        if (d.hop !== 0) {
+          oy += (Math.abs(Math.sin(this.t * 5.2 + i * 0.8)) * 0.095 + Math.abs(Math.sin(this.t * 10.4 + i * 0.8 + 0.7)) * 0.032);
+        }
+        sc *= 1 + (d.pulse === 0 ? 0.05 : 0.12) * Math.sin(this.t * 7.4 + i * 1.1);
       }
       sc *= pop * boost;
       const gs = this.size;
-      L.sprite.position.set(
-        d.x * this.side * gs + ox * gs,
-        this.topY + d.y * gs + oy * gs,
-        this.emoteZ + i * 0.002,
-      );
-      L.sprite.scale.set(sc * gs * 1.35, sc * gs * 1.35, 1);
+      if (d.world) {
+        // world-space fitting layer (blush pad): position in creature-group units, scale directly in world units
+        L.sprite.position.set(
+          d.x * this.side + ox * 0.04,
+          d.y + oy * 0.04,
+          this.emoteZ + i * 0.002,
+        );
+        L.sprite.scale.set(sc, sc, 1);
+      } else {
+        L.sprite.position.set(
+          d.x * this.side * gs + ox * gs,
+          this.topY + d.y * gs + oy * gs,
+          this.emoteZ + i * 0.002,
+        );
+        L.sprite.scale.set(sc * gs * 1.35, sc * gs * 1.35, 1);
+      }
       L.mat.rotation = rot;
       L.mat.opacity = clamp(this._fade * (angry ? 0.92 + 0.08 * Math.sin(this.t * 13 + i) : 0.97), 0, 1);
     }

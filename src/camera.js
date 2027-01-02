@@ -1,7 +1,7 @@
 import { analyzeLasso } from './photo.js';
 import { clamp } from './utils.js';
 import { analyzeWithAI, classifyTapObject, templateName, ai } from './cutout.js';
-import { cutoutAtTap } from './tapcut.js';
+import { cutoutAtTap, redrawCutout } from './tapcut.js';
 import { viewFromAnalysis, normalizeView, CANON_RES, DEMO_PRESETS } from './multiview3d.js';
 
 export { templateName };
@@ -71,6 +71,11 @@ export class CameraCapture {
     this.slPct = document.getElementById('sl-pct');
     this.slPips = Array.from(document.querySelectorAll('#sl-pips i'));
     this.cancelBtn = document.getElementById('scan-cancel');
+    // v8.5 touch fix tools (+ Add / - Erase / Undo) in the cutout preview
+    this.cutToolsEl = document.getElementById('cut-tools');
+    this.cutAddBtn = document.getElementById('cut-add');
+    this.cutEraseBtn = document.getElementById('cut-erase');
+    this.cutUndoBtn = document.getElementById('cut-undo');
     this._lastStep = '';
 
     this.video = document.createElement('video');
@@ -103,6 +108,14 @@ export class CameraCapture {
     this.jobSeq = 0;
     this._tapHint = '';
     this.loading = { active: false, step: 0, title: '', t0: 0, timer: 0, elapsed: 0, pct: null, job: null };
+    // v8.5 cutout fix state
+    this.brush = null;          // null | 'add' | 'erase'
+    this.cutSession = null;     // { data, w, h, mask } crop-space pixels of the cutout being previewed
+    this.undoStack = [];        // mask snapshots before each brush stroke
+    this.cutEdits = 0;
+    this.cutBaseArea = 0;
+    this._stroke = null;
+    this.previewRect = null;
     this._bind();
   }
 
@@ -123,7 +136,13 @@ export class CameraCapture {
     this.againBtn.addEventListener('click', () => this.backToTap());
     this.useBtn.addEventListener('click', () => this.usePending());
     this.cancelBtn.addEventListener('click', () => this.cancelLoading());
+    if (this.cutAddBtn) this.cutAddBtn.addEventListener('click', () => this._setBrush(this.brush === 'add' ? null : 'add'));
+    if (this.cutEraseBtn) this.cutEraseBtn.addEventListener('click', () => this._setBrush(this.brush === 'erase' ? null : 'erase'));
+    if (this.cutUndoBtn) this.cutUndoBtn.addEventListener('click', () => this.undoCut());
     this.canvas.addEventListener('pointerdown', (e) => this._onPointerDown(e));
+    this.canvas.addEventListener('pointermove', (e) => this._onPointerMove(e));
+    window.addEventListener('pointerup', (e) => this._onPointerUp(e));
+    window.addEventListener('pointercancel', (e) => this._onPointerUp(e));
     window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && this.open) this.close(); });
     window.addEventListener('resize', () => { if (this.open) this._resize(); });
   }
@@ -154,6 +173,7 @@ export class CameraCapture {
     this.lastResult = null;
     this.demoIdx = 0;
     this._lastStep = '';
+    this._resetCutState();
     this._syncUI();
     this.onOpenChange && this.onOpenChange(true);
     this._loopStart();
@@ -223,6 +243,7 @@ export class CameraCapture {
     this.queue = [];
     this.multiMode = false;
     this._tapHint = '';
+    this._resetCutState();
     this.onOpenChange && this.onOpenChange(false);
   }
 
@@ -472,6 +493,7 @@ export class CameraCapture {
     const maxW = W * 0.70, maxH = H * 0.50;
     const s = Math.min(maxW / cv.width, maxH / cv.height);
     const dw = cv.width * s, dh = cv.height * s, dx = (W - dw) / 2, dy = cyMid - dh / 2;
+    this.previewRect = { dx, dy, dw, dh };
     // pastel glow disc behind the cut-out object
     const gr = Math.max(dw, dh) * 0.66;
     const glow = ctx.createRadialGradient(W / 2, cyMid, gr * 0.2, W / 2, cyMid, gr);
@@ -517,6 +539,7 @@ export class CameraCapture {
     this._hideChip();
     this.stage = 'tap';
     this.busy = false;
+    this._resetCutState();
     this.audio.play && this.audio.play('snap');
     this._syncUI();
   }
@@ -525,7 +548,9 @@ export class CameraCapture {
     if (!this.open) return;
     if (this.stage === 'preview' && !this.busy) {
       e.preventDefault();
-      this.backToTap(); // "Tap again to change"
+      // v8.5: with + Add / - Erase chosen, a drag on the picture paints the cutout edge; otherwise the
+      // Re-tap button (or the preview tip) is the way to pick another object — no accidental exits.
+      if (this.brush) this._beginStroke(e);
       return;
     }
     if (this.stage !== 'tap' || this.busy || !this.freeze) return;
@@ -541,6 +566,150 @@ export class CameraCapture {
     this._setGuideTip('Selected! Cutting out...');
     this.audio.play && this.audio.play('snap');
     this._runTapJob(this.freeze, this.tap);
+  }
+
+  /* ------------------------------------------------ v8.5 cutout fix: + Add / - Erase brush · Undo · Re-tap */
+  _resetCutState() {
+    this.brush = null;
+    this.undoStack = [];
+    this.cutEdits = 0;
+    this.cutBaseArea = 0;
+    this._stroke = null;
+    this.cutSession = null;
+    this.previewRect = null;
+    this._syncCutUI();
+  }
+
+  _setBrush(mode) {
+    if (this.stage !== 'preview' || this.busy) return;
+    this.brush = mode;
+    this.audio.play && this.audio.play('pop');
+    this._syncCutUI();
+    this._updateGuide();
+  }
+
+  _syncCutUI() {
+    const can = this.stage === 'preview' && !this.busy && !!this.cutSession;
+    if (this.cutAddBtn) {
+      this.cutAddBtn.classList.toggle('active', this.brush === 'add');
+      this.cutAddBtn.setAttribute('aria-pressed', this.brush === 'add' ? 'true' : 'false');
+    }
+    if (this.cutEraseBtn) {
+      this.cutEraseBtn.classList.toggle('active', this.brush === 'erase');
+      this.cutEraseBtn.setAttribute('aria-pressed', this.brush === 'erase' ? 'true' : 'false');
+    }
+    if (this.cutUndoBtn) this.cutUndoBtn.disabled = !(can && this.undoStack.length > 0);
+    if (this.cutToolsEl) this.cutToolsEl.dataset.brush = this.brush || 'none';
+    if (this.canvas) this.canvas.style.cursor = (this.stage === 'preview' && this.brush) ? 'crosshair' : '';
+  }
+
+  _eventCanvasXY(e) {
+    const rect = this.canvas.getBoundingClientRect();
+    const cssX = e.clientX - rect.left, cssY = e.clientY - rect.top;
+    return { cssX, cssY, cx: cssX * (this.canvas.width / Math.max(1, rect.width)), cy: cssY * (this.canvas.height / Math.max(1, rect.height)) };
+  }
+
+  _beginStroke(e) {
+    if (!this.cutSession || !this.previewRect) return;
+    const p = this._eventCanvasXY(e);
+    const r = this.previewRect;
+    if (p.cx < r.dx || p.cx > r.dx + r.dw || p.cy < r.dy || p.cy > r.dy + r.dh) return;
+    this._stroke = { before: new Uint8Array(this.cutSession.mask), changed: false };
+    try { this.canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    this._applyBrushAt(p.cx, p.cy);
+  }
+
+  _onPointerMove(e) {
+    if (!this.open || !this._stroke || this.stage !== 'preview' || !this.brush) return;
+    e.preventDefault();
+    const p = this._eventCanvasXY(e);
+    this._applyBrushAt(p.cx, p.cy);
+  }
+
+  _onPointerUp() {
+    if (!this._stroke) return;
+    const st = this._stroke;
+    this._stroke = null;
+    if (!st.changed) return;
+    this.undoStack.push(st.before);
+    if (this.undoStack.length > 16) this.undoStack.shift();
+    this.cutEdits += 1;
+    this._reanalyzeCut();
+    this._syncCutUI();
+    this._updateGuide();
+  }
+
+  _applyBrushAt(cx, cy) {
+    const S = this.cutSession, r = this.previewRect;
+    if (!S || !r || !r.dw || !r.dh) return;
+    const u = (cx - r.dx) / r.dw, v = (cy - r.dy) / r.dh;
+    if (u < 0 || u > 1 || v < 0 || v > 1) return;
+    const mx = u * S.w, my = v * S.h;
+    const k = this.canvas.width / Math.max(1, window.innerWidth);
+    // constant finger-sized brush on screen (≈22 css px radius), converted into the crop-space mask
+    const rad = clamp(22 * S.w * k / r.dw, 5, 60);
+    const val = this.brush === 'add' ? 1 : 0;
+    const x0 = Math.max(0, Math.floor(mx - rad)), x1 = Math.min(S.w - 1, Math.ceil(mx + rad));
+    const y0 = Math.max(0, Math.floor(my - rad)), y1 = Math.min(S.h - 1, Math.ceil(my + rad));
+    const r2 = rad * rad;
+    let touched = false;
+    for (let y = y0; y <= y1; y++) {
+      const dy = y - my;
+      for (let x = x0; x <= x1; x++) {
+        const dx = x - mx;
+        if (dx * dx + dy * dy > r2) continue;
+        const i = y * S.w + x;
+        if (S.mask[i] !== val) { S.mask[i] = val; touched = true; }
+      }
+    }
+    if (touched) {
+      if (this._stroke) this._stroke.changed = true;
+      const out = redrawCutout(S);
+      if (out) {
+        this.previewCanvas = out.cutoutCanvas;
+        if (this.pending && this.pending.analysis) this.pending.analysis.cutoutCanvas = out.cutoutCanvas;
+      }
+    }
+  }
+
+  /** re-run the 3D analysis on the brush-edited mask so Done builds the corrected shape */
+  _reanalyzeCut() {
+    const p = this.pending, S = this.cutSession;
+    if (!p || !S || !this.freeze) return;
+    const out = redrawCutout(S);
+    if (!out) return;
+    const frame = this.freeze.canvas;
+    const W = frame.width, H = frame.height;
+    const poly = [[2, 2], [W - 2, 2], [W - 2, H - 2], [2, H - 2]];
+    let analysis = null;
+    try { analysis = analyzeLasso(frame, poly, { maskCanvas: out.maskCanvas, trustMask: true }); } catch (e) { analysis = null; }
+    if (!analysis) return;
+    const prev = p.analysis || {};
+    analysis.cutoutMode = prev.cutoutMode || 'ai';
+    analysis.aiCutout = !!prev.aiCutout;
+    analysis.aiLabel = prev.aiLabel; analysis.aiTemplate = prev.aiTemplate;
+    analysis.tapSeeded = true;
+    const prevInfo = (prev.tap && prev.tap.info) ? prev.tap.info : {};
+    analysis.tap = {
+      x: prev.tap ? prev.tap.x : 0, y: prev.tap ? prev.tap.y : 0,
+      method: prev.tap ? prev.tap.method : (p.method || 'brush'),
+      info: { ...prevInfo, area: out.area, edited: true, edits: this.cutEdits, baseArea: this.cutBaseArea || prevInfo.baseArea || out.area },
+    };
+    analysis.cutoutCanvas = out.cutoutCanvas;
+    let view = null;
+    try { view = normalizeView(viewFromAnalysis(analysis, p.axis)); } catch (e) { view = null; }
+    this.pending = { ...p, analysis, view: view || p.view, edited: true, edits: this.cutEdits };
+    this.previewCanvas = out.cutoutCanvas;
+  }
+
+  undoCut() {
+    if (this.busy || this.stage !== 'preview' || !this.cutSession || !this.undoStack.length) return;
+    const before = this.undoStack.pop();
+    this.cutSession.mask.set(before);
+    this._reanalyzeCut();
+    this.audio.play && this.audio.play('pop');
+    this._syncCutUI();
+    this._updateGuide();
   }
 
   _showChip(cssX, cssY) {
@@ -588,6 +757,8 @@ export class CameraCapture {
     let res = null;
     try { res = await analyzeWithAI(frame, poly, analyzeLasso, { isCancelled, skipLabel: true }); } catch (e) { res = null; }
     if (isCancelled()) return;
+    // debug hook (verification): the raw on-device AI matte of the last tap job
+    this.lastAi = res ? { maskCanvas: res.maskCanvas || null, label: res.label || null, cutout: res.cutout || null } : null;
 
     // ---- 2/4 Finding the object... (AI matte blob at the tap, or colour region grown from the tap)
     this._setLoadingStep(job, 2);
@@ -671,6 +842,19 @@ export class CameraCapture {
       method: sel ? sel.method : 'fallback',
       tap: { cx: tap.cx, cy: tap.cy, x: tap.x, y: tap.y },
     };
+    // v8.5: keep the crop-space mask session so + Add / - Erase / Undo can edit the same cutout
+    this.cutSession = (sel && sel.session) ? sel.session : null;
+    this.undoStack = [];
+    this.cutEdits = 0;
+    this.cutBaseArea = sel ? sel.area : 0;
+    this.brush = null;
+    this._stroke = null;
+    if (sel && sel.cutoutCanvas) analysis.cutoutCanvas = sel.cutoutCanvas;
+    if (analysis && analysis.tap && analysis.tap.info) {
+      analysis.tap.info.baseArea = this.cutBaseArea;
+      analysis.tap.info.edited = false;
+    }
+    this._syncCutUI();
     this._buildPreviewCanvas(analysis);
     this.stage = 'preview';
     this.audio.play && this.audio.play('pop');
@@ -678,6 +862,8 @@ export class CameraCapture {
   }
 
   _buildPreviewCanvas(analysis) {
+    // v8.5: tapcut already rendered the soft feathered / decontaminated RGBA cutout — use it directly
+    if (analysis && analysis.cutoutCanvas) { this.previewCanvas = analysis.cutoutCanvas; return; }
     const cc = analysis && analysis.cropCanvas, mc = analysis && analysis.maskCanvas;
     if (!cc || !mc) { this.previewCanvas = null; return; }
     // cropCanvas is the 2× up-scaled photo texture; maskCanvas is the 1× silhouette (white on black).
@@ -715,6 +901,7 @@ export class CameraCapture {
     this.previewCanvas = null;
     this._tapHint = '';
     this._hideChip();
+    this._resetCutState();
     this.stage = 'tap';
     this._syncUI();
   }
@@ -731,6 +918,7 @@ export class CameraCapture {
     this.tap = null;
     this.previewCanvas = null;
     this._hideChip();
+    this._resetCutState();
     this.audio.play && this.audio.play('pop');
 
     if (this.queue.length) {
@@ -761,6 +949,7 @@ export class CameraCapture {
     this.previewCanvas = null;
     this._tapHint = '';
     this._hideChip();
+    this._resetCutState();
     this.queue = [];
     this.multiMode = false;
     if (this.mode === 'photo') {
@@ -847,6 +1036,7 @@ export class CameraCapture {
     this.pending = null;
     this.previewCanvas = null;
     this._tapHint = '';
+    this._resetCutState();
     // back to the screen the job came from
     this.stage = kind === 'finish' ? 'view' : 'tap';
     this.audio.play && this.audio.play('nope');
@@ -909,6 +1099,7 @@ export class CameraCapture {
   _syncUI() {
     this.overlay.dataset.stage = this.stage;
     this.overlay.dataset.busy = this.busy ? '1' : '0';
+    this._syncCutUI();
     if (this.dotsEl) {
       const kids = this.dotsEl.children;
       for (let i = 0; i < kids.length; i++) {
@@ -938,7 +1129,9 @@ export class CameraCapture {
     if (stage === 'tap') {
       tip = this._tapHint || (this.tap ? 'Selected! Cutting out...' : 'Tap the object to cut out');
     } else if (stage === 'preview') {
-      tip = 'Tap again to change';
+      tip = this.brush
+        ? (this.brush === 'add' ? 'Brush on the photo to add' : 'Brush on the photo to erase')
+        : (this.cutEdits > 0 ? 'Looks good? Tap Done' : 'Fix with + Add or - Erase');
     } else if (stage === 'loading') {
       tip = (this.loading && this.loading.title) || 'Working...';
     } else {
@@ -993,6 +1186,22 @@ export class CameraCapture {
         cardShown: !!(this.loadingEl && !this.loadingEl.classList.contains('hidden')),
       },
       queue: this.queue.length, multiMode: this.multiMode,
+      cut: {
+        brush: this.brush,
+        undo: this.undoStack.length,
+        canUndo: this.undoStack.length > 0 && !this.busy,
+        edits: this.cutEdits,
+        baseArea: this.cutBaseArea || null,
+        edited: !!(this.pending && this.pending.analysis && this.pending.analysis.tap && this.pending.analysis.tap.info && this.pending.analysis.tap.info.edited),
+        hasSession: !!this.cutSession,
+        preview: this.previewCanvas ? { w: this.previewCanvas.width, h: this.previewCanvas.height } : null,
+        buttons: {
+          add: !!(this.cutAddBtn && this.cutAddBtn.classList.contains('active')),
+          erase: !!(this.cutEraseBtn && this.cutEraseBtn.classList.contains('active')),
+          undoDisabled: !!(this.cutUndoBtn && this.cutUndoBtn.disabled),
+        },
+        tip: this.tipEl ? this.tipEl.textContent : null,
+      },
       aiPhase: ai.phase,
       ai: { phase: ai.phase, pct: ai.pct, label: ai.label, cutout: ai.cutout, error: ai.error },
     };

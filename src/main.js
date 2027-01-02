@@ -37,6 +37,17 @@ async function start() {
     showWebGLFallback('context probe failed');
     return;
   }
+  // v8.5 debug / proof flag: ?facerig=preview → 3D face-parts engine preview on blank clay test blobs
+  const params = new URLSearchParams(location.search);
+  if (params.get('facerig') === 'preview') {
+    try {
+      const m = await import('./facerig_preview.js');
+      m.mountFacerigPreview();
+    } catch (err) {
+      showWebGLFallback(err);
+    }
+    return;
+  }
   try {
     await import('./app.js');
   } catch (err) {

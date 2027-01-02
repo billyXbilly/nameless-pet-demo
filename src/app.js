@@ -1517,7 +1517,7 @@ window.__namelessPet = {
     const c = pet.creature;
     return {
       version: 7,
-      versionTag: '8.4',
+      versionTag: '8.5',
       glb: {
         models: Object.keys(GLB_KINDS).map((k) => {
           const e = glbEntry(Number(k)) || {};
@@ -1610,6 +1610,7 @@ window.__namelessPet = {
         limbPivots: c.limbs ? c.limbs.map((l) => ({ role: l.role, y: +l.basePos.y.toFixed(3) })) : [],
         faceDraws: c.face.drawCount,
         faceExpr: c.face.expr,
+        faceRig: c.faceRig ? c.faceRig.getMetrics() : null,
         flatShading: c.bodyMat.flatShading,
         roughness: c.bodyMat.roughness,
         hasOutline: false,

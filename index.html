@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#F5EFE6" />
     <meta name="description" content="A quiet clay buddy that grows from the things you show it. It never talks — only wiggles, hops and pulls faces." />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cellipse cx='32' cy='36' rx='26' ry='16' fill='%239AA6B8'/%3E%3Ccircle cx='25' cy='34' r='2.8' fill='%23262220'/%3E%3Ccircle cx='39' cy='34' r='2.8' fill='%23262220'/%3E%3C/svg%3E" />
-    <title>Clay Buddy · v8.4</title>
+    <title>Clay Buddy · v8.5</title>
   </head>
   <body>
     <canvas id="scene" aria-label="3D clay buddy — drag to look around, tap to say hi"></canvas>
@@ -199,6 +199,12 @@
           <button id="scan-cancel" class="sl-cancel" type="button">Cancel</button>
         </div>
       </div>
+      <!-- v8.5 cutout fix: brush + undo on the cutout preview (translucent clay pill) -->
+      <div id="cut-tools" class="cut-tools" role="group" aria-label="Fix the cutout">
+        <button id="cut-add" class="cut-tool" type="button" aria-label="Add to the cutout" aria-pressed="false">+ Add</button>
+        <button id="cut-erase" class="cut-tool" type="button" aria-label="Erase from the cutout" aria-pressed="false">- Erase</button>
+        <button id="cut-undo" class="cut-tool" type="button" aria-label="Undo the last brush stroke" disabled>Undo</button>
+      </div>
       <div class="scan-bar">
         <button id="btn-upload" class="scan-btn side" data-stage-only="view tap" aria-label="Pick a photo">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -215,22 +221,22 @@
           </svg>
           <span>Retake</span>
         </button>
-        <button id="scan-again" class="scan-btn side" data-stage-only="preview" aria-label="Tap the object again">
+        <button id="scan-again" class="scan-btn side" data-stage-only="preview" aria-label="Re-tap another object on this photo">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 4.5v9" />
             <path d="M8.2 10.2L12 14l3.8-3.8" />
             <path d="M5 18.5h14" />
           </svg>
-          <span>Tap again</span>
+          <span>Re-tap</span>
         </button>
         <button id="scan-shutter" class="scan-shutter" data-stage-only="view" aria-label="Take a photo"><i></i></button>
         <button id="scan-ok" class="scan-btn side ok" data-stage-only="view" aria-label="Done — build the toy">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.6 4.6L19 7.5" /></svg>
           <span>Done</span>
         </button>
-        <button id="scan-use" class="scan-btn side use" data-stage-only="preview" aria-label="Use this cutout">
+        <button id="scan-use" class="scan-btn side use" data-stage-only="preview" aria-label="Done — use this cutout">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.6 4.6L19 7.5" /></svg>
-          <span>Use</span>
+          <span>Done</span>
         </button>
         <button id="scan-demo" class="scan-btn side demo" data-stage-only="view" aria-label="Try a demo toy">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">

@@ -7,6 +7,7 @@ import { FaceDecal } from './face.js';
 import { traitForSeed, TRAIT_IDS } from './traits.js';
 import { createGlbModel, glbReady, GLB_KINDS } from './glbmodels.js';
 import { GlbFace } from './glbface.js';
+import { FaceRig } from './facerig.js';
 
 /* ================================================================== v7 genome — identity-preserving clay evolution
    The creature NEVER changes its base silhouette, base clay colour or dot-eye identity:
@@ -374,11 +375,18 @@ function buildGlbCreature(genome, idx) {
     group,
     topY: model.dims.height * 0.5 + (spec.emoteY ?? 0.2),
     size: spec.emoteSize ?? 0.28,
+    blush: spec.blush || null, bodyW: model.dims.width, bodyH: model.dims.height,
   });
   if (spec.emoteZ) face.emoteZ = spec.emoteZ;
 
+  // v8.5: 3D face-parts rig mounted on FaceAnchorL / FaceAnchorR / FaceAnchorMouth (ray-cast on this model or
+  // named empties in a blank .glb). overlay defaults to OFF on the current painted-face `.glb` textures so the
+  // 3D eyes/mouth never double up with the baked eyes; a blank model (spec.blank) switches it on automatically.
+  let faceRig = null;
+  try { faceRig = new FaceRig({ group, overlay: !!(spec && spec.blank), expr: 'calm' }); } catch (e) { faceRig = null; }
+
   return {
-    group, bodyMesh: bodyMeshes[0], bodyMeshes, bodyMat: model.material, face, faceMesh: null,
+    group, bodyMesh: bodyMeshes[0], bodyMeshes, bodyMat: model.material, face, faceRig, faceMesh: null,
     soft: model.soft || null, surface: model.surface, anchors: model.anchors, features, limbs: [],
     height: model.height, bodyCenterY: model.bodyCenterY, colliderR: model.colliderR,
     trait, kind: idx, meta, summary: genome.summary, faceSpec: null,
@@ -485,6 +493,7 @@ export function buildCreature(genome) {
 
 export function disposeCreature(c) {
   if (!c) return;
+  if (c.faceRig) { try { c.faceRig.dispose(); } catch (e) { /* ignore */ } }
   c.group.traverse((o) => {
     if (o.isMesh) {
       if (o.geometry && o.geometry !== _limbGeo && !o.geometry.userData?.shared) o.geometry.dispose();
